@@ -278,8 +278,7 @@ function render() {
   disabled("#output-mode", pending || active() || state.capabilities.model_only);
   disabled("#output-toggle", pending || !connected || !sidesConfirmed || !state.capabilities.overlay || active() || state.capabilities.model_only);
   $("#output-toggle").setAttribute("aria-checked", String(state.output.enabled));
-  const outputCopy = state.output.mode === "estimate" ? "Uncalibrated estimate from pupil movement. Rough position only — not a checked measurement." :
-    state.output.mode !== "gaze" ? "Pupil-image movement only. This does not show where you look on screen." :
+  const outputCopy = state.output.mode !== "gaze" ? "Pupil-image movement only. This does not show where you look on screen." :
     !mapped ? "Available after the screen mapping passes its checks." :
     state.output.visible ? (state.output.head_free ? "Screen gaze is visible and survives head movement. Keep the corner markers in view." :
       "Screen gaze is visible. Keep your head in the calibrated position.") :

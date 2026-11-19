@@ -13,7 +13,7 @@ from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_model import EyeModel3D
-from eyetrack_sdk.desktop import Display, desktop_estimate_point, desktop_point, desktop_targets
+from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
 from eyetrack_sdk.preview_transport import PreviewTransport
@@ -480,15 +480,6 @@ class DesktopGeometryTests(unittest.TestCase):
         validation = desktop_targets(screens, local[:4], minimum=2)
         self.assertEqual(len(validation), 4)
 
-    def test_estimate_point_reaches_neighbouring_display_and_hides_in_gaps(self):
-        screens = (Display("left", -100, 0, 100, 100),
-                   Display("main", 50, 0, 100, 100, True))
-        self.assertEqual(desktop_estimate_point(screens, (0.5, 0.5)), (100, 50))
-        self.assertEqual(desktop_estimate_point(screens, (-1.005, 0.5)), (-49, 50))
-        self.assertIsNone(desktop_estimate_point(screens, (-0.4, 0.5)))
-        self.assertIsNone(desktop_estimate_point((), (0.5, 0.5)))
-        self.assertIsNone(desktop_estimate_point(screens, (math.inf, 0.5)))
-
 
 class LiveCalibrationControlTests(unittest.TestCase):
     """Real runtime/FSM/controller/presenter, synthetic observations and no Tk/capture."""
@@ -831,16 +822,13 @@ class LiveCalibrationControlTests(unittest.TestCase):
         point = self.dot_marker.show.call_args[0][0]
         self.assertLess(point[0], 0)
 
-    def test_estimate_output_is_uncalibrated_anchored_and_never_a_gaze_sample(self):
-        self.command("output", mode="estimate", enabled=True)
-        self.controller.tick()
-        point = self.dot_marker.show.call_args[0][0]
-        self.assertEqual(self.dot_marker.show.call_args[1]["label"], "estimate")
-        self.assertTrue(self.controller.selected_display.contains(point))
-        self.assertIsNone(self.runtime.dot.last_valid_sample)
-        self.runtime.observations = {}
-        self.controller.tick()
-        self.dot_marker.hide.assert_called()
+    def test_uncalibrated_estimate_output_is_not_offered(self):
+        # It anchored to the wearer's own recent median and drifted to the
+        # centre, so it never showed gaze. Only checked gaze or labelled
+        # motion previews may drive the dot.
+        with self.assertRaises(CommandError):
+            self.command("output", mode="estimate", enabled=True)
+        self.assertFalse(hasattr(self.runtime, "gaze_estimate"))
 
 
 if __name__ == "__main__":

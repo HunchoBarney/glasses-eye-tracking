@@ -1,7 +1,6 @@
 """Eye-only capture and tracking. No windows, HTTP, or control widgets."""
 from __future__ import annotations
 
-from collections import deque
 from contextlib import ExitStack
 import math
 import threading
@@ -63,7 +62,6 @@ class TrackingRuntime:
         self.previews, self.observations, self.regions = {}, {}, {}
         self.model_states = {}
         self.selected_regions = set()
-        self._estimate_centers = {}
         self.generation, self.ready, self.error = 0, False, None
         self.thread = None
         self.performance = {}
@@ -526,7 +524,6 @@ class TrackingRuntime:
             self.observations.clear()
             self.model_states.clear()
             self.previews.clear()
-            self._estimate_centers.clear()
             self.session.reset(message)
             self.dot.clear()
             self.world_homography = self.world_inverse = self.world_quad = None
@@ -713,44 +710,6 @@ class TrackingRuntime:
                 not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
                 return DotState("Pupil not tracked")
             return DotState("Eye motion only", eye.point, int(age * 1e6))
-
-    ESTIMATE_GAIN = 3.0       # assumed screen displacement per normalized pupil displacement
-    ESTIMATE_HISTORY = 240    # ~8 s of resting-position samples at 30 Hz
-
-    def gaze_estimate(self):
-        """Uncalibrated binocular estimate: each eye's current pupil position is
-        displaced from a rolling resting anchor by an assumed gain. Returns a
-        normalized estimate point that may exceed [0,1] so adjacent displays are
-        reachable. This is never submitted as a gaze sample."""
-        with self.lock:
-            eyes, oldest_age = [], 0
-            for role in ("right_eye", "left_eye"):
-                eye = self.observations.get(role)
-                if eye is None or role not in self.selected_regions:
-                    continue
-                age = _input_age_ms(eye.timestamp, self.capture_api.now())
-                if age is None or age > 100:
-                    continue
-                if (eye.source_kind != SourceKind.LIVE or eye.point is None or
-                    not math.isfinite(eye.quality) or not 0.15 <= eye.quality <= 1 or
-                    not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
-                    continue
-                eyes.append((role, eye.point))
-                oldest_age = max(oldest_age, age)
-            if not eyes:
-                return DotState("Waiting for pupils")
-            estimates = []
-            for role, point in eyes:
-                history = self._estimate_centers.setdefault(role, deque(maxlen=self.ESTIMATE_HISTORY))
-                history.append(point)
-                xs = sorted(p[0] for p in history)
-                ys = sorted(p[1] for p in history)
-                center_x, center_y = xs[len(xs) // 2], ys[len(ys) // 2]
-                estimates.append((0.5 + (point[0] - center_x) * self.ESTIMATE_GAIN,
-                                  0.5 + (point[1] - center_y) * self.ESTIMATE_GAIN))
-            point = (sum(item[0] for item in estimates) / len(estimates),
-                     sum(item[1] for item in estimates) / len(estimates))
-            return DotState("Uncalibrated estimate", point, int(oldest_age * 1e6))
 
     def snapshot(self):
         with self.lock:

@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 
-from .desktop import display_to_desktop, desktop_estimate_point, desktop_point, desktop_targets
+from .desktop import display_to_desktop, desktop_point, desktop_targets
 from .preview_transport import PreviewTransport
 from .samples import SourceKind
 from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGETS, VALIDATION_TARGETS
@@ -273,7 +273,7 @@ class AppController:
                 self.stop(restart=True)
         elif action == "output":
             mode, enabled = command.get("mode"), command.get("enabled")
-            if mode not in ("gaze", "estimate", "right_motion", "left_motion") or type(enabled) is not bool:
+            if mode not in ("gaze", "right_motion", "left_motion") or type(enabled) is not bool:
                 raise CommandError("Invalid desktop dot setting")
             if enabled and self.runtime is not None and not getattr(self.runtime, "assignment_confirmed", True):
                 raise CommandError("Confirm the eye camera sides before enabling the desktop dot.")
@@ -449,14 +449,7 @@ class AppController:
             if stage in ("calibrate", "validate") or not self.output_enabled or runtime.model_only:
                 self.dot_marker.hide()
                 return
-            if self.output_mode == "estimate":
-                state = runtime.gaze_estimate()
-                point = desktop_estimate_point(self.displays, state.point)
-                if point is None:
-                    self.dot_marker.hide()
-                    return
-                self.dot_marker.show(point, kind="motion", radius=12, label="estimate")
-            elif self.output_mode != "gaze":
+            if self.output_mode != "gaze":
                 state = runtime.motion_preview("right_eye" if self.output_mode == "right_motion" else "left_eye")
                 if state.point is None or self.selected_display is None:
                     self.dot_marker.hide()

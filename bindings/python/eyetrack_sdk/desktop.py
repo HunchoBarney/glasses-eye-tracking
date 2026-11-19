@@ -97,20 +97,6 @@ def display_to_desktop(displays, display, normalized):
         (display.top + y * (display.height - 1) - top) / height))
 
 
-def desktop_estimate_point(displays, normalized):
-    """An unclamped estimate is expressed on the primary display's normalized
-    range; values beyond [0,1] reach neighbouring displays and gaps hide."""
-    if not displays or normalized is None:
-        return None
-    reference = next((d for d in displays if d.primary), displays[0])
-    x, y = normalized
-    if not all(math.isfinite(value) for value in (x, y)):
-        return None
-    point = (reference.left + x * (reference.width - 1),
-             reference.top + y * (reference.height - 1))
-    return (round(point[0]), round(point[1])) if any(d.contains(point) for d in displays) else None
-
-
 def configure_dpi():
     """Process-local DPI awareness, before Tk creates a window. No system settings changed."""
     if sys.platform != "win32":
