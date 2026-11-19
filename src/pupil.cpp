@@ -402,8 +402,7 @@ double interior_dark_fraction(std::span<const uint8_t> gray, uint32_t width, uin
 struct Candidate {
     std::vector<Point> points;
     Point origin;
-    double scale, rank;
-    uint32_t minimum;
+    double scale, rank, darkness;
 };
 
 bool trace_enabled() {
@@ -563,7 +562,7 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
             queue.clear();
             queue.push_back(start);
             visited[start] = 1;
-            uint32_t min_x = width, min_y = height, max_x = 0, max_y = 0, minimum = 255;
+            uint32_t min_x = width, min_y = height, max_x = 0, max_y = 0;
             uint64_t sum_x = 0, sum_y = 0;
             for (size_t index = 0; index < queue.size(); ++index) {
                 const auto position = queue[index], x = position % width, y = position / width;
@@ -571,7 +570,6 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                 min_y = std::min(min_y, y);
                 max_x = std::max(max_x, x);
                 max_y = std::max(max_y, y);
-                minimum = std::min(minimum, static_cast<uint32_t>(gray[position]));
                 sum_x += x;
                 sum_y += y;
                 const std::array<uint32_t, 4> neighbors{
@@ -592,10 +590,22 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                 static_cast<double>(area) / (box_width * box_height) < 0.3) {
                 continue;
             }
+            // The interior darkness reference is the darkest 3x3 mean, not the
+            // darkest single pixel: sensor noise pulls a lone minimum ~3 sigma
+            // below the pupil level and the uniform-interior gate then fails.
+            // Border-touching components were rejected, so every 3x3 fits.
+            double darkness = 255;
+            for (const auto position : queue) {
+                uint32_t sum = 0;
+                for (const auto row : {position - width, position, position + width}) {
+                    sum += gray[row - 1] + gray[row] + gray[row + 1];
+                }
+                darkness = std::min(darkness, sum / 9.0);
+            }
             Candidate candidate{{}, {static_cast<double>(sum_x) / static_cast<double>(area),
                                      static_cast<double>(sum_y) / static_cast<double>(area)},
                                 std::max(box_width, box_height) / 2,
-                                std::sqrt(static_cast<double>(area)), minimum};
+                                std::sqrt(static_cast<double>(area)), darkness};
             if (expected != nullptr) {
                 const double scale_ratio = candidate.scale / expected->radius_x;
                 const double distance = std::hypot(candidate.origin.x - expected->x,
@@ -692,7 +702,8 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                          coarse_valid ? 1 : 0, edges.fraction, edges.coverage, ellipse.x, ellipse.y, ellipse.rx, ellipse.ry);
         }
         if (coarse_valid) {
-            consider(ellipse, candidate.scale, 0.2, std::min(220U, candidate.minimum + 16));
+            consider(ellipse, candidate.scale, 0.2,
+                     static_cast<uint32_t>(std::min(220.0, candidate.darkness + 16)));
         }
     }
     for (const double fraction : {0.16, 0.24, 0.32}) {

@@ -1,6 +1,7 @@
 import ctypes as ct
 import math
 import os
+import random
 import unittest
 from dataclasses import replace
 
@@ -102,6 +103,50 @@ class ExperimentalFeatureTests(unittest.TestCase):
         self.assertTrue(feature.valid)
         self.assertAlmostEqual(feature.x, expected[0], delta=1.5)
         self.assertAlmostEqual(feature.y, expected[1], delta=1.5)
+
+    @staticmethod
+    def noisy_eye(width, height, cx, cy, radius, *, noise, seed, ratio=0.85, angle=0.4):
+        """Seeded eye: textured iris 2.3x the pupil, one glint, Gaussian sensor noise."""
+        rng = random.Random(seed)
+        iris = radius * 2.3
+        cosine, sine = math.cos(angle), math.sin(angle)
+        data = bytearray(width * height)
+        for y in range(height):
+            for x in range(width):
+                dx, dy = x - cx, y - cy
+                value = 160 + 0.05 * (x - width / 2)
+                if abs(dx) < iris + 8 and abs(dy) < iris + 8:
+                    u, v = cosine * dx + sine * dy, -sine * dx + cosine * dy
+                    r = math.hypot(u, v / ratio)
+                    texture = (105 + 10 * math.sin(math.atan2(dy, dx) * 23) +
+                               6 * math.sin(math.hypot(dx, dy) * 0.7))
+                    value += (texture - value) / (1 + math.exp(max(-40, min(40, (r - iris) / 1.5))))
+                    value += (30 - value) / (1 + math.exp(max(-40, min(40, (r - radius) / 1.2))))
+                    if math.hypot(dx - 0.4 * radius, dy + 0.3 * radius) < 3:
+                        value = 250
+                data[y * width + x] = max(0, min(255, round(value + rng.gauss(0, noise))))
+        return bytes(data)
+
+    def test_sensor_noise_does_not_reject_a_uniformly_dark_pupil(self):
+        # The interior gate was anchored to the single darkest pixel; noise of
+        # sigma 7 pushed it ~3 sigma down and every real pupil was rejected.
+        for seed in range(4):
+            rng = random.Random(100 + seed)
+            cx, cy = rng.uniform(120, 200), rng.uniform(100, 140)
+            data = self.noisy_eye(320, 240, cx, cy, 20, noise=7, seed=seed)
+            with self.subTest(seed=seed):
+                feature = self.api.detect(data, 320, 240, 320, PixelFormat.GRAY8)
+                self.assertTrue(feature.valid)
+                self.assertLess(math.hypot(feature.x - cx, feature.y - cy), 2.5)
+                refined = self.api.refine(data, 320, 240, 320, PixelFormat.GRAY8, prior=feature)
+                self.assertTrue(refined.valid)
+                self.assertLess(math.hypot(refined.x - cx, refined.y - cy), 2.5)
+
+    def test_sensor_noise_alone_does_not_create_a_pupil(self):
+        rng = random.Random(7)
+        data = bytes(max(0, min(255, round(150 + 0.05 * x + rng.gauss(0, 8))))
+                     for _ in range(240) for x in range(320))
+        self.assertFalse(self.api.detect(data, 320, 240, 320, PixelFormat.GRAY8).valid)
 
     def test_dark_rectangle_is_not_a_pupil(self):
         data = bytearray([200] * (180 * 130))
