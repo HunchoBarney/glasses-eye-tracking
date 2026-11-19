@@ -50,7 +50,7 @@ class EyeFeature:
     angle_radians: float
     edge_support: float
     fit_residual_pixels: float
-    algorithm_version: int = 8
+    algorithm_version: int = 9
 
     @classmethod
     def missing(cls):

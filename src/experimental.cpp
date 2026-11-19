@@ -132,7 +132,7 @@ et_status eye_feature(
         return ET_INVALID_ARGUMENT;
     }
     if (prior != nullptr &&
-        (prior->struct_size < sizeof(*prior) || prior->valid != 1 || prior->algorithm_version != 8 ||
+        (prior->struct_size < sizeof(*prior) || prior->valid != 1 || prior->algorithm_version != 9 ||
          prior->reserved != 0 || !std::isfinite(prior->x) || !std::isfinite(prior->y) ||
          !std::isfinite(prior->radius_x) || !std::isfinite(prior->radius_y) ||
          !std::isfinite(prior->angle_radians) || !std::isfinite(prior->quality) ||
@@ -155,7 +155,7 @@ et_status eye_feature(
             }
         }
         const auto nan = std::numeric_limits<double>::quiet_NaN();
-        et_eye_feature best{sizeof(et_eye_feature), 0, 8, 0, nan, nan, nan, nan, 0, nan, 0, nan};
+        et_eye_feature best{sizeof(et_eye_feature), 0, 9, 0, nan, nan, nan, nan, 0, nan, 0, nan};
         eyetrack::PupilDetection seed;
         if (prior != nullptr) {
             seed = {true, prior->x - roi->x, prior->y - roi->y, prior->radius_x, prior->radius_y,

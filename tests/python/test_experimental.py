@@ -148,6 +148,17 @@ class ExperimentalFeatureTests(unittest.TestCase):
                      for _ in range(240) for x in range(320))
         self.assertFalse(self.api.detect(data, 320, 240, 320, PixelFormat.GRAY8).valid)
 
+    def test_small_pupil_is_not_crowded_out_by_repeated_iris_components(self):
+        # The iris reappears at every quantile threshold; eight copies of it
+        # used to fill the candidate pool so a radius-10 pupil was never fitted.
+        for seed, (cx, cy) in enumerate(((320.0, 240.0), (301.5, 251.2))):
+            data = self.noisy_eye(640, 480, cx, cy, 10, noise=3, seed=seed)
+            with self.subTest(seed=seed):
+                feature = self.api.detect(data, 640, 480, 640, PixelFormat.GRAY8)
+                self.assertTrue(feature.valid)
+                self.assertLess(math.hypot(feature.x - cx, feature.y - cy), 2)
+                self.assertLess(feature.radius_x, 14)
+
     def test_dark_rectangle_is_not_a_pupil(self):
         data = bytearray([200] * (180 * 130))
         for y in range(40, 90):
@@ -199,7 +210,8 @@ class ExperimentalFeatureTests(unittest.TestCase):
             self.api.refine(data, 180, 130, 180, PixelFormat.GRAY8,
                             prior=replace(prior, radius_x=math.nan))
         for changes in ({"algorithm_version": 3}, {"algorithm_version": 4}, {"algorithm_version": 5},
-                        {"algorithm_version": 6}, {"algorithm_version": 7}, {"valid": False}, {"radius_y": 0},
+                        {"algorithm_version": 6}, {"algorithm_version": 7}, {"algorithm_version": 8},
+                        {"valid": False}, {"radius_y": 0},
                         {"quality": math.inf}, {"edge_support": 1.01}):
             with self.subTest(changes=changes), self.assertRaises(SdkError):
                 self.api.refine(data, 180, 130, 180, PixelFormat.GRAY8,

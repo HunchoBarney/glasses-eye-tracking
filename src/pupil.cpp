@@ -635,7 +635,22 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                     candidate.points.push_back({static_cast<double>(x), static_cast<double>(col_max[x - min_x])});
                 }
             }
-            if (candidates.size() < 8) {
+            // The same component reappears at each higher threshold. Keep one
+            // entry per component, or a large iris fills the whole pool and a
+            // small nested pupil is never fitted. Nested components of clearly
+            // different size (pupil inside iris) remain separate entries.
+            const auto duplicate = std::find_if(candidates.begin(), candidates.end(),
+                [&](const Candidate& other) {
+                    const double larger = std::max(other.scale, candidate.scale);
+                    return larger <= 1.35 * std::min(other.scale, candidate.scale) &&
+                        std::hypot(other.origin.x - candidate.origin.x,
+                                   other.origin.y - candidate.origin.y) <= 0.3 * larger;
+                });
+            if (duplicate != candidates.end()) {
+                if (candidate.rank > duplicate->rank) {
+                    *duplicate = std::move(candidate);
+                }
+            } else if (candidates.size() < 8) {
                 candidates.push_back(std::move(candidate));
             } else {
                 const auto smallest = std::min_element(candidates.begin(), candidates.end(),
