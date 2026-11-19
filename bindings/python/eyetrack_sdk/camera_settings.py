@@ -1,0 +1,227 @@
+"""Explicit camera assignments and connection-scoped confirmation.
+
+A USB interface ID may identify a port rather than a physical camera. Never
+infer left/right from enumeration order, friendly names, or the remaining ID.
+"""
+from __future__ import annotations
+
+import ctypes as ct
+from dataclasses import asdict, replace
+from functools import cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import uuid
+
+from . import load_camera_profile
+
+EYE_ROLES = ("right_eye", "left_eye")
+ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
+
+
+class _PropertyKey(ct.Structure):
+    _fields_ = [("guid", ct.c_ubyte * 16), ("pid", ct.c_uint32)]
+
+
+@cache
+def _device_api():
+    api = ct.WinDLL("cfgmgr32")
+    api.CM_Locate_DevNodeW.argtypes = [ct.POINTER(ct.c_uint32), ct.c_wchar_p, ct.c_uint32]
+    api.CM_Locate_DevNodeW.restype = ct.c_uint32
+    api.CM_Get_DevNode_PropertyW.argtypes = [
+        ct.c_uint32, ct.POINTER(_PropertyKey), ct.POINTER(ct.c_uint32),
+        ct.c_void_p, ct.POINTER(ct.c_uint32), ct.c_uint32,
+    ]
+    api.CM_Get_DevNode_PropertyW.restype = ct.c_uint32
+    return api
+
+
+def connection_stamp(config):
+    """Windows PnP arrival FILETIME, including replug at the very same port.
+
+    No registry writes, capture, or subprocess. Unknown identity is never
+    persisted as a confirmed connection; other platforms require confirmation
+    for each new app camera session until a comparable adapter is available.
+    """
+    if config.platform != "windows" or sys.platform != "win32":
+        return None
+    try:
+        api, node = _device_api(), ct.c_uint32()
+        if api.CM_Locate_DevNodeW(ct.byref(node), config.device_instance_id, 0):
+            return None
+        key = _PropertyKey(
+            (ct.c_ubyte * 16).from_buffer_copy(
+                uuid.UUID("83da6326-97a6-4088-9453-a1923f573b29").bytes_le), 102)
+        kind, size, arrival = ct.c_uint32(), ct.c_uint32(8), ct.c_uint64()
+        status = api.CM_Get_DevNode_PropertyW(
+            node, ct.byref(key), ct.byref(kind), ct.byref(arrival), ct.byref(size), 0)
+        if status or kind.value != 0x10 or size.value != 8 or not arrival.value:
+            return None
+        return str(arrival.value)
+    except (OSError, AttributeError):
+        return None
+
+
+def _atomic_json(path, document):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=path.name + "-", suffix=".tmp", delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(document, output, indent=2, allow_nan=False)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _identity(device_id, platform):
+    return device_id.casefold() if platform == "windows" else device_id
+
+
+def _device_key(device_id, platform):
+    return hashlib.sha256(_identity(device_id, platform).encode()).hexdigest()[:24]
+
+
+def _profile_key(profile):
+    return hashlib.sha256(json.dumps(
+        [asdict(config) for config in profile], sort_keys=True).encode()).hexdigest()
+
+
+class CameraSettings:
+    """Desktop-owned preferences; raw device IDs never need to enter UI reports."""
+
+    def __init__(self, path, enumerate_cameras, *, eye_mode=None, read_connection=connection_stamp):
+        self.path = Path(path).resolve()
+        self.state_path = self.path.with_name(self.path.stem + ".settings.json")
+        self.enumerate_cameras, self.read_connection = enumerate_cameras, read_connection
+        self.profile = load_camera_profile(self.path)
+        self.available = ()
+        try:
+            with self.state_path.open("rb") as source:
+                payload = source.read(65537)
+            saved = json.loads(payload) if len(payload) <= 65536 else {}
+            self.saved = saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
+        except (OSError, ValueError):
+            self.saved = {}
+        self.eye_mode = eye_mode or self.saved.get("eye_mode", "detail")
+        if self.eye_mode not in ("detail", "fast"):
+            self.eye_mode = "detail"
+
+    def connections(self, profile):
+        return {config.role: self.read_connection(config)
+                for config in profile if config.role in EYE_ROLES}
+
+    def refresh(self):
+        self.available = tuple(self.enumerate_cameras())
+
+    def begin_session(self):
+        # Reconnect must read saved changes, not a profile captured by an old lambda.
+        self.profile = load_camera_profile(self.path)
+        self.refresh()
+        connections = self.connections(self.profile)
+        confirmation = self.saved.get("confirmation")
+        confirmed = (all(connections.values()) and confirmation == {
+            "profile": _profile_key(self.profile), "connections": connections,
+        })
+        return self.profile, connections, bool(confirmed)
+
+    def _save(self, **changes):
+        document = {**self.saved, "version": 1, "eye_mode": self.eye_mode, **changes}
+        _atomic_json(self.state_path, document)
+        self.saved = document
+
+    def confirm(self, profile, connections):
+        if (profile != self.profile or load_camera_profile(self.path) != profile or
+                self.connections(profile) != connections):
+            raise ValueError("The camera connections changed. Reconnect before confirming the eye sides.")
+        self._save(confirmation={"profile": _profile_key(profile), "connections": connections})
+
+    def set_mode(self, mode):
+        if mode not in ("detail", "fast"):
+            raise ValueError("Choose wide view or fast eye capture.")
+        self._save(eye_mode=mode)
+        self.eye_mode = mode
+
+    def _matches_family(self, config, camera):
+        # Explicit selection is restricted to the configured USB hardware family.
+        # In particular, an unrelated webcam is never substituted for a rig camera.
+        if config.platform != "windows":
+            return True
+        family = _identity(camera.device_id, "windows").split("\\")[:2]
+        allowed = (self.profile if config.role in EYE_ROLES else (config,))
+        return any(family == _identity(item.device_instance_id, "windows").split("\\")[:2]
+                   for item in allowed if item.role in EYE_ROLES or item.role == config.role)
+
+    def choices(self):
+        result = {}
+        for config in self.profile:
+            current = _device_key(config.device_instance_id, config.platform)
+            options = [{
+                "value": _device_key(camera.device_id, config.platform),
+                "label": camera.name + " · …" + camera.device_id[-16:],
+                "connected": True,
+            } for camera in self.available if self._matches_family(config, camera)]
+            if not any(option["value"] == current for option in options):
+                options.insert(0, {
+                    "value": current, "label": "Saved camera · disconnected", "connected": False,
+                })
+            result[config.role] = {"selected": current, "options": options}
+        return result
+
+    def assign(self, bindings):
+        if (not isinstance(bindings, dict) or
+                set(bindings) != {config.role for config in self.profile} or
+                not all(isinstance(key, str) for key in bindings.values())):
+            raise ValueError("Choose one connected camera for each configured role.")
+        if load_camera_profile(self.path) != self.profile:
+            raise ValueError("The saved camera profile changed. Reconnect before editing its assignments.")
+        self.refresh()
+        result, used = [], set()
+        for config in self.profile:
+            matches = [camera for camera in self.available
+                       if self._matches_family(config, camera) and
+                       _device_key(camera.device_id, config.platform) == bindings[config.role]]
+            if (not matches and config.role == "world" and
+                    bindings[config.role] == _device_key(config.device_instance_id, config.platform)):
+                # An absent optional scene camera must not prevent correcting the eyes.
+                result.append(config)
+                used.add(_identity(config.device_instance_id, config.platform))
+                continue
+            if len(matches) != 1:
+                raise ValueError(f"{ROLE_LABELS[config.role]} camera is no longer connected. Refresh the list.")
+            device_id = matches[0].device_id
+            key = _identity(device_id, config.platform)
+            if key in used:
+                raise ValueError("Each eye and the world view need a different camera.")
+            used.add(key)
+            previous = next((item for item in self.profile
+                             if _identity(item.device_instance_id, item.platform) == key), None)
+            # Rotation describes the mounted eye; measured intrinsics belong to
+            # the physical camera. New, unmeasured devices have no intrinsics.
+            result.append(replace(config, device_instance_id=device_id,
+                                  intrinsics=previous.intrinsics if previous else None))
+        document = {"schema_version": 3, "platform": result[0].platform, "cameras": []}
+        for config in result:
+            camera = {"role": config.role, "device_instance_id": config.device_instance_id,
+                      "orientation": config.orientation.name.lower()}
+            if config.intrinsics is not None:
+                camera["intrinsics"] = asdict(config.intrinsics)
+            document["cameras"].append(camera)
+        # Clear confirmation first, including when explicitly reapplying the same
+        # IDs. If either atomic write fails, the next session remains unconfirmed.
+        self._save(confirmation=None)
+        _atomic_json(self.path, document)
+        self.profile = tuple(result)
+
+    def swap_eyes(self):
+        bindings = {role: choice["selected"] for role, choice in self.choices().items()}
+        bindings["right_eye"], bindings["left_eye"] = bindings["left_eye"], bindings["right_eye"]
+        self.assign(bindings)

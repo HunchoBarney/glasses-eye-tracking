@@ -1,0 +1,847 @@
+import json
+import math
+import os
+import threading
+import time
+import unittest
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from eyetrack_sdk import CameraConfig, CameraIntrinsics, Orientation, PixelFormat, Sdk
+from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
+from eyetrack_sdk.app_controller import AppController, CommandError
+from eyetrack_sdk.experimental import EyeFeature
+from eyetrack_sdk.eye_model import EyeModel3D
+from eyetrack_sdk.desktop import Display, desktop_estimate_point, desktop_point, desktop_targets
+from eyetrack_sdk.performance import RateMeter
+from eyetrack_sdk.presentation import ReferencePresenter
+from eyetrack_sdk.preview_transport import PreviewTransport
+from eyetrack_sdk.pupil_tracking import PupilTrackingResult
+from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
+from eyetrack_sdk.tracking import EyeObservation
+
+
+class LiveWorkerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sdk = Sdk(os.environ["EYETRACK_LIBRARY"])
+
+    def setUp(self):
+        self.started = {role: threading.Event() for role in (CameraRole.RIGHT_EYE, CameraRole.LEFT_EYE)}
+        self.captures = []
+        self.fail_role = None
+        test = self
+
+        class FakeCapture:
+            def __init__(self, _api, _device, role, **options):
+                self.role = role
+                self.info = SimpleNamespace(width=options["width"], height=options["height"])
+                self.owner_thread, self.readers = threading.get_ident(), set()
+                self.active_reads, self.closed_safely = 0, False
+                self.idle = threading.Event()
+                test.captures.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.closed_safely = self.active_reads == 0 and threading.get_ident() == self.owner_thread
+
+            def stats(self):
+                return SimpleNamespace(received_frames=0, sdk_skipped_frames=0)
+
+            def read(self, timeout_ms=0):
+                self.readers.add(threading.get_ident())
+                self.active_reads += 1
+                test.started[self.role].set()
+                try:
+                    if test.fail_role == self.role:
+                        raise RuntimeError("Injected eye-reader failure")
+                    self.idle.wait(timeout_ms / 1000)
+                    return None
+                finally:
+                    self.active_reads -= 1
+
+        self.fake_capture = FakeCapture
+        profile = (
+            CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
+            CameraConfig("left_eye", "test-left", Orientation.ROTATE_180),
+        )
+        self.runtime = TrackingRuntime(self.sdk, profile)
+
+    def test_eye_readers_are_independent_and_join_before_native_close(self):
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture):
+            self.runtime.start()
+            try:
+                for started in self.started.values():
+                    self.assertTrue(started.wait(5))
+                reader_ids = [next(iter(capture.readers)) for capture in self.captures]
+                self.assertEqual(len(set(reader_ids)), 2)
+                self.assertNotIn(self.runtime.thread.ident, reader_ids)
+            finally:
+                self.runtime.close()
+        self.assertTrue(all(capture.closed_safely for capture in self.captures))
+
+    def test_reader_failure_stops_both_and_preserves_the_error(self):
+        self.fail_role = CameraRole.RIGHT_EYE
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture):
+            self.runtime.start()
+            self.runtime.thread.join(5)
+            try:
+                self.assertFalse(self.runtime.thread.is_alive())
+                self.assertIn("Injected eye-reader failure", self.runtime.error)
+            finally:
+                self.runtime.close()
+        self.assertTrue(all(capture.closed_safely for capture in self.captures))
+
+    def test_replug_invalidates_assignment_and_joins_readers_before_close(self):
+        self.runtime.connection_check = Mock(return_value=False)
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture):
+            self.runtime.start()
+            self.runtime.thread.join(5)
+            try:
+                self.assertFalse(self.runtime.thread.is_alive())
+                self.assertFalse(self.runtime.assignment_confirmed)
+                self.assertIn("unplugged or changed", self.runtime.error)
+                self.assertEqual(self.runtime.session.stage, "align")
+                self.assertEqual(self.runtime.previews, {})
+            finally:
+                self.runtime.close()
+        self.assertTrue(all(capture.closed_safely for capture in self.captures))
+
+    def test_unconfirmed_eyes_cannot_calibrate_and_confirmation_needs_fresh_views(self):
+        runtime = self.runtime
+        runtime.ready = True
+        runtime.assignment_confirmed = False
+        self.assertFalse(runtime.calibrate(1200, 700))
+        self.assertIn("Confirm", runtime.session.message)
+        with self.assertRaisesRegex(ValueError, "fresh images"):
+            runtime.confirm_camera_assignment()
+        now = runtime.capture_api.now()
+        runtime.previews = {
+            role: (SimpleNamespace(metadata=SimpleNamespace(received_time=now)),)
+            for role in ("right_eye", "left_eye")
+        }
+        with patch.object(runtime.capture_api, "now", return_value=replace(now, value_ns=now.value_ns + 251_000_000)):
+            self.assertFalse(runtime.camera_views_ready())
+            with self.assertRaises(ValueError):
+                runtime.confirm_camera_assignment()
+        with patch.object(runtime.capture_api, "now", return_value=now):
+            runtime.confirm_camera_assignment()
+        self.assertTrue(runtime.assignment_confirmed)
+        runtime.close()
+
+    def test_close_resets_final_worker_publications_after_join_and_is_terminal(self):
+        runtime = self.runtime
+        runtime.dot = Mock()
+        generation = runtime.generation
+        joined = []
+
+        def join_last_worker():
+            self.assertTrue(runtime.stop_event.is_set())
+            self.assertTrue(runtime.input_event.is_set())
+            # Model a final in-flight publication before join returns.
+            runtime.ready = True
+            runtime.session.start(1200, 700, mode="quick")
+            runtime.previews["right_eye"] = object()
+            runtime.observations["right_eye"] = object()
+            runtime.model_states["right_eye"] = object()
+            runtime.dot.clear.assert_not_called()
+            joined.append(True)
+
+        runtime.thread = Mock()
+        runtime.thread.join.side_effect = join_last_worker
+        runtime.close()
+        self.assertEqual(joined, [True])
+        runtime.thread.join.assert_called_once_with()
+        self.assertFalse(runtime.ready)
+        self.assertGreater(runtime.generation, generation)
+        self.assertEqual(runtime.session.stage, "align")
+        self.assertIsNone(runtime.session.target)
+        self.assertEqual(runtime.previews, {})
+        self.assertEqual(runtime.observations, {})
+        self.assertEqual(runtime.model_states, {})
+        runtime.dot.clear.assert_called_once_with()
+        with patch("eyetrack_sdk.runtime.threading.Thread") as thread:
+            with self.assertRaises(RuntimeError):
+                runtime.start()
+            thread.assert_not_called()
+
+    def test_close_before_start_also_prevents_creating_capture_workers(self):
+        self.runtime.close()
+        self.assertIsNone(self.runtime.thread)
+        with patch("eyetrack_sdk.runtime.threading.Thread") as thread:
+            with self.assertRaises(RuntimeError):
+                self.runtime.start()
+            thread.assert_not_called()
+        self.assertEqual(self.captures, [])
+
+    def test_both_explicit_eye_regions_are_required_before_calibration(self):
+        self.runtime.ready = True
+        self.runtime.calibrate(1200, 700)
+        self.assertEqual(self.runtime.session.stage, "align")
+        self.runtime.set_region("right_eye", 180, 100, 320, 240)
+        self.runtime.calibrate(1200, 700)
+        self.assertEqual(self.runtime.session.stage, "align")
+        self.runtime.set_region("left_eye", 180, 120, 320, 240)
+        self.runtime.calibrate(1200, 700)
+        self.assertEqual(self.runtime.session.stage, "align")
+        now = self.runtime.capture_api.now()
+        self.runtime.observations = {
+            role: EyeObservation(1, now, SourceKind.LIVE, (0.5, 0.5), 0.8,
+                                 (0.5, 0.5), (0, 0, -1), "tracking")
+            for role in ("right_eye", "left_eye")
+        }
+        self.runtime.model_states = {
+            role: SimpleNamespace(valid=True, state="tracking")
+            for role in self.runtime.observations
+        }
+        self.runtime.calibrate(1200, 700)
+        self.assertEqual(self.runtime.session.stage, "calibrate")
+        self.assertEqual(self.runtime.session.feature_mode, "pupil_center")
+        self.runtime.close()
+
+    def test_model_only_never_enters_calibration(self):
+        runtime = TrackingRuntime(
+            self.sdk,
+            (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
+             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
+            model_only=True)
+        runtime.ready = True
+        self.assertFalse(runtime.calibrate(1200, 700))
+        self.assertEqual(runtime.session.stage, "align")
+        self.assertIsNone(runtime.session.target)
+        self.assertIn("Screen gaze is unavailable", runtime.session.message)
+        runtime.collect()
+        self.assertEqual(runtime.session.stage, "align")
+        runtime.close()
+
+    def test_motion_preview_never_publishes_screen_gaze_and_hides_on_bad_input(self):
+        runtime = TrackingRuntime(
+            self.sdk,
+            (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
+             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
+            uncalibrated_dot=True)
+        now = runtime.capture_api.now()
+        eye = EyeObservation(1, now, SourceKind.LIVE, (0.4, 0.7), 0.8)
+        runtime.selected_regions.add("right_eye")
+        with patch.object(runtime.capture_api, "now", return_value=now):
+            runtime.observations["right_eye"] = eye
+            self.assertEqual(runtime.motion_preview().point, (0.4, 0.7))
+            self.assertIsNone(runtime.motion_preview("left_eye").point)
+            self.assertIsNone(runtime.dot.last_valid_sample)
+            self.assertIsNone(runtime.dot.render(now).point)
+            for changed in (
+                replace(eye, timestamp=replace(now, value_ns=now.value_ns - 100_000_001)),
+                replace(eye, timestamp=replace(now, value_ns=now.value_ns + 1)),
+                replace(eye, timestamp=replace(now, clock_id=now.clock_id + 1)),
+                replace(eye, point=None), replace(eye, quality=float("nan")),
+                replace(eye, source_kind=SourceKind.SIMULATED),
+            ):
+                runtime.observations["right_eye"] = changed
+                self.assertIsNone(runtime.motion_preview().point)
+        self.assertEqual(runtime.session.stage, "align")
+        runtime.close()
+
+    def test_model_only_and_uncalibrated_dot_are_mutually_exclusive(self):
+        with self.assertRaises(ValueError):
+            TrackingRuntime(
+                self.sdk,
+                (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
+                 CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
+                model_only=True, uncalibrated_dot=True)
+
+    def run_eye_frames(self, *, during_process=None, configuration_changed=False, intrinsics=None,
+                       post_process_clock=None, invalidations=None):
+        runtime = self.runtime
+        role = "right_eye"
+        runtime.set_region(role, 180, 100, 320, 240)
+        runtime.session.stage = "calibrate"
+        generation = runtime.generation
+        stamp = runtime.capture_api.now()
+        checked_at = stamp if post_process_clock is None else post_process_clock(stamp)
+        runtime.performance[role] = {
+            "processed": RateMeter(), "supported": RateMeter(),
+            "last_stats_at": time.monotonic(), "last_received": 0,
+            "capture_hz": 0, "detection_ms": 0, "input_age_ms": 0,
+            "valid_total": 0, "sdk_skips": 0,
+        }
+
+        class FrameCapture:
+            sequence = 0
+
+            def read(self, timeout_ms=0):
+                self.sequence += 1
+                if self.sequence > 1:
+                    runtime.stop_event.set()
+                    return None
+                return SimpleNamespace(
+                    data=b"", row_stride=320,
+                    metadata=SimpleNamespace(sequence=1, width=320, height=240,
+                                             received_time=stamp, source_kind=SourceKind.SIMULATED),
+                )
+
+            def stats(self):
+                return SimpleNamespace(received_frames=1, sdk_skipped_frames=0)
+
+        class FrameTracker:
+            statistics = {"losses": 0, "reacquisitions": 0}
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def reset(self, _roi=None):
+                pass
+
+            def process(self, _frame, _now):
+                if during_process is not None:
+                    during_process()
+                feature = EyeFeature(True, 200, 120, 15, 12, 0.8, 0, 0.8, 0.2)
+                return PupilTrackingResult(feature, (80, 30, 240, 180), "tracking",
+                                           configuration_changed=configuration_changed)
+
+            def invalidate(self, reason, *, now_ns=None):
+                if invalidations is not None:
+                    invalidations.append((reason, now_ns))
+                return PupilTrackingResult(EyeFeature.missing(), (80, 30, 240, 180), "lost", reason)
+
+        with patch("eyetrack_sdk.runtime.PupilTracker", FrameTracker), \
+                patch.object(runtime.capture_api, "now", side_effect=(stamp, checked_at)):
+            runtime._eye_loop(role, FrameCapture(), Orientation.IDENTITY, intrinsics)
+        self.assertIsNone(runtime.error)
+        return generation
+
+    def test_automatic_region_motion_preserves_global_coordinates_and_calibration_stage(self):
+        generation = self.run_eye_frames()
+        self.assertEqual(self.runtime.generation, generation)
+        self.assertEqual(self.runtime.session.stage, "calibrate")
+        self.assertEqual(self.runtime.regions["right_eye"], (80, 30, 240, 180))
+        observation = self.runtime.observations["right_eye"]
+        self.assertEqual(observation.point, (200 / 319, 120 / 239))
+        self.assertEqual(observation.source_kind, SourceKind.SIMULATED)
+
+    def test_manual_selection_during_detection_discards_the_old_generation(self):
+        def reselect():
+            self.runtime.set_region("right_eye", 260, 170, 320, 240)
+        generation = self.run_eye_frames(during_process=reselect)
+        self.assertGreater(self.runtime.generation, generation)
+        self.assertEqual(self.runtime.session.stage, "align")
+        self.assertNotIn("right_eye", self.runtime.observations)
+        self.assertNotIn("right_eye", self.runtime.previews)
+        self.assertNotIn("right_eye", self.runtime.model_states)
+        self.assertEqual(self.runtime.regions["right_eye"], (80, 60, 240, 180))
+
+    def test_stream_configuration_change_invalidates_mapping_before_publication(self):
+        generation = self.run_eye_frames(configuration_changed=True)
+        self.assertGreater(self.runtime.generation, generation)
+        self.assertEqual(self.runtime.session.stage, "align")
+        self.assertNotIn("right_eye", self.runtime.selected_regions)
+        self.assertNotIn("right_eye", self.runtime.observations)
+
+    def test_tracking_generation_discards_eye_model_state(self):
+        calls = []
+        original = EyeModel3D
+        intrinsics = CameraIntrinsics(500.0, 500.0, 159.5, 119.5)
+
+        def factory(*args, **kwargs):
+            calls.append((args, kwargs))
+            return original(*args, **kwargs)
+
+        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=factory):
+            self.run_eye_frames(intrinsics=intrinsics)
+            self.assertIn("right_eye", self.runtime.model_states)
+            self.runtime.stop_event.clear()
+            self.run_eye_frames(intrinsics=intrinsics)
+        self.assertEqual(len(calls), 2)
+        self.assertIs(calls[0][1]["intrinsics"], intrinsics)
+        self.assertLessEqual(self.runtime.model_states["right_eye"].observations, 1)
+
+    def test_stalled_input_is_reported_stale_without_refreshing_processing_age(self):
+        self.run_eye_frames()
+        stamp = self.runtime.performance["right_eye"]["last_input_time"]
+        now = type(stamp)(stamp.value_ns + 150_000_000, stamp.clock_id, stamp.domain, True)
+        with patch.object(self.runtime.capture_api, "now", return_value=now):
+            row = self.runtime.performance_snapshot()["right_eye"]
+        self.assertEqual(row["tracking_state"], "stale")
+        self.assertEqual(row["current_input_age_ms"], 150)
+        self.assertEqual(row["input_age_ms"], 0)
+
+    def test_detection_availability_tracks_recent_losses_and_expires_when_input_stalls(self):
+        self.run_eye_frames()
+        performance = self.runtime.performance["right_eye"]
+        performance["processed"], performance["supported"] = RateMeter(), RateMeter()
+        for stamp in (10.0, 10.25, 10.5, 10.75):
+            performance["processed"].mark(stamp)
+        for stamp in (10.0, 10.5):
+            performance["supported"].mark(stamp)
+        with patch("eyetrack_sdk.runtime.time.monotonic", return_value=11.0):
+            row = self.runtime.performance_snapshot()["right_eye"]
+        self.assertEqual(row["recent_pupil_support"], 0.5)
+        self.assertEqual(row["recent_processed_frames"], 4)
+        with patch("eyetrack_sdk.runtime.time.monotonic", return_value=12.4):
+            row = self.runtime.performance_snapshot()["right_eye"]
+        self.assertEqual(row["recent_pupil_support"], 0.5)
+        self.assertEqual(row["recent_processed_frames"], 2)
+        with patch("eyetrack_sdk.runtime.time.monotonic", return_value=13.0):
+            row = self.runtime.performance_snapshot()["right_eye"]
+        self.assertIsNone(row["recent_pupil_support"])
+        self.assertEqual(row["recent_processed_frames"], 0)
+
+    def test_post_processing_age_check_fails_closed_using_one_identified_timestamp(self):
+        cases = (
+            ("stale_input", lambda stamp: replace(stamp, value_ns=stamp.value_ns + 150_000_000), 150),
+            ("invalid_input_time", lambda stamp: replace(stamp, clock_id=stamp.clock_id + 1), None),
+            ("invalid_input_time", lambda stamp: replace(stamp, domain=ClockDomain.REPLAY), None),
+            ("invalid_input_time", lambda stamp: replace(stamp, valid=False), None),
+            ("invalid_input_time", lambda stamp: replace(stamp, value_ns=stamp.value_ns - 1), None),
+        )
+        for index, (reason, post_process_clock, expected_age) in enumerate(cases):
+            with self.subTest(case=index, reason=reason):
+                invalidations = []
+                self.runtime.stop_event.clear()
+                self.run_eye_frames(post_process_clock=post_process_clock, invalidations=invalidations)
+                observation = self.runtime.observations["right_eye"]
+                self.assertEqual(invalidations, [(reason, post_process_clock(observation.timestamp).value_ns)])
+                self.assertIsNone(observation.point)
+                self.assertIsNone(observation.model_point)
+                self.assertFalse(self.runtime.previews["right_eye"][1].valid)
+                performance = self.runtime.performance["right_eye"]
+                self.assertEqual(performance["tracking_reason"], reason)
+                self.assertEqual(performance["input_age_ms"], expected_age)
+                self.assertEqual(performance["valid_total"], 0)
+
+    def test_clock_mismatch_and_future_time_have_no_comparable_input_age(self):
+        stamp = self.runtime.capture_api.now()
+        now = type(stamp)(stamp.value_ns - 1, stamp.clock_id, stamp.domain, True)
+        self.assertIsNone(_input_age_ms(stamp, now))
+        now = type(stamp)(stamp.value_ns, stamp.clock_id + 1, stamp.domain, True)
+        self.assertIsNone(_input_age_ms(stamp, now))
+
+    def preview_fixture(self):
+        now = self.runtime.capture_api.now()
+        frame = SimpleNamespace(data=bytes(range(18)), row_stride=9, metadata=SimpleNamespace(
+            sequence=1, width=3, height=2, pixel_format=PixelFormat.BGR24, received_time=now))
+        self.runtime.previews["right_eye"] = (
+            frame, EyeFeature(True, 1, 1, 1, 0.5, 0.8, 0, 0.8, 0.2),
+            Orientation.IDENTITY, (0, 0, 3, 2), "tracking", None)
+        return now, PreviewTransport(self.runtime, "synthetic-runtime")
+
+    def test_stale_preview_removes_old_pupil_without_counting_a_new_frame(self):
+        now, transport = self.preview_fixture()
+        first = transport.get("right_eye")
+        self.assertIsNotNone(first.payload_metadata(now)["pupil"])
+        stale = replace(now, value_ns=now.value_ns + 100_000_001)
+        second = transport.get("right_eye")
+        self.assertIs(second, first)
+        self.assertEqual(second.metadata["sequence"], 1)
+        self.assertFalse(second.payload_metadata(stale)["fresh"])
+        self.assertIsNone(second.payload_metadata(stale)["pupil"])
+        self.assertEqual(self.runtime.previews["right_eye"][0].metadata.sequence, 1)
+
+    def test_reset_cannot_relabel_a_previous_frame_as_the_new_generation(self):
+        _, transport = self.preview_fixture()
+        first = transport.get("right_eye")
+        self.runtime.reset("Pupil selection or stream changed")
+        self.assertNotEqual(self.runtime.generation, first.metadata["generation"])
+        self.assertIsNone(transport.get("right_eye"), "Wait for a new-generation frame after reset")
+        with self.assertRaises(ValueError):
+            transport.select_pupil("right_eye", sequence=1, generation=first.metadata["generation"], x=1, y=1)
+
+
+class DesktopGeometryTests(unittest.TestCase):
+    def test_negative_monitor_origins_and_pixel_centers(self):
+        display = Display("left", -1920, -120, 1920, 1080)
+        self.assertEqual(display.point((0, 0)), (-1920, -120))
+        self.assertEqual(display.point((1, 1)), (-1, 959))
+        self.assertTrue(display.contains((-1, 959)))
+        self.assertFalse(display.contains((0, 959)))
+        self.assertIsNone(display.point((1.01, 0.5)))
+
+    def test_desktop_preview_does_not_project_into_gaps(self):
+        screens = (Display("left", -200, 0, 100, 100),
+                   Display("main", 0, 0, 100, 100, True))
+        self.assertIsNone(desktop_point(screens, (0.5, 0.5)))
+        self.assertEqual(desktop_point(screens, (0, 0)), (-200, 0))
+        self.assertEqual(desktop_point(screens, (1, 1)), (99, 99))
+
+    def test_desktop_targets_cover_each_display_with_spread_points(self):
+        screens = (Display("left", -100, 0, 100, 100),
+                   Display("main", 0, 0, 100, 100, True))
+        local = ((0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9))
+        targets = desktop_targets(screens, local)
+        self.assertEqual(len(targets), 6)
+        left_points = [desktop_point(screens, target) for target in targets]
+        self.assertTrue(all(point is not None for point in left_points))
+        left_count = sum(1 for point in left_points if point[0] < 0)
+        self.assertEqual((left_count, len(targets) - left_count), (3, 3))
+        self.assertEqual(desktop_targets((), local), local)
+        self.assertEqual(desktop_targets(screens[:1], local), local)
+        validation = desktop_targets(screens, local[:4], minimum=2)
+        self.assertEqual(len(validation), 4)
+
+    def test_estimate_point_reaches_neighbouring_display_and_hides_in_gaps(self):
+        screens = (Display("left", -100, 0, 100, 100),
+                   Display("main", 50, 0, 100, 100, True))
+        self.assertEqual(desktop_estimate_point(screens, (0.5, 0.5)), (100, 50))
+        self.assertEqual(desktop_estimate_point(screens, (-1.005, 0.5)), (-49, 50))
+        self.assertIsNone(desktop_estimate_point(screens, (-0.4, 0.5)))
+        self.assertIsNone(desktop_estimate_point((), (0.5, 0.5)))
+        self.assertIsNone(desktop_estimate_point(screens, (math.inf, 0.5)))
+
+
+class LiveCalibrationControlTests(unittest.TestCase):
+    """Real runtime/FSM/controller/presenter, synthetic observations and no Tk/capture."""
+    @classmethod
+    def setUpClass(cls):
+        cls.sdk = Sdk(os.environ["EYETRACK_LIBRARY"])
+
+    def setUp(self):
+        profile = (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
+                   CameraConfig("left_eye", "test-left", Orientation.ROTATE_180))
+        self.runtime = TrackingRuntime(self.sdk, profile)
+        self.time, self.sequence = 10_000_000_000, 0
+        clock = patch.object(self.runtime.capture_api, "now", side_effect=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        wall = patch("eyetrack_sdk.app_controller.time", SimpleNamespace(monotonic=lambda: self.time / 1e9))
+        wall.start()
+        self.addCleanup(wall.stop)
+        guard = patch("eyetrack_sdk.runtime.CameraCapture",
+                      side_effect=AssertionError("Control tests must not open cameras"))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.runtime.start = Mock()
+        self.runtime.ready = True
+        self.runtime.selected_regions.update(("right_eye", "left_eye"))
+        self.root, self.marker, self.dot_marker = Mock(), Mock(), Mock()
+        self.idle = []
+        self.root.after_idle.side_effect = self.idle.append
+        self.presenter = ReferencePresenter(self.root, self.marker)
+        self.controller = AppController(lambda: self.runtime, reference=self.presenter, dot_marker=self.dot_marker)
+        self.controller.update_displays((Display("test-display", -1200, 0, 1200, 700, True),))
+        self.addCleanup(self.controller.close)
+        self.feed(self.time)
+        self.controller.start()
+        self.controller.tick()
+
+    def now(self):
+        return Timestamp(self.time, 7, ClockDomain.HOST_MONOTONIC, True)
+
+    def feed(self, ns):
+        self.assertGreaterEqual(ns, self.time)
+        self.time, self.sequence = ns, self.sequence + 1
+        target = self.runtime.session.target or (0.5, 0.5)
+        self.runtime.observations = {
+            role: EyeObservation(self.sequence, self.now(), SourceKind.LIVE,
+                                 (base + scale * target[0], base + scale * target[1]), 0.8)
+            for role, base, scale in (("right_eye", 0.4, 0.2), ("left_eye", 0.3, 0.3))
+        }
+        pair = tuple(self.runtime.observations.values())
+        self.runtime.session.tick(pair, self.now())
+        self.runtime.dot.submit(self.runtime.session.estimate(pair, self.now()))
+        self.controller.tick()
+
+    def command(self, action, **options):
+        future = self.controller.submit({"action": action, "runtime_id": self.controller.runtime_id, **options})
+        self.controller.tick()
+        return future.result(timeout=1)
+
+    def published(self):
+        self.controller._publish()
+        return json.loads(self.controller.state_bytes())
+
+    def acknowledge(self):
+        self.controller.tick()
+        while self.idle:
+            self.idle.pop(0)()
+
+    def start(self, *, guided=True):
+        if not guided:
+            self.command("configure", pace="manual")
+        self.command("calibrate")
+
+    def prepare_target(self):
+        self.controller.tick()
+        if self.presenter.animation is not None:
+            self.feed(self.time + 350_000_001)
+        self.acknowledge()
+        state = self.runtime.session.collection(self.time)
+        if state["phase"] in ("countdown", "validation_intro"):
+            self.feed(self.time + int(state["remaining_ms"] * 1_000_000))
+
+    def capture_current(self):
+        self.prepare_target()
+        self.feed(self.time + 1_200_000_000)
+        started = self.time
+        for index in range(1, 31):
+            self.feed(started + index * 40_000_000)
+        self.assertEqual(self.runtime.session.collection(self.time)["phase"], "captured")
+
+    def test_default_controller_pace_is_automatic_and_manual_setting_is_forwarded(self):
+        self.start()
+        self.assertTrue(self.runtime.session.guided)
+        self.command("cancel")
+        self.start(guided=False)
+        self.assertFalse(self.runtime.session.guided)
+        self.assertTrue(self.runtime.session.presentation_required)
+        self.assertIsNone(self.runtime.dot.last_valid_sample)
+
+    def test_repeated_collect_commands_cannot_bypass_presentation_or_settling(self):
+        self.start(guided=False)
+        with self.assertRaises(CommandError):
+            self.command("collect")
+        self.prepare_target()
+        settled_at = self.time + 1_200_000_000
+        for offset in (0, 100_000_000, 400_000_000, 1_199_999_999):
+            self.feed(settled_at - 1_200_000_000 + offset)
+            with self.assertRaises(CommandError):
+                self.command("collect")
+            self.assertEqual(self.runtime.session.collected, [])
+        self.feed(settled_at)
+        self.assertIsNone(self.runtime.session.collect_start)
+        self.command("collect")
+        self.assertEqual(self.runtime.session.collect_start, settled_at)
+        with self.assertRaises(CommandError):
+            self.command("collect")
+        self.assertFalse(self.runtime.session.paused)
+
+    def test_non_collection_commands_do_not_start_a_manual_target(self):
+        self.start(guided=False)
+        self.prepare_target()
+        self.feed(self.time + 10_000_000_000)
+        for action in ("pause", "resume"):
+            self.command(action)
+        self.prepare_target()
+        self.feed(self.time + 10_000_000_000)
+        self.assertIsNone(self.runtime.session.collect_start)
+        self.assertEqual(self.runtime.session.completed, 0)
+        self.assertIsNone(self.runtime.dot.last_valid_sample)
+
+    def test_marker_acknowledgement_is_deferred_and_repeated_for_a_retry(self):
+        self.start()
+        session = self.runtime.session
+        self.assertIsNone(session.presented_token)
+        self.assertEqual(len(self.idle), 1)
+        self.acknowledge()
+        self.assertEqual(session.presented_token, session.target_token)
+        self.controller.tick()
+        self.assertEqual(self.idle, [])
+        old_token = session.target_token
+        self.command("pause")
+        self.marker.hide.assert_called()
+        self.command("resume")
+        self.assertNotEqual(session.target_token, old_token)
+        self.assertIsNone(session.presented_token)
+        self.assertEqual(len(self.idle), 1)
+        self.acknowledge()
+        self.assertEqual(session.presented_token, session.target_token)
+
+    def test_moving_marker_is_not_acknowledged_until_it_reaches_the_target(self):
+        display = self.controller.selected_display
+        self.presenter.position = display.point((0.5, 0.5))
+        destination = display.point((0.12, 0.15))
+        state = {"phase": "presenting", "token": ("synthetic", 2), "settle_ms": 1200}
+        self.idle.clear()
+        acknowledge = Mock()
+        self.presenter.show((0.12, 0.15), state, display, 100.0, acknowledge)
+        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Follow")
+        self.assertEqual(self.idle, [])
+        self.presenter.show((0.12, 0.15), state, display, 100.175, acknowledge)
+        point = self.marker.show.call_args.args[0]
+        for start, current, end in zip(display.point((0.5, 0.5)), point, destination):
+            self.assertGreater(current, min(start, end))
+            self.assertLess(current, max(start, end))
+        self.presenter.show((0.12, 0.15), state, display, 100.349999, acknowledge)
+        self.assertEqual(self.idle, [])
+        self.presenter.show((0.12, 0.15), state, display, 100.350001, acknowledge)
+        self.assertEqual(self.marker.show.call_args.args[0], destination)
+        self.assertEqual(len(self.idle), 1)
+        acknowledge.assert_not_called()
+        self.idle.pop()()
+        acknowledge.assert_called_once_with(state["token"])
+
+    def test_cancel_ignores_queued_ack_without_stopping_the_camera_runtime(self):
+        self.start()
+        old_token = self.runtime.session.target_token
+        callback = self.idle.pop()
+        self.command("cancel")
+        callback()
+        self.assertEqual(self.runtime.session.stage, "align")
+        self.assertIsNone(self.runtime.session.presented_token)
+        self.assertIsNone(self.runtime.session.collect_start)
+        self.assertFalse(self.runtime.stop_event.is_set())
+        self.assertTrue(self.runtime.ready)
+        self.marker.hide.assert_called()
+        self.start()
+        self.assertNotEqual(self.runtime.session.target_token, old_token)
+        callback()
+        self.assertIsNone(self.runtime.session.presented_token)
+
+    def test_cancel_during_start_countdown_clears_output_and_mapping(self):
+        self.start()
+        self.acknowledge()
+        self.assertEqual(self.runtime.session.collection(self.time)["phase"], "countdown")
+        self.command("cancel")
+        state = self.published()
+        self.assertEqual(state["calibration"]["stage"], "align")
+        self.assertFalse(state["output"]["enabled"])
+        self.assertFalse(state["output"]["visible"])
+        self.assertIsNone(self.runtime.session.target)
+        self.assertFalse(self.runtime.stop_event.is_set())
+
+    def test_marker_and_published_progress_cannot_finish_from_sample_count_alone(self):
+        self.start()
+        self.prepare_target()
+        self.feed(self.time + 1_200_000_000)
+        started = self.time
+        for index in range(1, 31):
+            self.feed(started + index * 10_000_000)
+        state = self.published()["calibration"]["collection"]
+        self.assertGreaterEqual(state["samples"], 12)
+        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["phase"], "capture")
+        self.assertAlmostEqual(state["progress"], 0.25)
+        self.assertAlmostEqual(self.marker.show.call_args.kwargs["progress"], 0.25)
+        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Hold")
+        self.assertEqual(self.runtime.session.completed, 0)
+        self.assertFalse(self.published()["output"]["visible"])
+
+    def test_accepted_feedback_and_next_point_have_consistent_published_counts(self):
+        self.start()
+        self.capture_current()
+        state = self.published()["calibration"]["collection"]
+        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["phase"], "captured")
+        self.assertEqual(state["progress"], 1)
+        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Captured")
+        self.assertEqual(self.marker.show.call_args.kwargs["kind"], "confirmed")
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+        state = self.published()["calibration"]["collection"]
+        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["phase"], "presenting")
+        self.assertEqual(state["samples"], 0)
+        self.assertEqual(self.runtime.session.completed, 1)
+
+    def test_pause_during_feedback_preserves_progress_and_never_duplicates_training(self):
+        self.start()
+        self.capture_current()
+        self.command("pause")
+        state = self.published()["calibration"]["collection"]
+        self.assertEqual(state["phase"], "paused")
+        self.assertEqual(state["progress"], 1)
+        self.assertEqual(state["target"], [1, 9])
+        training = list(self.runtime.session.training)
+        self.feed(self.time + 5_000_000_000)
+        self.command("resume")
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+        self.assertEqual(self.runtime.session.completed, 1)
+        self.assertEqual(self.runtime.session.training, training)
+        self.assertEqual(self.runtime.session.target_number(), (2, 9))
+
+    def test_pause_mid_capture_discards_only_partial_progress_and_hides_reference(self):
+        self.start()
+        self.capture_current()
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+        self.prepare_target()
+        self.feed(self.time + 1_200_000_000)
+        self.feed(self.time + 300_000_000)
+        self.command("pause")
+        state = self.published()["calibration"]["collection"]
+        self.assertEqual(state["phase"], "paused")
+        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["progress"], 0)
+        self.assertEqual(state["samples"], 0)
+        self.assertEqual(self.runtime.session.completed, 1)
+        self.marker.hide.assert_called()
+
+    def test_presenter_rejects_foreign_thread_calls_before_touching_native_markers(self):
+        self.marker.reset_mock()
+        errors = []
+        display = self.controller.selected_display
+        state = {"phase": "presenting", "token": ("synthetic", 1), "settle_ms": 1200}
+        def requester():
+            for operation in (self.presenter.clear,
+                              lambda: self.presenter.show((0.5, 0.5), state, display, 100, Mock())):
+                try:
+                    operation()
+                except RuntimeError:
+                    errors.append("rejected")
+        thread = threading.Thread(target=requester)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, ["rejected", "rejected"])
+        self.marker.show.assert_not_called()
+        self.marker.hide.assert_not_called()
+
+    def test_output_stays_hidden_until_all_independent_checks_and_final_feedback_pass(self):
+        self.start()
+        for number in range(1, 10):
+            self.capture_current()
+            self.assertEqual(self.runtime.session.completed, number)
+            self.assertFalse(self.published()["output"]["visible"])
+            self.assertIsNone(self.runtime.dot.last_valid_sample)
+            self.acknowledge()
+            self.feed(self.time + 599_999_999)
+            self.assertFalse(self.published()["output"]["visible"])
+            self.feed(self.time + 1)
+            if number < 9:
+                self.assertFalse(self.published()["output"]["visible"])
+        self.assertEqual(self.runtime.session.stage, "live")
+        self.assertEqual(self.runtime.session.metrics["held_out_targets"], 4)
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assertIsNotNone(self.runtime.dot.last_valid_sample)
+        # Polling/controller ticks must not manufacture a newer observation time.
+        self.time += 100_000_001
+        self.controller.tick()
+        self.assertFalse(self.published()["output"]["visible"])
+        self.dot_marker.hide.assert_called()
+
+    def test_calibrated_dot_reaches_a_display_beyond_the_calibration_display(self):
+        self.controller.update_displays((
+            Display("left", -1200, 0, 1200, 700),
+            Display("main", 0, 0, 1200, 700, True)))
+        self.command("configure", display="main")
+        self.command("calibrate")
+        total = self.runtime.session.target_number()[1]
+        for number in range(total):
+            self.capture_current()
+            self.assertEqual(self.runtime.session.completed, number + 1)
+            self.acknowledge()
+            self.feed(self.time + 600_000_000)
+        self.assertEqual(self.runtime.session.stage, "live")
+        self.assertEqual(self.runtime.session.metrics["held_out_targets"],
+                         len(self.runtime.session.validation_targets))
+        self.assertGreater(len(self.runtime.session.train_targets), 8)
+        self.sequence += 1
+        self.time += 40_000_000
+        target = (0.25, 0.5)
+        pair = tuple(EyeObservation(self.sequence, self.now(), SourceKind.LIVE,
+                                    (base + scale * target[0], base + scale * target[1]), 0.8)
+                     for base, scale in ((0.4, 0.2), (0.3, 0.3)))
+        self.runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
+        self.runtime.session.tick(pair, self.now())
+        self.runtime.dot.submit(self.runtime.session.estimate(pair, self.now()))
+        self.dot_marker.show.reset_mock()
+        self.controller.tick()
+        point = self.dot_marker.show.call_args[0][0]
+        self.assertLess(point[0], 0)
+
+    def test_estimate_output_is_uncalibrated_anchored_and_never_a_gaze_sample(self):
+        self.command("output", mode="estimate", enabled=True)
+        self.controller.tick()
+        point = self.dot_marker.show.call_args[0][0]
+        self.assertEqual(self.dot_marker.show.call_args[1]["label"], "estimate")
+        self.assertTrue(self.controller.selected_display.contains(point))
+        self.assertIsNone(self.runtime.dot.last_valid_sample)
+        self.runtime.observations = {}
+        self.controller.tick()
+        self.dot_marker.hide.assert_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

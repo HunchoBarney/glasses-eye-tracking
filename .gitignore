@@ -1,0 +1,9 @@
+.build/
+.local/
+.venv/
+__pycache__/
+*.py[cod]
+CMakeUserPresets.json
+.devin/config.local.json
+.devin/mcp_config.local.json
+.pytest_cache/

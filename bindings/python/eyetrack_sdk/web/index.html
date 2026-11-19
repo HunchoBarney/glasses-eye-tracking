@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>EyeTrack</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to controls</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.4-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.4 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-setup" viewBox="0 0 24 24"><path d="M5 4v16M12 4v16M19 4v16"/><path d="M2 8h6M9 15h6M16 9h6" stroke-width="3.5"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h4l3-7 5 14 3-7h5"/></symbol>
+    <symbol id="i-display" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9m-5.7-7a9 9 0 1 0 11.4 0"/></symbol>
+  </svg>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark"><svg><use href="#i-eye"/></svg></span><span>EyeTrack</span></div>
+      <nav aria-label="Main navigation">
+        <button class="nav-item selected" data-view="setup" aria-current="page"><svg><use href="#i-setup"/></svg>Setup</button>
+        <button class="nav-item" data-view="live"><svg><use href="#i-eye"/></svg>Live view</button>
+        <button class="nav-item" data-view="diagnostics"><svg><use href="#i-pulse"/></svg>Diagnostics</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="device-identity"><span class="device-icon"><svg><use href="#i-eye"/></svg></span><div><strong>Your glasses</strong><span id="sidebar-status">Connecting…</span></div></div>
+        <button id="quit-button" class="quiet-button"><svg><use href="#i-power"/></svg>Quit EyeTrack</button>
+        <p class="sidebar-note">Experimental eye tracking</p>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1">
+      <header class="topbar">
+        <span id="view-title">Glasses setup</span>
+        <div class="topbar-actions"><span id="connection-badge" class="status-pill"><span class="status-light"></span><span>Connecting</span></span><button id="connection-button" class="button small secondary" disabled>Start cameras</button></div>
+      </header>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="test-notice" class="test-notice" hidden>Interface test · synthetic input</div>
+      <section id="setup-view" class="view">
+        <div class="page-heading"><h1>Let’s get you set up.</h1><p>Check your eye cameras, then set up a dot for your screen.</p></div>
+        <ol class="setup-steps" aria-label="Setup progress">
+          <li id="step-connect" class="active"><span class="step-number">1</span><span>Connect glasses</span></li>
+          <li id="step-eyes"><span class="step-number">2</span><span>Check eye views</span></li>
+          <li id="step-map"><span class="step-number">3</span><span>Set up screen gaze</span></li>
+        </ol>
+        <div class="setup-layout">
+          <section class="camera-section" aria-labelledby="camera-title">
+            <div class="section-heading"><h2 id="camera-title">Your eye cameras</h2><span class="subtle">Live view</span></div>
+            <div id="camera-settings" class="camera-settings" hidden>
+              <div class="eye-assignment">
+                <div><strong id="assignment-title">Check the eye sides</strong><p id="assignment-hint">Left and right refer to your eyes while wearing the glasses.</p></div>
+                <div class="assignment-actions">
+                  <button id="swap-eyes" class="button small secondary" disabled>Swap eyes</button>
+                  <button id="confirm-cameras" class="button small primary" disabled>These sides are correct</button>
+                </div>
+              </div>
+              <div class="capture-setting">
+                <label class="field-label" for="eye-mode">Eye camera capture</label>
+                <select id="eye-mode" aria-describedby="eye-mode-hint" disabled>
+                  <option value="detail">Wide view · 640 × 480 · 30 fps</option>
+                  <option value="fast">Fast · 320 × 240 · requests 120 fps</option>
+                </select>
+                <p id="eye-mode-hint" class="field-hint"></p>
+              </div>
+              <details class="camera-connections">
+                <summary>Camera connections</summary>
+                <p class="field-hint">Choose cameras here if a USB connection changes. Applying a selection clears the screen mapping; confirm the eye sides from the new previews.</p>
+                <div id="binding-fields" class="binding-fields"></div>
+                <div class="assignment-actions"><button id="refresh-cameras" class="button small secondary">Refresh list</button><button id="assign-cameras" class="button small secondary">Apply camera selection</button></div>
+              </details>
+            </div>
+            <div id="eye-grid" class="eye-grid">
+              <article class="eye-card" data-role="right_eye">
+                <header><h3>Right eye</h3><span class="eye-status">Waiting</span></header>
+                <div class="eye-image"><canvas aria-label="Right eye camera preview"></canvas><div class="preview-placeholder"><svg><use href="#i-eye"/></svg><span>Waiting for camera</span></div><button class="expand-button" aria-label="Expand right eye view" data-expand="right_eye"><svg><use href="#i-expand"/></svg></button></div>
+                <footer><span class="eye-rate">No fresh frames</span><button class="text-button correct-button" data-correct="right_eye" disabled>Correct lock</button></footer>
+              </article>
+              <article class="eye-card" data-role="left_eye">
+                <header><h3>Left eye</h3><span class="eye-status">Waiting</span></header>
+                <div class="eye-image"><canvas aria-label="Left eye camera preview"></canvas><div class="preview-placeholder"><svg><use href="#i-eye"/></svg><span>Waiting for camera</span></div><button class="expand-button" aria-label="Expand left eye view" data-expand="left_eye"><svg><use href="#i-expand"/></svg></button></div>
+                <footer><span class="eye-rate">No fresh frames</span><button class="text-button correct-button" data-correct="left_eye" disabled>Correct lock</button></footer>
+              </article>
+              <article class="eye-card world-card" id="world-card" hidden>
+                <header><h3>World camera</h3><span class="eye-status" id="world-status">Waiting</span></header>
+                <div class="eye-image"><canvas aria-label="World camera preview"></canvas><div class="preview-placeholder"><svg><use href="#i-display"/></svg><span>Waiting for world camera</span></div></div>
+                <footer><span class="eye-rate">Point it at the screen — the outline shows what it anchors to</span></footer>
+              </article>
+            </div>
+            <div class="alignment-note"><span class="note-icon"><svg><use href="#i-eye"/></svg></span><div><strong id="alignment-title">Make room for both pupils.</strong><p id="alignment-copy">Each pupil should stay fully in view as you look around. The outline should follow its edge.</p></div></div>
+            <section class="output-section" aria-labelledby="output-title"><div><h2 id="output-title">Desktop dot</h2><p id="output-description">Available after the screen mapping passes its checks.</p></div><div class="output-controls"><select id="output-mode" aria-label="Dot source"><option value="gaze">Screen gaze</option><option value="estimate">Estimate (no calibration)</option><option value="right_motion">Right eye motion</option><option value="left_motion">Left eye motion</option></select><button id="output-toggle" class="switch" role="switch" aria-checked="false" aria-label="Show desktop dot"><span></span></button></div></section>
+            <div class="privacy-note"><span class="privacy-dot"></span>Eye images stay in this session. Nothing is recorded.</div>
+          </section>
+          <section class="mapping-panel" aria-labelledby="mapping-title">
+            <div class="panel-heading"><span class="panel-icon"><svg><use href="#i-display"/></svg></span><div><h2 id="mapping-title">Screen gaze</h2><p id="mapping-subtitle">The marker visits every connected display.</p></div></div>
+            <label class="field-label" for="display-select">Display</label>
+            <select id="display-select" disabled><option>Finding displays…</option></select>
+            <details class="advanced-settings"><summary>Options</summary><label class="check-row" id="headfree-row"><input type="checkbox" id="headfree-calibration" checked><span>Anchor the screen with the world camera<span class="field-hint">Head can move freely. Uncheck for classic head-still calibration.</span></span></label><fieldset class="pace-field"><legend>Calibration pace</legend><div class="segmented-control"><button type="button" data-pace="auto" aria-pressed="true">Automatic</button><button type="button" data-pace="manual" aria-pressed="false">Press Space</button></div></fieldset><p id="pace-hint" class="field-hint">A relaxed sequence with time to settle at every point.</p><label class="check-row"><input type="checkbox" id="detailed-calibration"><span>Use 9 calibration points<span class="field-hint">More coverage, with a longer setup.</span></span></label></details>
+            <div id="calibration-idle">
+              <div class="setup-duration"><span class="duration-mark">~35<span>s</span></span><div><strong>5 points, then 4 checks</strong><p>Keep your head still while you follow the marker.</p></div></div>
+              <button id="calibrate-button" class="button primary wide" disabled><span>Set up screen gaze</span><svg><use href="#i-arrow"/></svg></button>
+              <p id="readiness-message" class="action-hint">Waiting for both eye cameras.</p>
+            </div>
+            <div id="calibration-active" hidden>
+              <div class="calibration-progress-heading"><span id="calibration-phase">Get ready</span><span id="calibration-count">1 of 9</span></div>
+              <progress id="calibration-progress" value="0" max="1" aria-label="Calibration progress"></progress>
+              <p id="calibration-instruction" class="calibration-instruction" aria-live="polite">Follow the marker as it moves across your displays.</p>
+              <div class="calibration-actions"><button id="calibration-action" class="button primary">Pause</button><button id="cancel-calibration" class="button secondary">Cancel</button></div>
+              <p class="action-hint"><kbd>Esc</kbd> cancels the sequence</p>
+            </div>
+            <div id="mapping-result" class="mapping-result" hidden><span class="result-symbol"><svg><use href="#i-check"/></svg></span><div><strong id="result-title">Mapping checked</strong><p id="result-copy"></p></div></div>
+          </section>
+        </div>
+      </section>
+      <section id="live-view" class="view" hidden>
+        <div class="page-heading"><h1>A closer look.</h1><p>Inspect the pupil outlines and correct a lock when needed.</p></div>
+        <div id="large-eye-grid" class="large-eye-grid">
+          <article class="large-eye"><header><h2>Right eye</h2><button class="text-button" data-correct="right_eye">Correct pupil lock</button></header><div class="large-preview"><canvas data-large-role="right_eye" aria-label="Large right eye preview"></canvas><span class="large-placeholder">Waiting for a fresh camera image</span></div></article>
+          <article class="large-eye"><header><h2>Left eye</h2><button class="text-button" data-correct="left_eye">Correct pupil lock</button></header><div class="large-preview"><canvas data-large-role="left_eye" aria-label="Large left eye preview"></canvas><span class="large-placeholder">Waiting for a fresh camera image</span></div></article>
+        </div>
+        <p id="live-help" class="live-help">An outline is a pupil candidate. It is not a measurement of screen-gaze accuracy.</p>
+      </section>
+      <section id="diagnostics-view" class="view" hidden>
+        <div class="page-heading"><h1>Under the hood.</h1><p>Camera delivery, tracking state, and the current mapping.</p></div>
+        <div class="diagnostic-section"><h2>Camera pipeline</h2><div class="table-scroll"><table><thead><tr><th scope="col">Camera</th><th scope="col">State</th><th scope="col">Mode</th><th scope="col">Capture</th><th scope="col">Processing</th><th scope="col">Pupil detected · 2 s</th><th scope="col">Input age</th><th scope="col">Skipped</th></tr></thead><tbody id="camera-metrics"></tbody></table></div><p class="field-hint">Detection percentage measures how often a pupil was found, including losses during blinks. It is not gaze accuracy. Mode is what the driver negotiated; capture and processing are measured separately. These rates do not verify unique exposures, synchronized eyes, or end-to-end latency.</p></div>
+        <div class="diagnostic-section" id="world-diagnostic" hidden><h2>World camera</h2><div class="world-diagnostic"><div class="eye-image"><canvas id="world-diag-canvas" aria-label="World camera preview"></canvas><div class="preview-placeholder"><svg><use href="#i-display"/></svg><span>Waiting for world camera</span></div></div><dl id="world-metrics" class="detail-list"></dl></div></div>
+        <div class="diagnostic-section"><h2>Screen mapping</h2><dl id="mapping-metrics" class="detail-list"></dl></div>
+        <div class="diagnostic-section"><h2>Experimental 3D model</h2><dl id="model-metrics" class="detail-list"></dl><p class="field-hint">Eye-camera directions are experimental. Refraction and world-camera pose are not modelled.</p></div>
+        <div class="diagnostics-footer"><span id="world-footer">World camera is not configured.</span><button id="copy-report" class="button secondary">Copy diagnostic report</button></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="eye-dialog"><div class="dialog-heading"><h2 id="dialog-title">Eye view</h2><button id="close-dialog" class="icon-button" aria-label="Close eye view"><svg><use href="#i-close"/></svg></button></div><div class="dialog-preview"><canvas id="dialog-canvas" aria-label="Expanded eye camera"></canvas></div><p id="dialog-help">Check that the outline follows your pupil.</p></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

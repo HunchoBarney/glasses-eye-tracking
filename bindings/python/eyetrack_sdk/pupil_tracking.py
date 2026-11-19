@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+from . import Orientation, SdkError
+from .experimental import EyeFeature
+from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, _integer
+
+
+class _OneEuro:
+    """Casiez-style adaptive smoother: strong noise reduction while the pupil is
+    still, almost raw positions during saccades. Positions and radii only; the
+    detector's own gates still decide validity."""
+
+    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        return 1.0 / (1.0 + (1.0 / (2 * math.pi * cutoff)) / dt)
+
+    def update(self, values, dt):
+        if dt is None or dt <= 0 or self.x is None:
+            self.x, self.dx = list(values), [0.0] * len(values)
+            return tuple(values)
+        derivative_cutoff = self._alpha(self.d_cutoff, dt)
+        result = []
+        for index, value in enumerate(values):
+            if abs(value - self.x[index]) > 1.5:
+                # A real move is never smoothed: snap through and let the
+                # derivative estimate relearn, or pursuit/saccades lag.
+                self.x[index], self.dx[index] = value, 0.0
+                result.append(value)
+                continue
+            self.dx[index] += derivative_cutoff * ((value - self.x[index]) / dt - self.dx[index])
+            alpha = self._alpha(self.min_cutoff + self.beta * abs(self.dx[index]), dt)
+            self.x[index] += alpha * (value - self.x[index])
+            result.append(self.x[index])
+        return tuple(result)
+
+
+@dataclass(frozen=True)
+class PupilTrackingResult:
+    feature: EyeFeature
+    roi: tuple[int, int, int, int]
+    state: str
+    reason: str | None = None
+    configuration_changed: bool = False
+
+
+class PupilTracker:
+    def __init__(self, api, *, orientation=Orientation.IDENTITY, source_kind=SourceKind.LIVE,
+                 camera_role=None):
+        self.api, self.samples = api, SampleApi(api.sdk)
+        self.orientation, self.source_kind = Orientation(orientation), SourceKind(source_kind)
+        if self.source_kind not in (SourceKind.LIVE, SourceKind.REPLAY, SourceKind.SIMULATED):
+            raise ValueError("Pupil tracking requires an explicit live, replayed or simulated source")
+        self.camera_role = None if camera_role is None else CameraRole(camera_role)
+        self.reset()
+
+    def reset(self, roi=None):
+        if roi is not None:
+            roi = tuple(_integer(value, 32) for value in roi)
+            if len(roi) != 4 or min(roi[2:]) < 16:
+                raise ValueError("A pupil region requires four integers and dimensions of at least 16 pixels")
+        self.roi = roi
+        self._base = None if roi is None else roi[2:]
+        self._size, self._key = None, None
+        self._sequence = self._received = None
+        self._prior = self._pending = self._last_good = None
+        self._prior_ns = self._pending_ns = self._loss_ns = None
+        self._velocity = (0.0, 0.0)
+        self._smoother = _OneEuro()
+        self._ever_tracked = False
+        self.state = "acquiring"
+        self._statistics = {"accepted_frames": 0, "losses": 0, "reacquisitions": 0,
+                            "last_reacquisition_ms": None}
+
+    @property
+    def statistics(self):
+        return dict(self._statistics)
+
+    def _region(self, feature, velocity=(0.0, 0.0)):
+        # The region leads the measured per-frame velocity by up to a quarter of
+        # its size: a saccade must not leave the search window between frames.
+        width, height = self._size
+        region_width = min(width, max(self._base[0], math.ceil(3.5 * feature.radius_x)))
+        region_height = min(height, max(self._base[1], math.ceil(3.5 * feature.radius_x)))
+        offset_x = max(-region_width // 4, min(region_width // 4, round(velocity[0])))
+        offset_y = max(-region_height // 4, min(region_height // 4, round(velocity[1])))
+        return (
+            max(0, min(width - region_width, round(feature.x) + offset_x - region_width // 2)),
+            max(0, min(height - region_height, round(feature.y) + offset_y - region_height // 2)),
+            region_width, region_height,
+        )
+
+    def _expanded(self, roi):
+        # Grow gradually: a search region that reaches full frame in ~4 frames
+        # exposes every dark structure in the image to the candidate pool.
+        width, height = self._size
+        x, y, rw, rh = roi
+        expanded_width, expanded_height = min(width, rw * 3 // 2), min(height, rh * 3 // 2)
+        return (
+            max(0, min(width - expanded_width, x + rw // 2 - expanded_width // 2)),
+            max(0, min(height - expanded_height, y + rh // 2 - expanded_height // 2)),
+            expanded_width, expanded_height,
+        )
+
+    def _lost(self, now_ns=None, *, keep_pending=False):
+        if self._prior is not None:
+            self._statistics["losses"] += 1
+        if self._ever_tracked and self._loss_ns is None and now_ns is not None:
+            self._loss_ns = now_ns
+        self._prior = self._prior_ns = None
+        if not keep_pending:
+            self._pending = self._pending_ns = None
+        self._velocity = (0.0, 0.0)
+        self._smoother = _OneEuro()
+        self.state = "lost"
+
+    def invalidate(self, reason, *, now_ns=None, configuration_changed=False):
+        self._lost(self._received if now_ns is None else now_ns)
+        return PupilTrackingResult(EyeFeature.missing(), self.roi or (0, 0, 16, 16),
+                                   self.state, reason, configuration_changed)
+
+    def _compatible(self, feature):
+        if not feature.valid:
+            return False
+        if self._last_good is None:
+            return True
+        return all(0.55 <= current / previous <= 1.6 for current, previous in (
+            (feature.radius_x, self._last_good.radius_x),
+            (feature.radius_y, self._last_good.radius_y),
+        ))
+
+    def _accept(self, feature, input_ns):
+        if self._ever_tracked and self._loss_ns is not None:
+            self._statistics["reacquisitions"] += 1
+            self._statistics["last_reacquisition_ms"] = (input_ns - self._loss_ns) / 1e6
+        dt = None if self._prior_ns is None else (input_ns - self._prior_ns) / 1e9
+        smoothed = self._smoother.update(
+            (feature.x, feature.y, feature.radius_x, feature.radius_y), dt)
+        feature = replace(
+            feature, x=smoothed[0], y=smoothed[1], radius_x=smoothed[2], radius_y=smoothed[3])
+        if self._prior is not None:
+            # On a near-circular pupil the fitted angle is numerically
+            # meaningless and flips by ±90° — hold the last angle until the
+            # ellipse is elongated enough for orientation to matter.
+            minor = min(feature.radius_x, feature.radius_y)
+            if minor > 0 and abs(feature.radius_x - feature.radius_y) / minor < 0.18:
+                feature = replace(feature, angle_radians=self._prior.angle_radians)
+        if self._prior is not None:
+            self._velocity = (feature.x - self._prior.x, feature.y - self._prior.y)
+        self._prior, self._prior_ns = feature, input_ns
+        self._last_good = feature
+        self._pending = self._pending_ns = self._loss_ns = None
+        self._ever_tracked, self.state = True, "tracking"
+        self._statistics["accepted_frames"] += 1
+        self.roi = self._region(feature)
+        return PupilTrackingResult(feature, self.roi, self.state)
+
+    def process(self, frame, now):
+        metadata, stamp = frame.metadata, frame.metadata.received_time
+        if metadata.source_kind != self.source_kind:
+            return self.invalidate("source_mismatch")
+        if self.camera_role is not None and metadata.camera_role != self.camera_role:
+            return self.invalidate("camera_role_mismatch")
+        if (not now.valid or not stamp.valid or not now.clock_id or now.clock_id != stamp.clock_id or
+            now.domain != stamp.domain or now.domain not in (ClockDomain.HOST_MONOTONIC, ClockDomain.REPLAY) or
+            (self.source_kind == SourceKind.LIVE and now.domain != ClockDomain.HOST_MONOTONIC)):
+            return self.invalidate("clock_mismatch")
+        self.samples.validate_timestamp(now)
+        self.samples.validate_frame(metadata)
+        if metadata.orientation != Orientation.IDENTITY:
+            return self.invalidate("unexpected_frame_orientation")
+        age = now.value_ns - stamp.value_ns
+        if age < 0:
+            return self.invalidate("future_input")
+        if age > 100_000_000:
+            return self.invalidate("stale_input", now_ns=now.value_ns)
+        size = self.api.sdk.dimensions(metadata.width, metadata.height, self.orientation)
+        key = (
+            metadata.stream_id, metadata.configuration_id, size, metadata.pixel_format,
+            metadata.camera_role, metadata.source_kind, metadata.origin_kind, stamp.clock_id, stamp.domain,
+        )
+        if self._key is not None and key != self._key:
+            self.reset()
+            self._key, self._size = key, size
+            self.roi = (0, 0, *size)
+            self._base = min(size[0], 240), min(size[1], 180)
+            return self.invalidate("configuration_changed", configuration_changed=True)
+        self._key, self._size = key, size
+        if self.roi is None:
+            self.roi = (0, 0, *size)
+            self._base = min(size[0], 240), min(size[1], 180)
+        elif self._base is not None:
+            # A loss-expanded search region must not enlarge the tracking floor.
+            self._base = (min(self._base[0], min(size[0], 240)),
+                          min(self._base[1], min(size[1], 180)))
+        x, y, width, height = self.roi
+        if width < 16 or height < 16 or x + width > size[0] or y + height > size[1]:
+            self.roi = (0, 0, *size)
+            self._base = min(size[0], 240), min(size[1], 180)
+            return self.invalidate("region_out_of_bounds")
+        if (self._sequence is not None and
+            (metadata.sequence <= self._sequence or stamp.value_ns <= self._received)):
+            return self.invalidate("non_monotonic_input", now_ns=stamp.value_ns)
+        self._sequence, self._received = metadata.sequence, stamp.value_ns
+        prior, prior_ns = (self._prior, self._prior_ns) if self._prior is not None else (
+            self._pending, self._pending_ns)
+        was_tracking = self._prior is not None
+        grace = False
+        arguments = (frame.data, metadata.width, metadata.height, frame.row_stride,
+                     metadata.pixel_format, self.orientation)
+        if prior is not None and stamp.value_ns - prior_ns <= 100_000_000:
+            # Velocity leads the search only for a confirmed prior; a pending
+            # candidate sits at a new position the stale velocity does not know.
+            self.roi = self._region(prior, self._velocity if prior is self._prior else (0.0, 0.0))
+            try:
+                feature = self.api.refine(*arguments, roi=self.roi, prior=prior)
+            except SdkError:
+                # The native contract rejects pathological priors (out-of-ROI
+                # centre, degenerate radii, odd quality). That is a refine
+                # miss, not a pipeline failure — fall through to detect.
+                feature = EyeFeature.missing()
+            if self._compatible(feature):
+                return self._accept(feature, stamp.value_ns)
+            if prior is self._pending:
+                self._lost(stamp.value_ns)
+            else:
+                # Hiccup grace: a confirmed prior survives this miss and retries
+                # refine next frame. Detect still searches below; if it finds a
+                # live candidate, that candidate demotes the stale prior. The
+                # gap clock starts now even though the prior survives.
+                grace = True
+                if self._ever_tracked and self._loss_ns is None:
+                    self._loss_ns = stamp.value_ns
+            self.roi = self._expanded(self.roi)
+        elif prior is not None:
+            # An expired confirmed prior must not erase an unconfirmed
+            # candidate: it may be the pupil already found again and only
+            # awaiting confirmation. An expired pending is dropped instead.
+            self._lost(stamp.value_ns, keep_pending=prior is self._prior)
+            self.roi = self._expanded(self.roi)
+        try:
+            feature = self.api.detect(*arguments, roi=self.roi)
+        except SdkError:
+            feature = EyeFeature.missing()
+        if (feature.valid and not self._compatible(feature) and self._last_good is not None and
+            self._loss_ns is not None and stamp.value_ns - self._loss_ns > 400_000_000):
+            # A wrong-scale prior must not reject the real pupil forever. The
+            # detector's own discrimination (uniform dark interior, size caps)
+            # still gates whatever replaces it, and normal confirmation applies.
+            self._last_good = None
+        if self._compatible(feature):
+            if self._prior is not None:
+                # A live candidate contradicts the missed prior: the pupil most
+                # likely moved. Confirm via pending next frame rather than
+                # blocking on the stale prior until its window expires.
+                self._lost(stamp.value_ns, keep_pending=True)
+            self._pending, self._pending_ns = feature, stamp.value_ns
+            self.roi, self.state = self._region(feature), "acquiring"
+            return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, "confirming_candidate")
+        if was_tracking and not grace:
+            self._lost(stamp.value_ns)
+        if not grace:
+            self.roi = self._expanded(self.roi)
+        self.state = "lost" if self._ever_tracked else "acquiring"
+        reason = "candidate_shape_mismatch" if feature.valid else "no_current_pupil"
+        return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, reason)
