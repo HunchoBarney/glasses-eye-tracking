@@ -25,6 +25,7 @@ struct Ellipse {
 
 struct Support {
     double fraction = 0, coverage = 0, residual = 0, score = 0;
+    int unseen = 0, blocked = 0;
 };
 
 bool fit(const std::vector<Point>& points, const std::vector<double>& weights,
@@ -103,86 +104,6 @@ double error(const Ellipse& ellipse, Point point) {
     const double x = (ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx;
     const double y = (-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry;
     return (std::hypot(x, y) - 1) * ellipse.ry;
-}
-
-Support support(const Ellipse& ellipse, const std::vector<Point>& points) {
-    const double tolerance = std::max(1.1, ellipse.ry * 0.045);
-    size_t count = 0;
-    double squared = 0;
-    uint32_t sectors = 0;
-    for (const auto point : points) {
-        const double residual = error(ellipse, point);
-        if (std::abs(residual) > tolerance) {
-            continue;
-        }
-        ++count;
-        squared += residual * residual;
-        const double dx = point.x - ellipse.x, dy = point.y - ellipse.y;
-        const double angle = std::atan2((-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry,
-                                       (ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx);
-        const auto sector = std::min(23U, static_cast<uint32_t>((angle + pi) * (24 / (2 * pi))));
-        sectors |= 1U << sector;
-    }
-    Support result;
-    result.fraction = static_cast<double>(count) / static_cast<double>(points.size());
-    result.coverage = std::popcount(sectors) / 24.0;
-    result.residual = count == 0 ? tolerance : std::sqrt(squared / static_cast<double>(count));
-    result.score = result.fraction * result.coverage / (1 + result.residual / tolerance);
-    return result;
-}
-
-bool robust_fit(const std::vector<Point>& points, Point origin, double scale,
-                Ellipse& best, Support& best_support) {
-    if (points.size() < 16) {
-        return false;
-    }
-    auto consider = [&](const std::vector<Point>& subset) {
-        Ellipse ellipse;
-        if (fit(subset, {}, origin, scale, ellipse)) {
-            const auto current = support(ellipse, points);
-            if (current.score > best_support.score) {
-                best = ellipse;
-                best_support = current;
-            }
-        }
-    };
-    consider(points);
-    uint32_t random = UINT32_C(0x8f037ad1);
-    std::vector<Point> subset(6);
-    for (uint32_t trial = 0; trial < 64; ++trial) {
-        std::array<size_t, 6> indices{};
-        for (size_t index = 0; index < indices.size(); ++index) {
-            size_t selected = 0;
-            do {
-                random ^= random << 13;
-                random ^= random >> 17;
-                random ^= random << 5;
-                selected = random % points.size();
-            } while (std::find(indices.begin(), indices.begin() + static_cast<ptrdiff_t>(index), selected) !=
-                     indices.begin() + static_cast<ptrdiff_t>(index));
-            indices[index] = selected;
-            subset[index] = points[selected];
-        }
-        consider(subset);
-    }
-    if (best_support.fraction < 0.55 || best_support.coverage < 0.5) {
-        return false;
-    }
-    std::vector<double> weights(points.size());
-    for (uint32_t iteration = 0; iteration < 5; ++iteration) {
-        const double tolerance = std::max(1.5, best.ry * 0.075);
-        for (size_t index = 0; index < points.size(); ++index) {
-            const double relative = error(best, points[index]) / tolerance;
-            weights[index] = std::abs(relative) >= 1 ? 0 : std::pow(1 - relative * relative, 2);
-        }
-        Ellipse refined;
-        if (!fit(points, weights, origin, scale, refined)) {
-            break;
-        }
-        best = refined;
-    }
-    best_support = support(best, points);
-    return best_support.fraction >= 0.58 && best_support.coverage >= 0.5;
 }
 
 double sample(std::span<const uint8_t> gray, uint32_t width, uint32_t height, double x, double y) {
@@ -399,6 +320,208 @@ double interior_dark_fraction(std::span<const uint8_t> gray, uint32_t width, uin
     return total == 0 ? 0.0 : static_cast<double>(dark) / total;
 }
 
+// An eyelid or a lens glare band cutting across the pupil hides part of its
+// boundary and leaves a straight dark-to-bright edge of its own. Fitted as
+// pupil boundary, that edge pulls the ellipse onto the visible part and moves
+// the centre. A pupil edge has iris just outside it, so such edges are not
+// pupil support, and boundary arcs lying under the occluder count as unseen.
+struct Occluders {
+    std::span<const uint8_t> gray, reflections;
+    uint32_t width = 0, height = 0;
+    double excluded = 0, middle = 0, bright = 0;
+    bool active = false;
+    static constexpr double offset = 3;
+
+    Occluders(std::span<const uint8_t> gray, uint32_t width, uint32_t height,
+              std::span<const uint8_t> reflections, const Ellipse& ellipse)
+        : gray(gray), reflections(reflections), width(width), height(height) {
+        const double halo = std::clamp(ellipse.ry * 0.08, 1.0, 4.0);
+        excluded = 1 + halo * halo;
+        std::vector<double> core, ring;
+        for (uint32_t index = 0; index < 48; ++index) {
+            const auto point = on(ellipse, 2 * pi * index / 48);
+            const auto direction = normal(ellipse, point);
+            const double inside = visible(0.5 * (ellipse.x + point.x), 0.5 * (ellipse.y + point.y));
+            const double outside = visible(point.x + offset * direction.x,
+                                           point.y + offset * direction.y);
+            if (std::isfinite(inside)) {
+                core.push_back(inside);
+            }
+            if (std::isfinite(outside)) {
+                ring.push_back(outside);
+            }
+        }
+        if (core.size() < 12 || ring.size() < 12) {
+            return;
+        }
+        const double pupil = median(core), iris = median(ring);
+        middle = 0.5 * (pupil + iris);
+        bright = iris + std::max(15.0, 0.4 * (iris - pupil));
+        active = true;
+    }
+
+    static Point on(const Ellipse& ellipse, double angle) {
+        const double u = ellipse.rx * std::cos(angle), v = ellipse.ry * std::sin(angle);
+        return {ellipse.x + ellipse.cosine * u - ellipse.sine * v, ellipse.y + ellipse.sine * u + ellipse.cosine * v};
+    }
+
+    static Point normal(const Ellipse& ellipse, Point point) {
+        const double dx = point.x - ellipse.x, dy = point.y - ellipse.y;
+        const double u = (ellipse.cosine * dx + ellipse.sine * dy) / (ellipse.rx * ellipse.rx);
+        const double v = (-ellipse.sine * dx + ellipse.cosine * dy) / (ellipse.ry * ellipse.ry);
+        const double norm = std::max(1e-9, std::hypot(u, v));
+        return {(ellipse.cosine * u - ellipse.sine * v) / norm, (ellipse.sine * u + ellipse.cosine * v) / norm};
+    }
+
+    double visible(double x, double y) const {
+        return unoccluded_sample(gray, width, height, reflections, x, y, excluded);
+    }
+
+    bool hidden(Point point) const {
+        return active && !(visible(point.x, point.y) <= bright);
+    }
+
+    // The boundary passes under a wide occluder; a glint is too small for this.
+    bool covered(const Ellipse& ellipse, Point point) const {
+        const auto direction = normal(ellipse, point);
+        return hidden(point) &&
+            hidden({point.x + 3 * offset * direction.x, point.y + 3 * offset * direction.y});
+    }
+
+    bool glare(double x, double y) const {
+        return x >= 0 && y >= 0 && x < width && y < height &&
+            reflections[static_cast<size_t>(y) * width + static_cast<uint32_t>(x)] != 0;
+    }
+
+    // A boundary lying in a wide glare band with dark pupil just inside it runs
+    // along the glare instead of passing under it. Small glints do not count.
+    bool glare_edge(const Ellipse& ellipse, Point point) const {
+        if (!active) {
+            return false;
+        }
+        const auto direction = normal(ellipse, point);
+        return glare(point.x, point.y) &&
+            glare(point.x + 3 * offset * direction.x, point.y + 3 * offset * direction.y) &&
+            std::min(sample(gray, width, height, point.x - offset * direction.x, point.y - offset * direction.y),
+                     sample(gray, width, height, point.x - 2 * offset * direction.x,
+                            point.y - 2 * offset * direction.y)) < middle;
+    }
+
+    bool edge(const Ellipse& ellipse, Point point) const {
+        if (!active) {
+            return false;
+        }
+        const auto direction = normal(ellipse, point);
+        const double inside = sample(gray, width, height, point.x - offset * direction.x,
+                                     point.y - offset * direction.y);
+        return inside < middle &&
+            hidden({point.x + offset * direction.x, point.y + offset * direction.y}) &&
+            hidden({point.x + 3 * offset * direction.x, point.y + 3 * offset * direction.y});
+    }
+};
+
+Support support(const Ellipse& ellipse, const std::vector<Point>& points,
+                const Occluders* occluders = nullptr) {
+    const double tolerance = std::max(1.1, ellipse.ry * 0.045);
+    size_t count = 0;
+    double squared = 0;
+    uint32_t sectors = 0;
+    for (const auto point : points) {
+        const double residual = error(ellipse, point);
+        if (std::abs(residual) > tolerance) {
+            continue;
+        }
+        ++count;
+        squared += residual * residual;
+        const double dx = point.x - ellipse.x, dy = point.y - ellipse.y;
+        const double angle = std::atan2((-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry,
+                                       (ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx);
+        const auto sector = std::min(23U, static_cast<uint32_t>((angle + pi) * (24 / (2 * pi))));
+        sectors |= 1U << sector;
+    }
+    uint32_t unseen = 0, blocked = 0;
+    if (occluders != nullptr) {
+        for (uint32_t sector = 0; sector < 24; ++sector) {
+            const auto point = Occluders::on(ellipse, -pi + (sector + 0.5) * (2 * pi / 24));
+            if (occluders->glare_edge(ellipse, point)) {
+                blocked |= 1U << sector;
+            } else if (occluders->covered(ellipse, point)) {
+                unseen |= 1U << sector;
+            } else if (occluders->edge(ellipse, point)) {
+                blocked |= 1U << sector;
+            }
+        }
+    }
+    // Arcs under glare or an eyelid are unseen, not missing. An arc running
+    // along an occluder's edge cannot support the fit, and a fit that needs
+    // several such arcs is the visible part of an occluded pupil.
+    sectors &= ~(unseen | blocked);
+    const int seen = 24 - std::popcount(unseen);
+    Support result;
+    result.fraction = static_cast<double>(count) / static_cast<double>(points.size());
+    result.coverage = seen < 17 || std::popcount(blocked) >= 4 ? 0.0 :
+        std::popcount(sectors) / static_cast<double>(seen);
+    result.residual = count == 0 ? tolerance : std::sqrt(squared / static_cast<double>(count));
+    result.unseen = std::popcount(unseen);
+    result.blocked = std::popcount(blocked);
+    result.score = result.fraction * result.coverage / (1 + result.residual / tolerance);
+    return result;
+}
+
+bool robust_fit(const std::vector<Point>& points, Point origin, double scale,
+                Ellipse& best, Support& best_support, const Occluders* occluders = nullptr) {
+    if (points.size() < 16) {
+        return false;
+    }
+    auto consider = [&](const std::vector<Point>& subset) {
+        Ellipse ellipse;
+        if (fit(subset, {}, origin, scale, ellipse)) {
+            const auto current = support(ellipse, points, occluders);
+            if (current.score > best_support.score) {
+                best = ellipse;
+                best_support = current;
+            }
+        }
+    };
+    consider(points);
+    uint32_t random = UINT32_C(0x8f037ad1);
+    std::vector<Point> subset(6);
+    for (uint32_t trial = 0; trial < 64; ++trial) {
+        std::array<size_t, 6> indices{};
+        for (size_t index = 0; index < indices.size(); ++index) {
+            size_t selected = 0;
+            do {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                selected = random % points.size();
+            } while (std::find(indices.begin(), indices.begin() + static_cast<ptrdiff_t>(index), selected) !=
+                     indices.begin() + static_cast<ptrdiff_t>(index));
+            indices[index] = selected;
+            subset[index] = points[selected];
+        }
+        consider(subset);
+    }
+    if (best_support.fraction < 0.55 || best_support.coverage < 0.5) {
+        return false;
+    }
+    std::vector<double> weights(points.size());
+    for (uint32_t iteration = 0; iteration < 5; ++iteration) {
+        const double tolerance = std::max(1.5, best.ry * 0.075);
+        for (size_t index = 0; index < points.size(); ++index) {
+            const double relative = error(best, points[index]) / tolerance;
+            weights[index] = std::abs(relative) >= 1 ? 0 : std::pow(1 - relative * relative, 2);
+        }
+        Ellipse refined;
+        if (!fit(points, weights, origin, scale, refined)) {
+            break;
+        }
+        best = refined;
+    }
+    best_support = support(best, points, occluders);
+    return best_support.fraction >= 0.58 && best_support.coverage >= 0.5;
+}
+
 struct Candidate {
     std::vector<Point> points;
     Point origin;
@@ -436,11 +559,24 @@ PupilDetection fit_boundary(std::span<const uint8_t> gray, uint32_t width, uint3
     const auto boundary = gradient_boundary(gray, width, height, reflections, seed, search_fraction);
     Ellipse refined;
     Support edges;
-    const bool valid = boundary.size() >= 56 &&
+    bool valid = boundary.size() >= 56 &&
         robust_fit(boundary, {seed.x, seed.y}, scale, refined, edges);
+    if (valid) {
+        const Occluders occluders(gray, width, height, reflections, refined);
+        std::vector<Point> kept;
+        for (const auto point : boundary) {
+            if (!occluders.edge(refined, point)) {
+                kept.push_back(point);
+            }
+        }
+        edges = {};
+        valid = kept.size() >= 40 &&
+            robust_fit(kept, {seed.x, seed.y}, scale, refined, edges, &occluders);
+    }
     if (trace) {
-        std::fprintf(stderr, "pupil refined points=%zu valid=%d fraction=%g coverage=%g residual=%g\n",
-                     boundary.size(), valid ? 1 : 0, edges.fraction, edges.coverage, edges.residual);
+        std::fprintf(stderr, "pupil refined points=%zu valid=%d fraction=%g coverage=%g residual=%g unseen=%d blocked=%d\n",
+                     boundary.size(), valid ? 1 : 0, edges.fraction, edges.coverage, edges.residual,
+                     edges.unseen, edges.blocked);
     }
     if (!valid) {
         return {};
@@ -452,7 +588,9 @@ PupilDetection fit_boundary(std::span<const uint8_t> gray, uint32_t width, uint3
     }
     const double extent_x = std::hypot(refined.rx * refined.cosine, refined.ry * refined.sine);
     const double extent_y = std::hypot(refined.rx * refined.sine, refined.ry * refined.cosine);
-    if (difference < 12 || edges.coverage < 0.58 ||
+    // A pupil narrower than 10 px is not resolvable here; such fits are eyelid
+    // margins and lash clumps.
+    if (difference < 12 || edges.coverage < 0.58 || refined.ry < 5 ||
         pi * refined.rx * refined.ry > static_cast<double>(gray.size()) / 3 ||
         refined.x - extent_x < 0 || refined.y - extent_y < 0 ||
         refined.x + extent_x >= width || refined.y + extent_y >= height) {
@@ -544,6 +682,8 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
     const auto dark_limit = std::min(
         200U, eyetrack::quantile(histogram, count, 5, 1000) + 12);
     const auto reflections = reflection_mask(gray, width, height, std::max(180U, quantile(98)));
+    const double darkest = eyetrack::quantile(histogram, count, 1, 1000);
+    const double pupil_limit = darkest + std::max(30.0, 0.35 * (quantile(50) - darkest));
     std::vector<uint8_t> visited(count);
     std::vector<uint32_t> queue;
     std::vector<Candidate> candidates;
@@ -602,6 +742,12 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                     sum += gray[row - 1] + gray[row] + gray[row + 1];
                 }
                 darkness = std::min(darkness, sum / 9.0);
+            }
+            // The pupil is the darkest structure in an eye image. Judged only
+            // against its own darkest patch, a piece of iris cut off by a glare
+            // band would pass the uniform-interior gate as a pupil.
+            if (darkness > pupil_limit) {
+                continue;
             }
             Candidate candidate{{}, {static_cast<double>(sum_x) / static_cast<double>(area),
                                      static_cast<double>(sum_y) / static_cast<double>(area)},

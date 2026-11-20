@@ -105,8 +105,11 @@ class ExperimentalFeatureTests(unittest.TestCase):
         self.assertAlmostEqual(feature.y, expected[1], delta=1.5)
 
     @staticmethod
-    def noisy_eye(width, height, cx, cy, radius, *, noise, seed, ratio=0.85, angle=0.4):
-        """Seeded eye: textured iris 2.3x the pupil, one glint, Gaussian sensor noise."""
+    def noisy_eye(width, height, cx, cy, radius, *, noise, seed, ratio=0.85, angle=0.4, band=None, lid=0.0):
+        """Seeded eye: textured iris 2.3x the pupil, one glint, Gaussian sensor noise.
+
+        band=(x, width) adds a slanted saturated lens-glare band; lid covers that
+        fraction of the pupil height with an eyelid and its dark margin."""
         rng = random.Random(seed)
         iris = radius * 2.3
         cosine, sine = math.cos(angle), math.sin(angle)
@@ -124,6 +127,11 @@ class ExperimentalFeatureTests(unittest.TestCase):
                     value += (30 - value) / (1 + math.exp(max(-40, min(40, (r - radius) / 1.2))))
                     if math.hypot(dx - 0.4 * radius, dy + 0.3 * radius) < 3:
                         value = 250
+                if lid:
+                    curve = cy - radius * ratio * (1 - 2 * lid) + 0.0009 * dx * dx
+                    value = 55 if abs(y - curve) < 2 else 150 + 0.05 * (x - width / 2) if y < curve else value
+                if band is not None and abs(dx - (band[0] - cx) - 0.6 * dy) < band[1] / 2:
+                    value = 248
                 data[y * width + x] = max(0, min(255, round(value + rng.gauss(0, noise))))
         return bytes(data)
 
@@ -158,6 +166,34 @@ class ExperimentalFeatureTests(unittest.TestCase):
                 self.assertTrue(feature.valid)
                 self.assertLess(math.hypot(feature.x - cx, feature.y - cy), 2)
                 self.assertLess(feature.radius_x, 14)
+
+    def occluded_scene(self, seed, occluder):
+        rng = random.Random(1000 + seed)
+        cx, cy, radius, angle = rng.uniform(110, 210), rng.uniform(90, 150), rng.uniform(14, 26), rng.uniform(0, math.pi)
+        extra = (dict(band=(cx + rng.uniform(-radius, radius), rng.uniform(15, 35))) if occluder == "band"
+                 else dict(lid=0.4))
+        data = self.noisy_eye(320, 240, cx, cy, radius, noise=5, seed=seed, angle=angle, **extra)
+        return data, cx, cy, radius
+
+    def assert_no_displaced_pupil(self, occluder, seeds):
+        # A dot in the wrong place is worse than no dot: an occluded pupil may
+        # be missed, but it must never be reported at a shifted centre.
+        for seed in seeds:
+            data, cx, cy, radius = self.occluded_scene(seed, occluder)
+            with self.subTest(seed=seed):
+                feature = self.api.detect(data, 320, 240, 320, PixelFormat.GRAY8)
+                if feature.valid:
+                    self.assertLessEqual(math.hypot(feature.x - cx, feature.y - cy), max(3.0, 0.3 * radius))
+
+    def test_lens_glare_band_does_not_displace_the_pupil(self):
+        # A saturated band through the pupil used to yield a fit of one half of
+        # the pupil, or of an iris piece beside the band, 15-30 px off centre.
+        self.assert_no_displaced_pupil("band", (12, 16, 20, 29))
+
+    def test_eyelid_over_40_percent_does_not_displace_the_pupil(self):
+        # The eyelid edge was fitted as pupil boundary, so the ellipse covered
+        # only the visible part and its centre sat 5-8 px low.
+        self.assert_no_displaced_pupil("lid", (0, 9, 11, 14))
 
     def test_dark_rectangle_is_not_a_pupil(self):
         data = bytearray([200] * (180 * 130))
