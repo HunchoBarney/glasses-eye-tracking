@@ -1,11 +1,15 @@
 import os
+import random
+import statistics
 import unittest
 from dataclasses import replace
 
 from eyetrack_sdk import Sdk
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.experimental import ExperimentalApi
-from eyetrack_sdk.samples import ClockDomain, SampleApi, SourceKind, Timestamp
+from eyetrack_sdk.samples import (
+    ClockDomain, EstimateKind, InvalidReason, SampleApi, SourceKind, Timestamp,
+)
 from eyetrack_sdk.tracking import (
     CalibrationSession, EyeObservation, TRAIN_TARGETS, VALIDATION_TARGETS,
     QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, _AffineMap,
@@ -303,6 +307,69 @@ class CalibrationWorkflowTests(unittest.TestCase):
         self.assertFalse(self.session.paused)
         self.assertEqual(self.session.training, training)
         self.assertEqual(self.session.index, 1)
+
+
+    def live_session(self):
+        self.session.start(1200, 700, mode="quick")
+        for _ in range(len(self.session.train_targets) + len(self.session.validation_targets)):
+            self.collect_target()
+        self.assertEqual(self.session.stage, "live")
+
+    def test_one_fresh_eye_keeps_the_dot_with_honest_eye_mask(self):
+        self.live_session()
+        self.time += 33_000_000
+        right, left = self.pair(self.time, (0.35, 0.7))
+        stale_left = replace(left, timestamp=stamp(self.time - 300_000_000))
+        value = self.session.estimate((right, stale_left), stamp(self.time))
+        self.assertTrue(value.valid)
+        self.assertEqual(value.eye_mask, 1)
+        self.assertAlmostEqual(value.x, 0.35, places=6)
+        self.assertAlmostEqual(value.y, 0.7, places=6)
+        SampleApi(self.sdk).validate_sample(value)
+        self.time += 33_000_000
+        _, left = self.pair(self.time, (0.35, 0.7))
+        value = self.session.estimate((None, left), stamp(self.time))
+        self.assertTrue(value.valid)
+        self.assertEqual(value.eye_mask, 2)
+        self.assertAlmostEqual(value.x, 0.35, places=6)
+        self.time += 33_000_000
+        right, left = self.pair(self.time, (0.35, 0.7))
+        self.assertEqual(self.session.estimate((right, left), stamp(self.time)).eye_mask, 3)
+        missing = self.session.estimate((None, None), stamp(self.time))
+        self.assertFalse(missing.valid)
+        self.assertEqual(missing.invalid_reason, InvalidReason.NO_EYE)
+
+    def test_binocular_disagreement_still_hides_the_dot(self):
+        self.live_session()
+        self.time += 33_000_000
+        right, _ = self.pair(self.time, (0.3, 0.5))
+        _, left = self.pair(self.time, (0.6, 0.5))
+        value = self.session.estimate((right, left), stamp(self.time))
+        self.assertFalse(value.valid)
+        self.assertEqual(value.invalid_reason, InvalidReason.LOW_CONFIDENCE)
+
+    def test_live_dot_filters_fixation_jitter_but_follows_a_saccade(self):
+        self.live_session()
+        rng = random.Random(3)
+        raw, shown = [], []
+        for _ in range(60):
+            self.time += 33_000_000
+            target = (0.5 + rng.gauss(0, 0.006), 0.5 + rng.gauss(0, 0.006))
+            value = self.session.estimate(self.pair(self.time, target), stamp(self.time))
+            self.assertTrue(value.valid)
+            self.assertEqual(value.estimate_kind, EstimateKind.FILTERED)
+            raw.append(target[0])
+            shown.append(value.x)
+        self.assertLess(statistics.pstdev(shown[10:]), 0.5 * statistics.pstdev(raw[10:]))
+        self.time += 33_000_000
+        value = self.session.estimate(self.pair(self.time, (0.8, 0.3)), stamp(self.time))
+        self.assertAlmostEqual(value.x, 0.8, places=6)
+        self.assertAlmostEqual(value.y, 0.3, places=6)
+        for step in range(1, 6):
+            self.time += 33_000_000
+            target = (0.8 + 0.006 * step, 0.3)
+            value = self.session.estimate(self.pair(self.time, target), stamp(self.time))
+        self.assertLess(abs(value.x - target[0]), 0.01)
 
 
 class CalibrationPacingTests(unittest.TestCase):

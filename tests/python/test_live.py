@@ -83,6 +83,12 @@ class LiveWorkerTests(unittest.TestCase):
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
 
+    def test_gaze_pair_keeps_eye_roles_when_one_eye_is_missing(self):
+        left = EyeObservation(4, Timestamp(1, 1, ClockDomain.HOST_MONOTONIC, True),
+                              SourceKind.LIVE, (0.5, 0.5), 0.8)
+        self.runtime.observations = {"left_eye": left}
+        self.assertEqual(self.runtime.gaze_pair(), (None, left))
+
     def test_reader_failure_stops_both_and_preserves_the_error(self):
         self.fail_role = CameraRole.RIGHT_EYE
         with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture):

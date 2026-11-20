@@ -13,8 +13,8 @@ class _OneEuro:
     still, almost raw positions during saccades. Positions and radii only; the
     detector's own gates still decide validity."""
 
-    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0):
-        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0, jump=1.5):
+        self.min_cutoff, self.beta, self.d_cutoff, self.jump = min_cutoff, beta, d_cutoff, jump
         self.x = self.dx = None
 
     @staticmethod
@@ -28,7 +28,7 @@ class _OneEuro:
         derivative_cutoff = self._alpha(self.d_cutoff, dt)
         result = []
         for index, value in enumerate(values):
-            if abs(value - self.x[index]) > 1.5:
+            if abs(value - self.x[index]) > self.jump:
                 # A real move is never smoothed: snap through and let the
                 # derivative estimate relearn, or pursuit/saccades lag.
                 self.x[index], self.dx[index] = value, 0.0

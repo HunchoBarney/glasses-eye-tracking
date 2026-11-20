@@ -181,12 +181,11 @@ class TrackingRuntime:
                             self.input_event.clear()
                             if self.model_only:
                                 continue
-                            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                                         if role in self.observations)
+                            pair = self.gaze_pair()
                             now = self.capture_api.now()
                             self.session.tick(pair, now)
                             signature = (self.generation, self.session.stage,
-                                         tuple(eye.sequence for eye in pair))
+                                         tuple(None if eye is None else eye.sequence for eye in pair))
                             if signature != last_signature:
                                 self.dot.submit(self.session.estimate(pair, now))
                                 last_signature = signature
@@ -506,6 +505,12 @@ class TrackingRuntime:
         if homography is None or reference is None:
             return None
         return homography.apply(denormalize_in_bbox(point, reference))
+
+    def gaze_pair(self):
+        """(right, left) observations; a missing eye is None so the session
+        can still map the other eye on its own."""
+        with self.lock:
+            return tuple(self.observations.get(role) for role in ("right_eye", "left_eye"))
 
     def _fail(self, error):
         import traceback

@@ -282,7 +282,7 @@ function render() {
     !mapped ? "Available after the screen mapping passes its checks." :
     state.output.visible ? (state.output.head_free ? "Screen gaze is visible and survives head movement. Keep the corner markers in view." :
       "Screen gaze is visible. Keep your head in the calibrated position.") :
-    state.output.enabled ? "The dot waits for fresh tracking from both eyes." : "Show the checked screen-gaze dot on your display.";
+    state.output.enabled ? "The dot waits for fresh tracking from either eye." : "Show the checked screen-gaze dot on your display.";
   text("#output-description", outputCopy);
   renderDiagnostics();
 }
