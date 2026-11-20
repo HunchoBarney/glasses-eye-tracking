@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
+from . import dot_style
+
 
 @dataclass(frozen=True)
 class Display:
@@ -95,6 +97,70 @@ def display_to_desktop(displays, display, normalized):
     return desktop_point(displays, (
         (display.left + x * (display.width - 1) - left) / width,
         (display.top + y * (display.height - 1) - top) / height))
+
+
+def _bounds(displays):
+    left, top = min(d.left for d in displays), min(d.top for d in displays)
+    return (left, top, max(d.left + d.width for d in displays) - left,
+            max(d.top + d.height for d in displays) - top)
+
+
+def virtual_pixel(displays, normalized):
+    """Unclamped desktop pixel of a virtual-desktop-normalized point."""
+    if not displays or normalized is None or not all(math.isfinite(v) for v in normalized):
+        return None
+    left, top, width, height = _bounds(displays)
+    return left + normalized[0] * (width - 1), top + normalized[1] * (height - 1)
+
+
+def display_pixel(display, normalized):
+    """Unclamped desktop pixel of a point in one display's normalized frame."""
+    if display is None or normalized is None or not all(math.isfinite(v) for v in normalized):
+        return None
+    return (display.left + normalized[0] * (display.width - 1),
+            display.top + normalized[1] * (display.height - 1))
+
+
+def virtual_normalized(displays, pixel):
+    """Inverse of virtual_pixel: a desktop pixel in virtual-desktop-normalized units."""
+    if not displays or pixel is None or not all(math.isfinite(v) for v in pixel):
+        return None
+    left, top, width, height = _bounds(displays)
+    return ((pixel[0] - left) / max(1, width - 1), (pixel[1] - top) / max(1, height - 1))
+
+
+def display_normalized(display, pixel):
+    """Inverse of display_pixel."""
+    if display is None or pixel is None or not all(math.isfinite(v) for v in pixel):
+        return None
+    return ((pixel[0] - display.left) / max(1, display.width - 1),
+            (pixel[1] - display.top) / max(1, display.height - 1))
+
+
+def clamp_to_displays(displays, point, *, inset=0):
+    """The nearest pixel on any display, at least ``inset`` pixels inside its
+    edges, and the outward direction (radians, y down) when the point lies
+    off every display, plus its distance from the nearest display: off-screen
+    gaze and monitor gaps keep a visible dot."""
+    if not displays or point is None:
+        return None
+    x, y = point
+    best, outside = None, None
+    for display in displays:
+        away = math.hypot(x - min(max(x, display.left), display.left + display.width - 1),
+                          y - min(max(y, display.top), display.top + display.height - 1))
+        outside = away if outside is None else min(outside, away)
+        margin_x = min(inset, (display.width - 1) // 2)
+        margin_y = min(inset, (display.height - 1) // 2)
+        cx = min(max(x, display.left + margin_x), display.left + display.width - 1 - margin_x)
+        cy = min(max(y, display.top + margin_y), display.top + display.height - 1 - margin_y)
+        distance = math.hypot(x - cx, y - cy)
+        if best is None or distance < best[0]:
+            best = (distance, cx, cy)
+    distance, cx, cy = best
+    off = not any(display.contains(point) for display in displays)
+    edge = math.atan2(y - cy, x - cx) if off and distance > 0 else None
+    return (round(cx), round(cy)), edge, outside
 
 
 def configure_dpi():
@@ -258,6 +324,149 @@ class DesktopMarker:
         self.canvas.itemconfigure(self.progress, outline="#9ae3c0", extent=-360 * progress)
         self.canvas.itemconfigure(self.label, text=label, fill=color)
         self.canvas.itemconfigure(self.label_bg, state="normal" if label else "hidden")
+
+    def hide(self):
+        if self.visible:
+            self.window.withdraw()
+            self.visible = False
+
+    def close(self):
+        self.window.destroy()
+
+
+@lru_cache(maxsize=1)
+def _gdi():
+    from ctypes import wintypes as wt
+
+    user32, gdi32 = _windows(), ct.WinDLL("gdi32", use_last_error=True)
+    user32.GetDC.argtypes, user32.GetDC.restype = [wt.HWND], wt.HDC
+    user32.ReleaseDC.argtypes, user32.ReleaseDC.restype = [wt.HWND, wt.HDC], ct.c_int
+    user32.UpdateLayeredWindow.argtypes = [
+        wt.HWND, wt.HDC, ct.c_void_p, ct.c_void_p, wt.HDC, ct.c_void_p, wt.DWORD, ct.c_void_p, wt.DWORD]
+    user32.UpdateLayeredWindow.restype = wt.BOOL
+    gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [wt.HDC], wt.HDC
+    gdi32.CreateDIBSection.argtypes = [wt.HDC, ct.c_void_p, wt.UINT, ct.POINTER(ct.c_void_p),
+                                       wt.HANDLE, wt.DWORD]
+    gdi32.CreateDIBSection.restype = wt.HBITMAP
+    gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [wt.HDC, wt.HGDIOBJ], wt.HGDIOBJ
+    gdi32.DeleteObject.argtypes, gdi32.DeleteObject.restype = [wt.HGDIOBJ], wt.BOOL
+    gdi32.DeleteDC.argtypes, gdi32.DeleteDC.restype = [wt.HDC], wt.BOOL
+    if hasattr(user32, "GetDpiForWindow"):
+        user32.GetDpiForWindow.argtypes, user32.GetDpiForWindow.restype = [wt.HWND], wt.UINT
+    return user32, gdi32
+
+
+_dot_bitmap = lru_cache(maxsize=64)(dot_style.bitmap)
+
+
+def _update_layered(handle, pixels, size, alpha):
+    """Upload premultiplied BGRA pixels to a layered window with a global
+    opacity (0-255). Per-pixel alpha gives soft edges on any background."""
+    from ctypes import wintypes as wt
+
+    class Header(ct.Structure):
+        _fields_ = [("size", wt.DWORD), ("width", wt.LONG), ("height", wt.LONG),
+                    ("planes", wt.WORD), ("bits", wt.WORD), ("compression", wt.DWORD),
+                    ("image_size", wt.DWORD), ("x_ppm", wt.LONG), ("y_ppm", wt.LONG),
+                    ("used", wt.DWORD), ("important", wt.DWORD)]
+
+    class Blend(ct.Structure):
+        _fields_ = [("op", ct.c_ubyte), ("flags", ct.c_ubyte), ("alpha", ct.c_ubyte),
+                    ("format", ct.c_ubyte)]
+
+    user32, gdi32 = _gdi()
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bits = ct.c_void_p()
+    header = Header(ct.sizeof(Header), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+    bitmap = gdi32.CreateDIBSection(screen, ct.byref(header), 0, ct.byref(bits), None, 0)
+    try:
+        if not bitmap or not bits.value:
+            raise OSError(ct.get_last_error(), "Could not allocate the gaze dot bitmap")
+        ct.memmove(bits, pixels, len(pixels))
+        previous = gdi32.SelectObject(memory, bitmap)
+        try:
+            ok = user32.UpdateLayeredWindow(
+                handle, screen, None, ct.byref(wt.SIZE(size, size)), memory,
+                ct.byref(wt.POINT(0, 0)), 0, ct.byref(Blend(0, 0, alpha, 1)), 2)  # ULW_ALPHA
+        finally:
+            gdi32.SelectObject(memory, previous)
+        if not ok:
+            raise OSError(ct.get_last_error(), "Could not draw the gaze dot")
+    finally:
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
+
+
+class GazeDotMarker:
+    """The gaze dot: a per-pixel-alpha, click-through, non-activating window.
+    Its look comes from dot_style; the window applies the opacity and grows
+    with the halo."""
+
+    def __init__(self, root):
+        if sys.platform != "win32":
+            raise RuntimeError("Desktop overlay is not available on this platform yet.")
+        import tkinter as tk
+
+        self.window = tk.Toplevel(root)
+        self.window.withdraw()
+        self.window.title("EyeTrack SDK - Gaze dot")
+        try:
+            self.window.overrideredirect(True)
+            self.window.update_idletasks()
+            user32 = _windows()
+            self.handle = user32.GetAncestor(self.window.winfo_id(), 2)
+            style = user32.get_style(self.handle, -20)
+            # LAYERED, TRANSPARENT, TOOLWINDOW, NOACTIVATE, TOPMOST.
+            ct.set_last_error(0)
+            user32.set_style(self.handle, -20, style | 0x00080000 | 0x20 | 0x80 | 0x08000000 | 0x8)
+            if ct.get_last_error():
+                raise OSError(ct.get_last_error(), "Could not make the gaze dot click-through")
+            self.visible, self.position, self.size = False, None, None
+            self._key = self._alpha = self._pixels = None
+        except BaseException:
+            self.window.destroy()
+            raise
+
+    def _scale(self):
+        """Display scaling of the monitor the dot is on (1.0 at 100%)."""
+        try:
+            dpi = _gdi()[0].GetDpiForWindow(self.handle)
+        except (AttributeError, OSError):
+            return 1.0
+        return round(dpi / 96 * 4) / 4 if dpi else 1.0
+
+    def present(self, point, *, state="tracking", halo_px=16.0, opacity=1.0, edge=None, test=False):
+        if point is None or opacity <= 0:
+            self.hide()
+            return
+        step = 1 if halo_px < 48 else 2 if halo_px < 96 else 4
+        direction = None if edge is None else round(edge * 8 / math.pi)
+        key = (state, int(round(halo_px / step) * step), direction, bool(test), self._scale())
+        alpha = max(0, min(255, round(opacity * 255)))
+        if key != self._key:
+            size, self._pixels = _dot_bitmap(state, key[1], None if direction is None else
+                                             direction * math.pi / 8, bool(test), key[4])
+            resized, self.size = size != self.size, size
+        else:
+            resized = False
+        if key != self._key or alpha != self._alpha:
+            _update_layered(self.handle, self._pixels, self.size, alpha)
+            self._key, self._alpha = key, alpha
+        if not self.visible:
+            self.window.deiconify()
+        if point != self.position or resized or not self.visible:
+            origin = self.size // 2
+            place_window(self.window, round(point[0]) - origin, round(point[1]) - origin,
+                         self.size, self.size, marker=True)
+            self.position = point
+        self.visible = True
+
+    def show(self, point, *, kind="motion", radius=11, progress=0.0, label=""):
+        """Eye-motion preview: an amber ring without a halo."""
+        self.present(point, state="motion")
 
     def hide(self):
         if self.visible:

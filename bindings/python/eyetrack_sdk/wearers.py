@@ -1,0 +1,160 @@
+"""Wearers and app preferences, saved in the user's app-data folder.
+
+Each wearer is one file under wearers/ holding their name, screen mapping,
+pointer offset and eye fingerprints: numbers and text only, never images.
+Preferences that belong to the PC (dot look, shortcuts, start with Windows,
+who is wearing the glasses now) live in settings.json beside them.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import unicodedata
+
+from .calibration_store import CalibrationStore, app_data_dir
+from .camera_settings import _atomic_json
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _slug(name):
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:40] or "wearer"
+
+
+class Wearer:
+    def __init__(self, store):
+        self.store = store
+        meta = store.metadata()
+        self.id = store.wearer
+        self.name = meta.get("name") if isinstance(meta.get("name"), str) else store.wearer.capitalize()
+        self.created, self.used = meta.get("created"), meta.get("used")
+        self.has_mapping = store.load() is not None
+
+    @property
+    def first_name(self):
+        return self.name.split()[0] if self.name.split() else self.name
+
+
+class WearerStore:
+    NAME_LIMIT = 40
+
+    def __init__(self, root=None):
+        self.root = Path(root or app_data_dir() / "wearers")
+
+    def store(self, wearer_id):
+        return CalibrationStore(self.root, wearer=wearer_id)
+
+    def list(self):
+        if not self.root.is_dir():
+            return []
+        wearers = []
+        for path in sorted(self.root.glob("*.json")):
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
+                wearers.append(Wearer(self.store(path.stem)))
+        return sorted(wearers, key=lambda wearer: (wearer.created or "", wearer.name.casefold()))
+
+    def get(self, wearer_id):
+        if not isinstance(wearer_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wearer_id):
+            return None
+        store = self.store(wearer_id)
+        return Wearer(store) if store.path.is_file() else None
+
+    @classmethod
+    def clean_name(cls, name):
+        name = " ".join(str(name or "").split())
+        if not name:
+            raise ValueError("Enter a name so the setup can be saved")
+        if len(name) > cls.NAME_LIMIT:
+            raise ValueError(f"Use at most {cls.NAME_LIMIT} characters")
+        return name
+
+    def find(self, name):
+        name = self.clean_name(name).casefold()
+        return next((wearer for wearer in self.list() if wearer.name.casefold() == name), None)
+
+    def create(self, name):
+        """A new wearer, or the existing one with the same name."""
+        name = self.clean_name(name)
+        existing = self.find(name)
+        if existing is not None:
+            return existing
+        base = _slug(name)
+        wearer_id, number = base, 2
+        while self.store(wearer_id).path.exists():
+            wearer_id, number = f"{base}-{number}", number + 1
+        store = self.store(wearer_id)
+        store.update_metadata(name=name, created=_now(), used=_now())
+        return Wearer(store)
+
+    def touch(self, wearer_id):
+        wearer = self.get(wearer_id)
+        if wearer is not None:
+            wearer.store.update_metadata(used=_now())
+
+    def delete(self, wearer_id):
+        wearer = self.get(wearer_id)
+        if wearer is None:
+            raise ValueError("That wearer is no longer saved on this PC")
+        wearer.store.delete()
+
+
+DEFAULT_SETTINGS = {
+    "version": 1,
+    "wearer": None,
+    "show_dot": True,
+    "dot_style": "ring",
+    "dot_size": "medium",
+    "dot_opacity": "medium",
+    "motion": "balanced",
+    "jump_pointer": True,
+    "hide_from_capture": True,
+    "start_at_login": True,
+    "login_applied": False,
+}
+
+CHOICES = {
+    "dot_style": ("ring", "solid"),
+    "dot_size": ("small", "medium", "large"),
+    "dot_opacity": ("low", "medium", "high"),
+    "motion": ("steady", "balanced", "responsive"),
+}
+
+
+class AppSettings:
+    def __init__(self, path=None):
+        self.path = Path(path or app_data_dir() / "settings.json")
+        self.values = dict(DEFAULT_SETTINGS)
+        try:
+            with self.path.open("rb") as source:
+                payload = source.read(65537)
+            saved = json.loads(payload) if len(payload) <= 65536 else {}
+        except (OSError, ValueError):
+            saved = {}
+        if isinstance(saved, dict) and saved.get("version") == 1:
+            for key, default in DEFAULT_SETTINGS.items():
+                value = saved.get(key, default)
+                if key in CHOICES and value not in CHOICES[key]:
+                    value = default
+                elif key == "wearer" and not (value is None or isinstance(value, str)):
+                    value = None
+                elif key != "wearer" and type(value) is not type(default):
+                    value = default
+                self.values[key] = value
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def set(self, **changes):
+        for key, value in changes.items():
+            if key not in DEFAULT_SETTINGS or key == "version":
+                raise KeyError(key)
+            if key in CHOICES and value not in CHOICES[key]:
+                raise ValueError(f"Unknown {key}")
+        self.values.update(changes)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_json(self.path, self.values)

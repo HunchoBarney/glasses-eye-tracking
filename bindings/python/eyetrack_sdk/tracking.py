@@ -162,6 +162,7 @@ class CalibrationSession:
         self.feedback_until = None
         self._smoother = _OneEuro(**self.SMOOTHING)
         self._smoothed_ns = None
+        self.eye_estimates, self.eye_estimates_ns = {}, None
 
     @property
     def target(self):
@@ -632,6 +633,7 @@ class CalibrationSession:
             model_id=0x41464631 if self.mode == "quick" else 0x45585436,
             calibration_id=self.calibration_id, mapping_id=self.calibration_id,
         )
+        self.eye_estimates, self.eye_estimates_ns = {}, now.value_ns
         if self.stage != "live":
             return GazeSample(**base, invalid_reason=InvalidReason.NO_CALIBRATION)
         # pair is (right eye, left eye); either may be None, stale or
@@ -643,13 +645,21 @@ class CalibrationSession:
                 if self._eye_usable(eye, now):
                     point = self.models[index].predict(*self._feature_point(eye))
                     if point is not None:
-                        predictions[index] = (point, eye.timestamp)
+                        predictions[index] = (point, eye.timestamp, eye.quality)
+        # Each eye's own screen estimate, for the on-screen dot only
+        # (dot_presenter). The exported sample below keeps its strict gates.
+        for index, (point, stamp, quality) in predictions.items():
+            screen = point
+            if self.world_mode:
+                screen = self.world_to_screen(point) if self.world_to_screen is not None else None
+            if screen is not None:
+                self.eye_estimates[index] = (tuple(screen), quality, stamp.value_ns)
         if not predictions:
             reason = (InvalidReason.LOW_CONFIDENCE if any(self._eye_usable(eye, now) for eye in eyes)
                       and self._clock_usable(now) else InvalidReason.NO_EYE)
             return GazeSample(**base, invalid_reason=reason)
         if len(predictions) == 2:
-            (right, right_time), (left, left_time) = predictions[0], predictions[1]
+            (right, right_time, _), (left, left_time, _) = predictions[0], predictions[1]
             if abs(right_time.value_ns - left_time.value_ns) > 40_000_000:
                 # Not the same moment: use only the newer eye.
                 newer = 0 if right_time.value_ns > left_time.value_ns else 1
