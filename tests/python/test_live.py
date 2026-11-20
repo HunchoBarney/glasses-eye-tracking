@@ -794,10 +794,13 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.metrics["held_out_targets"], 4)
         self.assertTrue(self.published()["output"]["visible"])
         self.assertIsNotNone(self.runtime.dot.last_valid_sample)
-        # Polling/controller ticks must not manufacture a newer observation time.
+        # Polling/controller ticks must not manufacture a newer observation
+        # time: the exported sample goes stale while the on-screen dot holds.
         self.time += 100_000_001
         self.controller.tick()
-        self.assertFalse(self.published()["output"]["visible"])
+        self.assertFalse(self.runtime.dot.render(self.now()).status.startswith("VALID"))
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assertEqual(self.published()["output"]["dot"]["state"], "blink")
         self.dot_marker.hide.assert_called()
 
     def test_calibrated_dot_reaches_a_display_beyond_the_calibration_display(self):
@@ -825,9 +828,12 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
         self.runtime.session.tick(pair, self.now())
         self.runtime.dot.submit(self.runtime.session.estimate(pair, self.now()))
-        self.dot_marker.show.reset_mock()
         self.controller.tick()
-        point = self.dot_marker.show.call_args[0][0]
+        # The dot confirms a saccade on its second frame (a one-frame jump
+        # could be an outlier).
+        self.dot_marker.present.reset_mock()
+        self.gaze(target)
+        point = self.dot_marker.present.call_args[0][0]
         self.assertLess(point[0], 0)
 
 
@@ -847,6 +853,123 @@ class LiveCalibrationControlTests(unittest.TestCase):
         with self.assertRaises(CommandError):
             self.command("calibrate")
 
+
+    def gaze(self, target, *, left_target=None, step_ns=33_000_000):
+        """One live frame looking at target; left_target makes the eyes disagree."""
+        self.time += step_ns
+        self.sequence += 1
+        targets = (target, left_target or target)
+        pair = tuple(EyeObservation(self.sequence, self.now(), SourceKind.LIVE,
+                                    (base + scale * point[0], base + scale * point[1]), 0.8)
+                     for (base, scale), point in zip(((0.4, 0.2), (0.3, 0.3)), targets))
+        self.runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
+        self.runtime.dot.submit(self.runtime.session.estimate(pair, self.now()))
+        self.controller.tick()
+
+    def dot(self):
+        return self.published()["output"]["dot"]
+
+    def test_dot_holds_through_a_blink_then_shows_lost_and_never_hides(self):
+        self.complete_calibration()
+        for _ in range(10):
+            self.gaze((0.5, 0.5))
+        point = self.dot_marker.present.call_args[0][0]
+        for after_ms, state in ((150, "blink"), (1_000, "lost"), (60_000, "lost")):
+            self.time += after_ms * 1_000_000
+            self.dot_marker.present.reset_mock()
+            self.controller.tick()
+            self.assertFalse(self.runtime.dot.render(self.now()).status.startswith("VALID"))
+            arguments = self.dot_marker.present.call_args
+            self.assertEqual((arguments[0][0], arguments[1]["state"]), (point, state))
+            self.assertEqual(arguments[1]["opacity"], 1.0)
+            self.assertTrue(self.published()["output"]["visible"])
+        self.assertEqual(arguments[1]["halo_px"], 160)
+
+    def test_dot_parks_only_when_the_glasses_are_off_and_returns_at_once(self):
+        self.complete_calibration()
+        for _ in range(5):
+            self.gaze((0.5, 0.5))
+        self.runtime.glasses_off = Mock(return_value=True)
+        self.time += 2_500_000_000
+        self.controller.tick()
+        self.assertEqual(self.dot()["state"], "parked")
+        self.time += 400_000_000
+        self.dot_marker.hide.reset_mock()
+        self.controller.tick()
+        self.dot_marker.hide.assert_called()
+        self.assertFalse(self.published()["output"]["visible"])
+        self.runtime.glasses_off = Mock(return_value=False)
+        self.dot_marker.present.reset_mock()
+        self.gaze((0.2, 0.7))
+        arguments = self.dot_marker.present.call_args
+        self.assertEqual((arguments[1]["state"], arguments[1]["opacity"]), ("tracking", 1.0))
+        self.assertLess(arguments[0][0][0], -1200 + 0.3 * 1200)
+
+    def test_disagreeing_eyes_keep_the_dot_with_a_wider_halo(self):
+        self.complete_calibration()
+        for _ in range(20):
+            self.gaze((0.7, 0.5), left_target=(0.3, 0.5))
+        self.assertTrue(self.runtime.dot.render(self.now()).status.endswith("LOW_CONFIDENCE"))
+        arguments = self.dot_marker.present.call_args
+        self.assertEqual(arguments[1]["state"], "uncertain")
+        self.assertGreater(arguments[1]["halo_px"], self.controller.dot_presenter.base_error_px)
+
+    def test_off_screen_gaze_parks_at_the_edge_faded_with_a_pointer(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.gaze((1.05, 0.5))
+        self.gaze((1.05, 0.5))
+        arguments = self.dot_marker.present.call_args
+        self.assertEqual(arguments[0][0][0], -1 - AppController.EDGE_INSET)
+        self.assertIsNone(arguments[1]["edge"])
+        for _ in range(10):
+            self.gaze((1.05, 0.5))
+        arguments = self.dot_marker.present.call_args
+        self.assertAlmostEqual(arguments[1]["edge"], 0.0)
+        self.assertEqual(arguments[1]["opacity"], AppController.OFFSCREEN_OPACITY)
+        self.assertTrue(self.dot()["edge"])
+        self.gaze((0.5, 0.5))
+        self.gaze((0.5, 0.5))
+        self.assertIsNone(self.dot_marker.present.call_args[1]["edge"])
+
+    def test_camera_failure_keeps_the_dot_in_an_error_look(self):
+        self.complete_calibration()
+        for _ in range(5):
+            self.gaze((0.5, 0.5))
+        point = self.dot_marker.present.call_args[0][0]
+        self.runtime.error = "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides."
+        self.dot_marker.hide.reset_mock()
+        self.controller.tick()
+        self.assertEqual(self.controller.connection_state, "error")
+        arguments = self.dot_marker.present.call_args
+        self.assertEqual((arguments[0][0], arguments[1]["state"]), (point, "error"))
+        self.dot_marker.hide.assert_not_called()
+        self.assertIn("unplugged", self.dot()["message"])
+
+    def test_stale_eye_streams_show_the_error_look(self):
+        self.complete_calibration()
+        for _ in range(5):
+            self.gaze((0.5, 0.5))
+        self.runtime.stream_fault = Mock(return_value="The eye cameras stopped sending images.")
+        self.time += 600_000_000
+        self.controller.tick()
+        self.assertEqual(self.dot_marker.present.call_args[1]["state"], "error")
+        self.assertTrue(self.published()["output"]["visible"])
+
+    def test_runtime_glasses_off_needs_two_seconds_without_an_eye_on_both_cameras(self):
+        runtime = TrackingRuntime(self.sdk, self.runtime.profile)
+        runtime.ready = True
+        runtime._streams_since_ns = self.time
+        stamp = lambda: Timestamp(self.time, 7, ClockDomain.HOST_MONOTONIC, True)
+        runtime.performance = {role: {"last_input_time": stamp()} for role in ("right_eye", "left_eye")}
+        runtime.presence = {"right_eye": self.time, "left_eye": self.time - 5_000_000_000}
+        self.assertFalse(runtime.glasses_off(self.time + 1_900_000_000))
+        self.time += 2_000_000_000
+        runtime.performance = {role: {"last_input_time": stamp()} for role in ("right_eye", "left_eye")}
+        self.assertTrue(runtime.glasses_off(self.time))
+        self.assertIsNone(runtime.stream_fault(self.time))
+        self.assertIsNotNone(runtime.stream_fault(self.time + 500_000_000))
+        self.assertFalse(runtime.glasses_off(self.time + 500_000_000))
 
     def complete_calibration(self):
         self.command("calibrate")
@@ -898,9 +1021,9 @@ class LiveCalibrationControlTests(unittest.TestCase):
                      for base, scale in ((0.4, 0.2), (0.3, 0.3)))
         runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
         runtime.dot.submit(runtime.session.estimate(pair, self.now()))
-        self.dot_marker.show.reset_mock()
+        self.dot_marker.present.reset_mock()
         controller.tick()
-        self.dot_marker.show.assert_called()
+        self.dot_marker.present.assert_called()
 
     def test_saved_mapping_is_not_restored_after_a_geometry_change(self):
         folder = tempfile.TemporaryDirectory()

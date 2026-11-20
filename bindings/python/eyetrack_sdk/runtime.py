@@ -10,6 +10,7 @@ from . import SdkError, orient_intrinsics
 from .capture import CameraCapture, CaptureApi
 from .experimental import ExperimentalApi, EyeFeature
 from .eye_model import EyeModel3D
+from .dot_presenter import PARK_NS, EyePresence
 from .gaze_dot import DotState, GazeDotModel
 from .performance import RateMeter
 from .pupil_tracking import PupilTracker, PupilTrackingResult
@@ -22,6 +23,7 @@ from .world_gaze import (
 )
 
 EYE_MODES = {"detail": (640, 480, 30), "fast": (320, 240, 120)}
+STALE_STREAM_NS = 500_000_000
 
 
 def eye_region_size(width, height):
@@ -64,6 +66,10 @@ class TrackingRuntime:
         self.selected_regions = set()
         self.generation, self.ready, self.error = 0, False, None
         self._last_usable_ns = None
+        # Last time each eye camera showed an eye (EyePresence); kept across
+        # resets because it describes the camera view, not the mapping.
+        self.presence = {}
+        self._streams_since_ns = None
         self.thread = None
         self.performance = {}
         self.intrinsics = {}
@@ -165,6 +171,7 @@ class TrackingRuntime:
                         worker.start()
                     with self.lock:
                         self.ready = not self.stop_event.is_set()
+                        self._streams_since_ns = self.capture_api.now().value_ns
                     last_signature, next_auto_seed, next_connection_check = None, 0, 0
                     while not self.stop_event.is_set():
                         self.input_event.wait(0.05)
@@ -208,6 +215,7 @@ class TrackingRuntime:
             camera_role = CameraRole.RIGHT_EYE if role == "right_eye" else CameraRole.LEFT_EYE
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role)
             tracker_generation, eye_model, next_model_fit = None, None, 0
+            presence = EyePresence()
             while not self.stop_event.is_set():
                 frame = capture.read(timeout_ms=20)
                 if frame is None:
@@ -230,6 +238,11 @@ class TrackingRuntime:
                         "invalid_input_time" if input_age_ms is None else "stale_input",
                         now_ns=checked_at.value_ns)
                 feature = result.feature
+                try:
+                    presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
+                                     metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
+                except (AttributeError, TypeError, ValueError):
+                    pass  # Presence is optional evidence; never stop the eye pipeline for it.
                 if eye_model is None:
                     eye_model = EyeModel3D(image_width=width, image_height=height, intrinsics=intrinsics)
                 wall_now = time.monotonic()
@@ -256,6 +269,7 @@ class TrackingRuntime:
                     performance["detection_ms"] = detection_ms
                     performance["input_age_ms"] = input_age_ms
                     performance["last_input_time"] = metadata.received_time
+                    self.presence[role] = presence.last_eye_like_ns
                     performance["tracking_state"], performance["tracking_reason"] = result.state, result.reason
                     if result.reason and result.reason != "click_pupil":
                         reasons = performance.setdefault("reasons", {})
@@ -508,6 +522,29 @@ class TrackingRuntime:
         if homography is None or reference is None:
             return None
         return homography.apply(denormalize_in_bbox(point, reference))
+
+    def stream_fault(self, now_ns):
+        """A message when neither eye camera has delivered an image for
+        STALE_STREAM_NS, else None. One quiet camera is one-eye tracking."""
+        with self.lock:
+            if not self.ready or self._streams_since_ns is None:
+                return None
+            for role in ("right_eye", "left_eye"):
+                stamp = self.performance.get(role, {}).get("last_input_time")
+                last = stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
+                if now_ns - last < STALE_STREAM_NS:
+                    return None
+            return "The eye cameras stopped sending images. Check the cables, then choose Reconnect."
+
+    def glasses_off(self, now_ns):
+        """True once neither eye camera has shown an eye for PARK_NS while
+        both still stream: the only state in which the dot may hide."""
+        with self.lock:
+            if (not self.ready or self._streams_since_ns is None or
+                    self.stream_fault(now_ns) is not None):
+                return False
+            return all(now_ns - (self.presence.get(role) or self._streams_since_ns) >= PARK_NS
+                       for role in ("right_eye", "left_eye"))
 
     def gaze_pair(self):
         """(right, left) observations; a missing eye is None so the session
