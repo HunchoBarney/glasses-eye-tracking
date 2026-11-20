@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
 from eyetrack_sdk.capture import CapturedFrame
-from eyetrack_sdk.experimental import ExperimentalApi
+from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature
 from eyetrack_sdk.pupil_tracking import PupilTracker
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
 
@@ -263,6 +263,44 @@ class PupilMotionTests(unittest.TestCase):
                 self.assertTrue(result.feature.valid)
                 self.assertAlmostEqual(result.feature.x, 319 - cx, delta=0.8)
                 self.assertAlmostEqual(result.feature.y, 239 - cy, delta=0.8)
+
+
+class SmoothedPriorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sdk = Sdk(os.environ["EYETRACK_LIBRARY"])
+
+    def test_native_refine_is_seeded_with_the_measured_ellipse_not_the_smoothed_one(self):
+        # GLAS-3 finding 9: axes smoothed independently turned a constricting
+        # 20.0x19.6 pupil into rx=18.40 < ry=18.90, which native refine rejects.
+        measured = [(20.0, 19.6)] * 31 + [(18.4, 18.2), (18.4, 18.2)]
+
+        class ScriptedApi:
+            def __init__(self, sdk):
+                self.sdk, self.priors, self.calls = sdk, [], 0
+
+            def feature(self):
+                radius_x, radius_y = measured[min(self.calls, len(measured) - 1)]
+                self.calls += 1
+                return EyeFeature(True, 80.0, 70.0, radius_x, radius_y, 0.8, 0.3, 0.9, 0.2)
+
+            def detect(self, *arguments, roi=None):
+                return self.feature()
+
+            def refine(self, *arguments, roi=None, prior):
+                self.priors.append(prior)
+                return self.feature()
+
+        api = ScriptedApi(self.sdk)
+        tracker = PupilTracker(api, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE)
+        outputs = []
+        for sequence in range(1, len(measured) + 1):
+            frame = eye_frame(sequence)
+            outputs.append(tracker.process(frame, frame.metadata.received_time).feature)
+        self.assertTrue(all(prior.radius_x >= prior.radius_y for prior in api.priors))
+        self.assertEqual((api.priors[-1].radius_x, api.priors[-1].radius_y), (18.4, 18.2))
+        valid = [feature for feature in outputs if feature.valid]
+        self.assertTrue(all(feature.radius_x >= feature.radius_y for feature in valid))
 
 
 if __name__ == "__main__":
