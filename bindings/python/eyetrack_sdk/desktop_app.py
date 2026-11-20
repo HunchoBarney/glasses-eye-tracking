@@ -12,7 +12,7 @@ import time
 import webbrowser
 
 from .app_controller import AppController
-from .desktop import CornerFiducials, DesktopMarker, configure_dpi, displays
+from .desktop import CornerFiducials, DesktopMarker, GazeDotMarker, configure_dpi, displays
 from .local_ui import LocalUiServer
 from .presentation import ReferencePresenter
 
@@ -99,7 +99,7 @@ class DesktopApp:
             marker_error = None
             try:
                 self.target_marker = DesktopMarker(self.root, size=128)
-                self.dot_marker = DesktopMarker(self.root)
+                self.dot_marker = GazeDotMarker(self.root)
                 self.fiducials = CornerFiducials(self.root)
             except (OSError, RuntimeError, ValueError) as error:
                 marker_error = str(error)

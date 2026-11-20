@@ -12,7 +12,8 @@ import threading
 import time
 
 from .camera_settings import _device_key
-from .desktop import display_to_desktop, desktop_point, desktop_targets
+from .desktop import clamp_to_displays, desktop_point, desktop_targets, display_pixel, virtual_pixel
+from .dot_presenter import DotPresenter
 from .preview_transport import PreviewTransport
 from .samples import SourceKind
 from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGETS, VALIDATION_TARGETS
@@ -111,6 +112,11 @@ class AppController:
         self._next_publish = 0.0
         self._owner = threading.get_ident()
         self._dot_visible = False
+        self.dot_presenter = DotPresenter()
+        self._dot_sequence = None
+        self._dot_frame = (False, False)
+        self._offscreen_since = None
+        self.dot_status = None
         self.overlay_error = None
         self._steady = {}
         self._publish()
@@ -162,6 +168,8 @@ class AppController:
             return
         self.preview = PreviewTransport(self.runtime, self.runtime_id)
         self._steady = {}
+        self.dot_presenter.reset()
+        self._dot_sequence = None
         with self._published_lock:
             self._bundle = (self.runtime_id, self.preview)
         self.connection_state, self.notice = "starting", None
@@ -170,10 +178,10 @@ class AppController:
         self.runtime.start()
         self._publish()
 
-    def _hide_markers(self):
+    def _hide_markers(self, *, dot=True):
         if self.reference is not None:
             self.reference.clear()
-        if self.dot_marker is not None:
+        if dot and self.dot_marker is not None:
             self.dot_marker.hide()
         if self.fiducials is not None:
             self.fiducials.hide()
@@ -186,6 +194,7 @@ class AppController:
         self._restart = restart
         self.output_enabled = False
         self._hide_markers()
+        self.dot_presenter.reset()
         self.calibration_display = None
         self.calibration_surface = None
         if self._closing_worker is not None:
@@ -232,6 +241,7 @@ class AppController:
         self.calibration_surface = None
         self.notice = message
         self._hide_markers()
+        self.dot_presenter.reset()
 
     def _active(self):
         if self.runtime is None:
@@ -506,10 +516,87 @@ class AppController:
         self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         self._publish()
 
+    EDGE_INSET = 16
+    # Off-screen look (GLAS-11): more than OFFSCREEN_DEG outside every display
+    # for OFFSCREEN_NS parks the dot at the edge, faded, with a pointer.
+    OFFSCREEN_DEG = 1.0
+    OFFSCREEN_NS = 300_000_000
+    OFFSCREEN_OPACITY = 0.55
+
+    def _show_dot(self, view, now_ns=None):
+        """Place the dot for a presenter view. Off-screen and monitor-gap
+        points clamp to the nearest display edge."""
+        world_mode, simulated = self._dot_frame
+        raw = (display_pixel(self.calibration_display, view.point) if world_mode else
+               virtual_pixel(self.displays, view.point))
+        placed = clamp_to_displays(self.displays, raw, inset=self.EDGE_INSET) if raw else None
+        edge, opacity = None, view.opacity
+        if placed is not None and now_ns is not None:
+            if placed[2] > self.OFFSCREEN_DEG * self.dot_presenter.PIXELS_PER_DEGREE:
+                self._offscreen_since = self._offscreen_since or now_ns
+            else:
+                self._offscreen_since = None
+            if self._offscreen_since is not None and now_ns - self._offscreen_since >= self.OFFSCREEN_NS:
+                edge, opacity = placed[1], opacity * self.OFFSCREEN_OPACITY
+        self.dot_status = {"state": view.state, "message": view.message, "opacity": round(opacity, 2),
+                           "halo_px": round(view.halo_px, 1), "edge": edge is not None}
+        if placed is None:
+            self.dot_marker.hide()
+            return
+        self.dot_marker.present(placed[0], state=view.state, halo_px=view.halo_px,
+                                opacity=opacity, edge=edge, test=simulated)
+        self._dot_visible = opacity > 0
+
+    def _present_gaze(self, runtime, stage, world_mode, simulated):
+        if stage == "live" and self.calibration_display is not None and self.displays:
+            surface = ((self.calibration_display.width, self.calibration_display.height) if world_mode else
+                       (max(d.left + d.width for d in self.displays) - min(d.left for d in self.displays),
+                        max(d.top + d.height for d in self.displays) - min(d.top for d in self.displays)))
+            self.dot_presenter.surface_px = surface
+        with runtime.lock:
+            now = runtime.capture_api.now()
+            session = runtime.session
+            metrics = session.metrics if isinstance(session.metrics, dict) else {}
+            rms = metrics.get("normalized_rms")
+            self.dot_presenter.base_error_px = (
+                rms * math.hypot(*self.dot_presenter.surface_px) / math.sqrt(2)
+                if isinstance(rms, (int, float)) and math.isfinite(rms) and rms > 0 else
+                self.dot_presenter.DEFAULT_ERROR_PX)
+            if session.sequence != self._dot_sequence:
+                self._dot_sequence = session.sequence
+                self.dot_presenter.update(session.eye_estimates_ns, dict(session.eye_estimates))
+            glasses_off = getattr(runtime, "glasses_off", None)
+            stream_fault = getattr(runtime, "stream_fault", None)
+            glasses_off = bool(glasses_off and glasses_off(now.value_ns))
+            fault = stream_fault(now.value_ns) if stream_fault else None
+        if stage != "live" or self.calibration_display is None or not self.displays:
+            self.dot_presenter.reset()
+            self.dot_marker.hide()
+            return
+        self._dot_frame = (world_mode, simulated)
+        self._show_dot(self.dot_presenter.render(now.value_ns, glasses_off=glasses_off, fault=fault),
+                       now.value_ns)
+
     def _present(self):
         self._dot_visible = False
+        self.dot_status = None
         if self.connection_state != "connected" or self.runtime is None:
-            self._hide_markers()
+            keep = (self.connection_state == "error" and self.output_enabled and
+                    self.output_mode == "gaze" and self.dot_marker is not None and
+                    self.dot_presenter.has_point)
+            self._hide_markers(dot=not keep)
+            if not keep:
+                self.dot_presenter.reset()
+                return
+            # A failed camera keeps the dot where it was, in the error look.
+            error = self._closing_error or (self.runtime.error if self.runtime else None)
+            try:
+                self._show_dot(self.dot_presenter.render(
+                    None, fault=error or "The eye cameras stopped."))
+            except Exception as failure:
+                self.overlay_error = str(failure)
+                self.output_enabled = False
+                self._hide_markers()
             return
         runtime = self.runtime
         if not getattr(runtime, "assignment_confirmed", True):
@@ -543,6 +630,7 @@ class AppController:
             if self.dot_marker is None:
                 return
             if stage in ("calibrate", "validate") or not self.output_enabled or runtime.model_only:
+                self.dot_presenter.reset()
                 self.dot_marker.hide()
                 return
             if self.output_mode != "gaze":
@@ -557,18 +645,8 @@ class AppController:
                     return
                 self.dot_marker.show(point, kind="motion", radius=11, label="motion")
             else:
-                with runtime.lock:
-                    state = runtime.dot.render(runtime.capture_api.now())
-                if stage != "live" or state.point is None or self.calibration_display is None:
-                    self.dot_marker.hide()
-                    return
-                point = (display_to_desktop(self.displays, self.calibration_display, state.point)
-                         if world_mode else desktop_point(self.displays, state.point))
-                if point is None:
-                    self.dot_marker.hide()
-                    return
-                self.dot_marker.show(point, kind="gaze", radius=12,
-                                     **({"label": "test"} if simulated else {}))
+                self._present_gaze(runtime, stage, world_mode, simulated)
+                return
             self._dot_visible = True
         except Exception as error:
             # A destroyed/markered Tk widget raises TclError; any marker failure
@@ -646,6 +724,7 @@ class AppController:
                             "world_mode": world_mode},
             "output": {"enabled": self.output_enabled, "mode": self.output_mode,
                        "visible": self._dot_visible, "all_screens": self.all_screens,
+                       "dot": self.dot_status,
                        "head_free": world_mode},
             "displays": [asdict(item) for item in self.displays],
             "selected_display": self.selected_display.identity if self.selected_display else None,
