@@ -403,6 +403,7 @@ struct Candidate {
     std::vector<Point> points;
     Point origin;
     double scale, rank, darkness;
+    bool original = true;
 };
 
 bool trace_enabled() {
@@ -635,22 +636,30 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
                     candidate.points.push_back({static_cast<double>(x), static_cast<double>(col_max[x - min_x])});
                 }
             }
-            // The same component reappears at each higher threshold. Keep one
-            // entry per component, or a large iris fills the whole pool and a
+            // The same component reappears at each higher threshold. Keep at
+            // most two entries per component, its first (tightest) copy and its
+            // best-ranked later copy, or a large iris fills the whole pool and a
             // small nested pupil is never fitted. Nested components of clearly
             // different size (pupil inside iris) remain separate entries.
-            const auto duplicate = std::find_if(candidates.begin(), candidates.end(),
-                [&](const Candidate& other) {
-                    const double larger = std::max(other.scale, candidate.scale);
-                    return larger <= 1.35 * std::min(other.scale, candidate.scale) &&
-                        std::hypot(other.origin.x - candidate.origin.x,
-                                   other.origin.y - candidate.origin.y) <= 0.3 * larger;
-                });
-            if (duplicate != candidates.end()) {
-                if (candidate.rank > duplicate->rank) {
-                    *duplicate = std::move(candidate);
+            bool has_original = false;
+            Candidate* later = nullptr;
+            for (auto& other : candidates) {
+                const double larger = std::max(other.scale, candidate.scale);
+                if (larger <= 1.35 * std::min(other.scale, candidate.scale) &&
+                    std::hypot(other.origin.x - candidate.origin.x,
+                               other.origin.y - candidate.origin.y) <= 0.3 * larger) {
+                    has_original = has_original || other.original;
+                    later = other.original ? later : &other;
                 }
-            } else if (candidates.size() < 8) {
+            }
+            if (later != nullptr) {
+                if (candidate.rank > later->rank) {
+                    *later = std::move(candidate);
+                }
+                continue;
+            }
+            candidate.original = !has_original;
+            if (candidates.size() < 8) {
                 candidates.push_back(std::move(candidate));
             } else {
                 const auto smallest = std::min_element(candidates.begin(), candidates.end(),
