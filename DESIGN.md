@@ -2,83 +2,38 @@
 
 ## Desktop interface
 
-The desktop interface replaces the old Tk control panel with an Apple-inspired
-local browser app. It preserves the SDK, capture adapters, detector, calibration
-FSM, and native marker contracts. No software was installed or Apple assets copied.
-Existing Edge/Chrome, Python Playwright/Chromium, and Pillow are available for
-development checks; Qt/PySide/PyQt/webview are absent. No image-generation
-integration is configured. Judge the visual result from rendered app screenshots.
+The app is one PySide6 tray process (GLAS-13, following the GLAS-11 spec):
+`eyetrack_sdk/shell/` owns the tray icon and flyout, first-run setup, settings,
+the Qt gaze-dot overlay, the Fit to screen stage, toasts and global shortcuts.
+It replaced the loopback browser UI and the Tk markers. PySide6 is the only new
+dependency (LGPLv3, used unmodified as a dynamically loaded library) and lives in
+the project venv (`requirements-app.txt`). Launch with `EyeTrack.bat` or
+`tools/eyetrack.pyw`; no arguments.
 
-The interface uses native system typography, off-white surfaces, a restrained blue
-accent, a compact sidebar, large eye views, and progressive disclosure. Setup,
-Live view, and Diagnostics are separate views. Never draw fake macOS window
-buttons on Windows. Show connection, pupil detection, checked mapping, and actual
-dot output as separate states. No fabricated eye images, confidence percentages,
-accuracy scores, or connected-device claims in production.
+Boundaries that carry over from the browser UI:
 
-Implemented boundaries:
+- `runtime.py` owns `TrackingRuntime`: lock around every session mutation and
+  read, native capture ownership, join-before-close, latest-frame mailbox and
+  generation rejection. Reconnect builds a new runtime only after the old closes.
+- `AppController` owns display choice, readiness, connection lifecycle and command
+  serialization, all on the UI thread (`run(action)`); the tray never mutates the
+  calibration FSM directly.
+- `ReferencePresenter` acknowledges a calibration target only after it painted;
+  the Qt stage window is its marker. Escape cancels; Space cannot skip settling.
+- `EyeViews` replaces the preview transport: pixels, ellipse, ROI and sequence
+  come from one immutable tuple, only the newest view per eye is kept, and a
+  pupil click maps back to the exact frame the wearer saw or is refused.
+- No recording and no image files. Wearer files hold numbers and text only.
 
-- `runtime.py` owns `TrackingRuntime` and its small capture helpers;
-  `live.py` retains the CLI and compatibility export. Keep the lock around every session mutation/read,
-  native capture ownership, join-before-close, latest-frame mailbox, and generation
-  rejection. Reconnect constructs a new runtime only after the previous one closes.
-- A presenter owns native reference/dot windows on the Tk thread. Preserve
-  movement-before-ack, acknowledged captured feedback, and stale-token rejection.
-  Browser polling/animation must never acknowledge a calibration target.
-- An app controller owns display choice, output settings, truthful readiness,
-  connection lifecycle, and command serialization. HTTP threads send bounded
-  commands through a queue; they never call Tk or mutate the FSM directly.
-- A standard-library loopback transport serves whitelisted static assets and
-  authenticated status/frame/command endpoints. Bind only `127.0.0.1`; require an
-  unpredictable session token for every data/control endpoint, check origin/host,
-  reject oversized/unknown commands, and avoid file serving or directory listing.
-  A runtime generation identifies every state/command/frame so old requests cannot
-  affect a reconnected session. Sensitive responses use `Cache-Control: no-store`.
-- `web/`: plain HTML/CSS/JavaScript with no frontend framework or downloaded fonts.
-  Decode/render the latest preview only, never queue images. Each preview response
-  bundles pixels, ellipse, ROI, dimensions, orientation-derived geometry, sequence,
-  generation, and age from one immutable preview tuple. Preserve stale-marker
-  removal and reject stale-frame ROI correction requests.
+Pure logic stays outside the widgets so it is tested without Qt: `onboarding.py`
+(camera discovery that excludes the OBSBOT, wink matching, fit check, setup
+steps), `status.py` (tray copy), `wearers.py` (wearers and preferences) and
+`hotkeys.py` (RegisterHotKey and the HKCU Run value). `sim.py` is a simulated rig
+used by tests, renders and timings; it never opens a camera.
 
-The browser opens as an app window using the installed browser; native Tk is used
-only for the transparent desktop markers. Closing/quitting the app must release
-the cameras and its owned resources. Hidden/minimized controls must not pause
-native calibration timing or fabricate a fresh dot. No recording or image files
-are produced by the runtime.
-
-UI actions: start/stop/reconnect cameras; select display; choose 5/9 points and
-automatic/manual pacing; start/pause/resume/cancel/collect calibration; correct an
-eye's pupil proposal from its displayed frame; toggle the desktop dot; select
-explicitly labelled eye-motion preview; inspect diagnostics. Preserve keyboard
-navigation, visible focus, reduced motion, legible light/dark themes, and a useful
-small-laptop layout. Keep screen calibration gated by actual fresh binocular
-readiness, not just a connected-camera badge.
-
-An independent read-only audit confirmed the highest-risk seams: runtime locking,
-join-before-reopen, immutable same-frame preview metadata, stale click rejection,
-Tk-thread-only marker calls, and marker-driven acknowledgement. Preserve or port
-all existing calibration/worker/presenter regressions; test the actual new
-controller/transport and browser interactions rather than retaining obsolete UI
-tests as evidence for the replacement.
-
-The browser renders controls and images; it does not own tracking time, gaze
-validity or reference presentation. It runs an owned app window with a temporary
-profile. No full-desktop backing window is created.
-
-Verification of this implementation:
-
-- Independent tests: 202 Python tests, with previous UI regressions ported to
-  the replacement. They caught stale-reset previews, incorrect connected states,
-  monitor-gap visibility, non-atomic settings and two shutdown/reconnect races.
-- MSVC Debug and Release: 36 CTest entries and installed C consumer passed.
-- Browser + Tk with explicitly synthetic input: automatic/manual pacing, cancel,
-  pause/resume, reload, validation-to-dot, stale-eye suppression, stop/start
-  invalidation, light/dark themes and a 900×640 viewport passed. The 5+4 sequence
-  with pause/reload took 34.05 seconds; no JavaScript errors.
-- Real-camera smoke: both eyes around 29 Hz, both browser preview streams active,
-  no camera/UI errors, world unopened, zero pre-calibration dot output. Closing
-  the browser released cameras and removed its temporary profile. No pupil lock
-  occurred during this check; it is not accuracy evidence.
+Fit to screen runs head-still only in the tray app. The world-camera path needs
+blinking on-screen fiducials, which GLAS-11 removes; head-free returns with
+markerless screen locating.
 
 ## Audit and decisions
 

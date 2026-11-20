@@ -121,6 +121,22 @@ def display_pixel(display, normalized):
             display.top + normalized[1] * (display.height - 1))
 
 
+def virtual_normalized(displays, pixel):
+    """Inverse of virtual_pixel: a desktop pixel in virtual-desktop-normalized units."""
+    if not displays or pixel is None or not all(math.isfinite(v) for v in pixel):
+        return None
+    left, top, width, height = _bounds(displays)
+    return ((pixel[0] - left) / max(1, width - 1), (pixel[1] - top) / max(1, height - 1))
+
+
+def display_normalized(display, pixel):
+    """Inverse of display_pixel."""
+    if display is None or pixel is None or not all(math.isfinite(v) for v in pixel):
+        return None
+    return ((pixel[0] - display.left) / max(1, display.width - 1),
+            (pixel[1] - display.top) / max(1, display.height - 1))
+
+
 def clamp_to_displays(displays, point, *, inset=0):
     """The nearest pixel on any display, at least ``inset`` pixels inside its
     edges, and the outward direction (radians, y down) when the point lies
