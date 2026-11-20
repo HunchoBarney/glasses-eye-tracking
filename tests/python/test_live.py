@@ -18,7 +18,7 @@ from eyetrack_sdk.eye_model import EyeModel3D
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
-from eyetrack_sdk.preview_transport import PreviewTransport
+from eyetrack_sdk.eye_views import EyeViews
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
 from eyetrack_sdk.tracking import EyeObservation
@@ -433,28 +433,28 @@ class LiveWorkerTests(unittest.TestCase):
         self.runtime.previews["right_eye"] = (
             frame, EyeFeature(True, 1, 1, 1, 0.5, 0.8, 0, 0.8, 0.2),
             Orientation.IDENTITY, (0, 0, 3, 2), "tracking", None)
-        return now, PreviewTransport(self.runtime, "synthetic-runtime")
+        return now, EyeViews(self.runtime)
 
-    def test_stale_preview_removes_old_pupil_without_counting_a_new_frame(self):
-        now, transport = self.preview_fixture()
-        first = transport.get("right_eye")
-        self.assertIsNotNone(first.payload_metadata(now)["pupil"])
+    def test_stale_view_is_not_fresh_and_does_not_count_a_new_frame(self):
+        now, views = self.preview_fixture()
+        first = views.get("right_eye")
+        self.assertTrue(first.fresh(now))
+        self.assertIsNotNone(first.pupil)
         stale = replace(now, value_ns=now.value_ns + 100_000_001)
-        second = transport.get("right_eye")
+        second = views.get("right_eye")
         self.assertIs(second, first)
-        self.assertEqual(second.metadata["sequence"], 1)
-        self.assertFalse(second.payload_metadata(stale)["fresh"])
-        self.assertIsNone(second.payload_metadata(stale)["pupil"])
+        self.assertEqual(second.sequence, 1)
+        self.assertFalse(second.fresh(stale))
         self.assertEqual(self.runtime.previews["right_eye"][0].metadata.sequence, 1)
 
     def test_reset_cannot_relabel_a_previous_frame_as_the_new_generation(self):
-        _, transport = self.preview_fixture()
-        first = transport.get("right_eye")
+        _, views = self.preview_fixture()
+        first = views.get("right_eye")
         self.runtime.reset("Pupil selection or stream changed")
-        self.assertNotEqual(self.runtime.generation, first.metadata["generation"])
-        self.assertIsNone(transport.get("right_eye"), "Wait for a new-generation frame after reset")
+        self.assertNotEqual(self.runtime.generation, first.generation)
+        self.assertIsNone(views.get("right_eye"), "Wait for a new-generation frame after reset")
         with self.assertRaises(ValueError):
-            transport.select_pupil("right_eye", sequence=1, generation=first.metadata["generation"], x=1, y=1)
+            views.select_pupil("right_eye", sequence=1, generation=first.generation, x=1, y=1)
 
 
 class DesktopGeometryTests(unittest.TestCase):
@@ -1003,7 +1003,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.calibration_store = store
         self.complete_calibration()
         document = json.loads(store.path.read_text(encoding="utf-8"))
-        self.assertEqual(set(document), {"version", "wearer", "fingerprint", "mapping"})
+        self.assertEqual(set(document), {"version", "wearer", "fingerprint", "mapping", "offset"})
         self.assertEqual(len(document["mapping"]["training"]), len(self.runtime.session.train_targets))
         self.assertLess(store.path.stat().st_size, 20_000)
         text = store.path.read_text(encoding="utf-8")

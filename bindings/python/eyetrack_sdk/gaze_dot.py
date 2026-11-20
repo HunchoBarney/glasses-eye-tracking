@@ -151,7 +151,7 @@ class GazeDotWindow:
         self.source = VirtualSource(api, demo_events(), source_kind=mode) if simulate else None
         self._started_ns = time.monotonic_ns()
         banner = ("SIMULATED - NOT EYE TRACKING" if simulate else
-                  "NO GAZE PROVIDER ATTACHED - use eyetrack_sdk.live for experimental calibrated camera input")
+                  "NO GAZE PROVIDER ATTACHED - use the EyeTrack tray app (eyetrack_sdk.shell) for camera input")
         tk.Label(self.root, text=banner, background="#343024" if simulate else "#27332d",
                  foreground="#ffe4a6" if simulate else "#d1ded5",
                  font=("TkDefaultFont", 12, "bold"), pady=14, wraplength=850).pack(fill="x")
@@ -221,7 +221,7 @@ class GazeDotWindow:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sample-only gaze test surface; native camera calibration is in eyetrack_sdk.live.")
+    parser = argparse.ArgumentParser(description="Sample-only gaze test surface; camera tracking is the tray app, eyetrack_sdk.shell.")
     parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
     parser.add_argument("--simulate", action="store_true", help="Use explicitly labelled synthetic gaze, not your eyes")
     parser.add_argument("--headless", action="store_true", help="Exercise the model without Tk or a display")
