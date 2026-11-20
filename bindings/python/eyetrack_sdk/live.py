@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import math
 import os
 import sys
+from pathlib import Path
 
 from . import Feature, Sdk, load_camera_profile
 from .calibration_store import CalibrationStore
 from .camera_settings import CameraSettings
 from .capture import CaptureApi
+from .feature_log import FeatureRecorder
 from .runtime import EYE_MODES, TrackingRuntime, _input_age_ms
 
 
@@ -29,6 +32,9 @@ def main():
                         help="Compatibility flag; controls always use a normal desktop window.")
     parser.add_argument("--wearer", default="default",
                         help="Whose saved screen mapping to use (kept in the user's app-data folder).")
+    parser.add_argument("--record-features", metavar="PATH",
+                        help="Write per-frame pupil features (numbers only, never images) to a JSON Lines "
+                             "file for replay and analysis. A reconnect continues in PATH-2, PATH-3, ...")
     parser.add_argument("--auto-close-seconds", type=float)
     parser.add_argument("--no-browser", action="store_true",
                         help="Run the desktop host without opening its browser window (for integration tests).")
@@ -55,15 +61,25 @@ def main():
 
         settings = CameraSettings(args.profile, CaptureApi(sdk).cameras, eye_mode=args.eye_mode)
 
+        sessions = itertools.count(1)
+
         def factory():
             current, connections, confirmed = settings.begin_session()
             if any(config.platform != platform for config in current):
                 raise ValueError("Camera profile is for a different operating system")
+            feature_log = None
+            if args.record_features:
+                number = next(sessions)
+                path = Path(args.record_features)
+                if number > 1:
+                    path = path.with_name(f"{path.stem}-{number}{path.suffix}")
+                feature_log = FeatureRecorder(path)
             return TrackingRuntime(
                 sdk, current, eye_mode=settings.eye_mode,
                 model_only=args.model_only, uncalibrated_dot=args.uncalibrated_dot,
                 assignment_confirmed=confirmed, camera_connections=connections,
-                connection_check=lambda: settings.connections(current) == connections)
+                connection_check=lambda: settings.connections(current) == connections,
+                feature_log=feature_log)
 
         DesktopApp(factory, all_screens=args.all_screens, auto_close_seconds=args.auto_close_seconds,
                    open_browser=not args.no_browser, uncalibrated_dot=args.uncalibrated_dot,
