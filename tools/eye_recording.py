@@ -36,7 +36,7 @@ from eyetrack_sdk import Orientation, PixelFormat, Sdk, load_camera_profile  # n
 from eyetrack_sdk.capture import CameraCapture, CaptureApi  # noqa: E402
 from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
 from eyetrack_sdk.feature_log import FeatureRecorder  # noqa: E402
-from eyetrack_sdk.pupil_detector import DETECTORS, PureDetector, make_detector, oriented_gray  # noqa: E402
+from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, PureDetector, make_detector, oriented_gray  # noqa: E402
 from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
 from eyetrack_sdk.samples import CameraRole, SourceKind  # noqa: E402
 
@@ -94,7 +94,7 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
         raise ValueError("Recording needs both eye cameras, every >= 1 and 0 < seconds <= 3600")
     out = check_output_dir(out)
     out.mkdir(parents=True, exist_ok=True)
-    name = detector or DETECTORS[0]
+    name = detector or DEFAULT_DETECTOR
     api, experimental = CaptureApi(sdk), ExperimentalApi(sdk)
     manifest = {"kind": KIND, "version": 1, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "detector": name, "every": every, "seconds": seconds, "features": FEATURES,
@@ -434,7 +434,7 @@ def main(argv=None):
     rec.add_argument("--seconds", type=float, default=60)
     rec.add_argument("--every", type=int, default=3, help="Save every Nth frame per eye")
     rec.add_argument("--out", help="Output folder (default: %%LOCALAPPDATA%%/EyeTrack/recordings/<timestamp>)")
-    rec.add_argument("--detector", choices=DETECTORS, help=f"Detector for the feature log (default {DETECTORS[0]})")
+    rec.add_argument("--detector", choices=DETECTORS, help=f"Detector for the feature log (default {DEFAULT_DETECTOR})")
     lab = commands.add_parser("label", help="Label pupil boundaries by clicking")
     lab.add_argument("folder")
     lab.add_argument("--zoom", type=int, choices=(1, 2, 3))

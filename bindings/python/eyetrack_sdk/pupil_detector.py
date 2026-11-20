@@ -21,13 +21,18 @@ from .experimental import EyeFeature
 
 PURE_ALGORITHM_VERSION = 101
 DETECTORS = ("pure", "v9")
+DEFAULT_DETECTOR = "pure"
 
 
 def make_detector(name, api):
     if name == "v9":
         return NativeDetector(api)
     if name == "pure":
-        return PureDetector()
+        try:
+            return PureDetector()
+        except ImportError as error:
+            raise ImportError(f"The pure detector needs OpenCV and NumPy in the project venv ({error}); "
+                              "create .venv and install requirements.txt, or choose --detector v9") from error
     raise ValueError(f"Unknown pupil detector {name!r}; choose one of {', '.join(DETECTORS)}")
 
 
@@ -172,22 +177,24 @@ class PureDetector:
                 x0 + roi_width > image_width or y0 + roi_height > image_height):
             raise ValueError("Pupil region must lie inside the image and be at least 16x16")
         max_radius = self.max_radius_fraction * min(image_width, image_height)
-        radius_range, threshold = (self.min_radius, max_radius), self.threshold
+        radius_range, threshold, scale = (self.min_radius, max_radius), self.threshold, 1.0
         if prior is not None and prior.valid:
             radius_range = (max(self.min_radius, 0.6 * prior.radius_y),
                             min(max_radius, 1.6 * prior.radius_x))
-            threshold = self.track_threshold
-        best, confidence = self._search(gray[y0:y0 + roi_height, x0:x0 + roi_width], radius_range)
+            # A known pupil size sets the working scale: about 12 px of minor
+            # radius is plenty to find it, and the crop pass measures it.
+            threshold, scale = self.track_threshold, min(1.0, max(0.4, 12.0 / prior.radius_y))
+        best, confidence = self._search(gray[y0:y0 + roi_height, x0:x0 + roi_width], radius_range, scale)
         if best is None or best.confidence < threshold:
             return EyeFeature(False, math.nan, math.nan, math.nan, math.nan, confidence,
                               math.nan, 0.0, math.nan, PURE_ALGORITHM_VERSION)
         return EyeFeature(True, best.cx + x0, best.cy + y0, best.major, best.minor, best.confidence,
                           best.angle, best.spread, best.residual, PURE_ALGORITHM_VERSION)
 
-    def _search(self, image, radius_range):
+    def _search(self, image, radius_range, scale=1.0):
         cv2 = self._cv2
         height, width = image.shape
-        scale = min(1.0, self.WORKING_SIZE[0] / width, self.WORKING_SIZE[1] / height)
+        scale = min(scale, self.WORKING_SIZE[0] / width, self.WORKING_SIZE[1] / height)
         if scale < 1.0:
             size = (max(16, round(width * scale)), max(16, round(height * scale)))
             small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)

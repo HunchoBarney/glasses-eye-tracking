@@ -13,6 +13,7 @@ from .calibration_store import CalibrationStore
 from .camera_settings import CameraSettings
 from .capture import CaptureApi
 from .feature_log import FeatureRecorder
+from .pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from .runtime import EYE_MODES, TrackingRuntime, _input_age_ms
 
 
@@ -32,6 +33,8 @@ def main():
                         help="Compatibility flag; controls always use a normal desktop window.")
     parser.add_argument("--wearer", default="default",
                         help="Whose saved screen mapping to use (kept in the user's app-data folder).")
+    parser.add_argument("--detector", choices=DETECTORS, default=DEFAULT_DETECTOR,
+                        help="Pupil detector: pure (PuRe-style, OpenCV, with confidence) or v9 (native).")
     parser.add_argument("--record-features", metavar="PATH",
                         help="Write per-frame pupil features (numbers only, never images) to a JSON Lines "
                              "file for replay and analysis. A reconnect continues in PATH-2, PATH-3, ...")
@@ -79,7 +82,7 @@ def main():
                 model_only=args.model_only, uncalibrated_dot=args.uncalibrated_dot,
                 assignment_confirmed=confirmed, camera_connections=connections,
                 connection_check=lambda: settings.connections(current) == connections,
-                feature_log=feature_log)
+                feature_log=feature_log, detector=args.detector)
 
         DesktopApp(factory, all_screens=args.all_screens, auto_close_seconds=args.auto_close_seconds,
                    open_browser=not args.no_browser, uncalibrated_dot=args.uncalibrated_dot,

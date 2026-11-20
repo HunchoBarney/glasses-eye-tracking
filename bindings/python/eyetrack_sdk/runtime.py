@@ -12,6 +12,7 @@ from .experimental import ExperimentalApi, EyeFeature
 from .eye_model import EyeModel3D
 from .gaze_dot import DotState, GazeDotModel
 from .performance import RateMeter
+from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult
 from .samples import CameraRole, SampleApi, SourceKind
 from .tracking import CalibrationSession, EyeObservation
@@ -39,7 +40,8 @@ def _input_age_ms(stamp, now):
 class TrackingRuntime:
     def __init__(self, sdk, profile, *, eye_mode="detail", model_only=False,
                  uncalibrated_dot=False, assignment_confirmed=True,
-                 connection_check=None, camera_connections=None, feature_log=None):
+                 connection_check=None, camera_connections=None, feature_log=None,
+                 detector=DEFAULT_DETECTOR):
         if eye_mode not in EYE_MODES:
             raise ValueError("Unknown eye mode; choose detail or fast")
         if model_only and uncalibrated_dot:
@@ -52,6 +54,8 @@ class TrackingRuntime:
         self.feature_log = feature_log
         self.sdk, self.profile = sdk, profile
         self.capture_api, self.experimental = CaptureApi(sdk), ExperimentalApi(sdk)
+        self.detector = detector
+        self._seed_detector = make_detector(detector, self.experimental)
         self.dot = GazeDotModel(SampleApi(sdk))
         self.session = CalibrationSession(self.experimental)
         if model_only:
@@ -212,7 +216,8 @@ class TrackingRuntime:
     def _eye_loop(self, role, capture, orientation, intrinsics=None):
         try:
             camera_role = CameraRole.RIGHT_EYE if role == "right_eye" else CameraRole.LEFT_EYE
-            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role)
+            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role,
+                                   detector=make_detector(self.detector, self.experimental))
             tracker_generation, eye_model, next_model_fit = None, None, 0
             while not self.stop_event.is_set():
                 frame = capture.read(timeout_ms=20)
@@ -597,7 +602,7 @@ class TrackingRuntime:
             age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
             if age_ms is None or age_ms > 100:
                 continue
-            feature = self.experimental.detect(
+            feature = self._seed_detector.detect(
                 frame.data, metadata.width, metadata.height, frame.row_stride,
                 metadata.pixel_format, orientation)
             width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
