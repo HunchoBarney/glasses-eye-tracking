@@ -14,7 +14,7 @@ written from the papers on OpenCV; no third-party detector code is included.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import Orientation, PixelFormat
 from .experimental import EyeFeature
@@ -131,11 +131,11 @@ class PureDetector:
 
     name = "pure"
     WORKING_SIZE = (320, 240)
-    MIN_RATIO = 0.3
+    MIN_RATIO = 0.42
     MIN_CONTRAST = 6.0
     SECTORS = 16
 
-    def __init__(self, *, threshold=0.66, track_threshold=0.56, min_radius=4.0,
+    def __init__(self, *, threshold=0.66, track_threshold=0.56, min_radius=6.0,
                  max_radius_fraction=0.25):
         import cv2
         import numpy as np
@@ -148,6 +148,7 @@ class PureDetector:
         self._removable = ((count >= 2) & (components == 1)).astype(np.uint8)
         self._junction = (components >= 3).astype(np.uint8)
         self._kernel = np.array([[1, 2, 4], [128, 0, 8], [64, 32, 16]], np.float32)
+        self._square = np.ones((5, 5), np.uint8)
         self._ones = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.float32)
         angles = np.linspace(0, 2 * math.pi, 48, endpoint=False)
         self._cos, self._sin = np.cos(angles).astype(np.float32), np.sin(angles).astype(np.float32)
@@ -194,13 +195,40 @@ class PureDetector:
         else:
             small, scale_x, scale_y = image, 1.0, 1.0
         scale = 0.5 * (scale_x + scale_y)
-        min_radius, max_radius = max(2.0, radius_range[0] * scale), radius_range[1] * scale
+        best = self._best(small, max(2.0, radius_range[0] * scale), radius_range[1] * scale)
+        if best is None:
+            return None, 0.0
+        if scale == 1.0:
+            return best, best.confidence
+        coarse = replace(best, cx=(best.cx + 0.5) / scale_x - 0.5, cy=(best.cy + 0.5) / scale_y - 0.5,
+                         major=best.major / scale, minor=best.minor / scale,
+                         residual=best.residual / scale)
+        # The working size finds the pupil; the full-resolution crop around it
+        # measures it, since a small pupil spans only a few working pixels.
+        if coarse.minor >= 20:
+            return coarse, coarse.confidence
+        half = int(1.4 * coarse.major) + 6
+        x0, y0 = max(0, int(coarse.cx) - half), max(0, int(coarse.cy) - half)
+        x1, y1 = min(width, int(coarse.cx) + half + 1), min(height, int(coarse.cy) + half + 1)
+        fine = None
+        if x1 - x0 >= 16 and y1 - y0 >= 16:
+            fine = self._best(image[y0:y1, x0:x1], max(2.0, 0.75 * coarse.minor), 1.33 * coarse.major,
+                              near=(coarse.cx - x0, coarse.cy - y0, 0.35 * coarse.major))
+        if fine is None:
+            return coarse, coarse.confidence
+        return replace(fine, cx=fine.cx + x0, cy=fine.cy + y0), fine.confidence
+
+    def _best(self, image, min_radius, max_radius, near=None):
         if max_radius <= min_radius:
-            return None, 0.0
-        blurred = cv2.GaussianBlur(small, (5, 5), 1.0)
+            return None
+        blurred = self._cv2.GaussianBlur(image, (5, 5), 1.0)
         candidates = self._candidates(blurred, min_radius, max_radius)
+        if near is not None:
+            x, y, limit = near
+            candidates = [candidate for candidate in candidates
+                          if math.hypot(candidate.cx - x, candidate.cy - y) <= limit]
         if not candidates:
-            return None, 0.0
+            return None
         best = max(candidates, key=lambda candidate: candidate.confidence)
         # PuRe prefers a darker candidate nested inside the winner: the winner
         # is then usually the iris outline around the real pupil.
@@ -210,11 +238,7 @@ class PureDetector:
                  self._inside(best, candidate.cx, candidate.cy, 0.6)]
         if inner:
             best = max(inner, key=lambda candidate: candidate.confidence)
-        return _Candidate(
-            (best.cx + 0.5) / scale_x - 0.5, (best.cy + 0.5) / scale_y - 0.5,
-            best.major / scale, best.minor / scale, best.angle, best.confidence,
-            best.contrast, best.spread, best.inner, best.residual / scale, None,
-        ), best.confidence
+        return replace(best, points=None)
 
     @staticmethod
     def _inside(candidate, x, y, limit):
@@ -229,7 +253,9 @@ class PureDetector:
         dy = cv2.Sobel(blurred, cv2.CV_16S, 0, 1, ksize=3)
         magnitude = (np.abs(dx[::2, ::2]).astype(np.int32) + np.abs(dy[::2, ::2])).ravel()
         rank = int(0.92 * (magnitude.size - 1))
-        high = max(24.0, float(np.partition(magnitude, rank)[rank]))
+        # Capped: lashes and lid creases can push the percentile above a dark
+        # iris's pupil edge, which then never reaches the edge map.
+        high = min(50.0, max(24.0, float(np.partition(magnitude, rank)[rank])))
         edges = (cv2.Canny(dx, dy, 0.4 * high, high) > 0).astype(np.uint8)
         # Thin staircase corners in two checkerboard passes (deleting adjacent
         # pixels together could disconnect a curve), then cut junctions so each
@@ -244,11 +270,22 @@ class PureDetector:
 
     def _candidates(self, blurred, min_radius, max_radius):
         cv2, np = self._cv2, self._np
-        count, labels, stats, _ = cv2.connectedComponentsWithStats(self._edges(blurred), connectivity=8)
+        edges = self._edges(blurred)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
         if count <= 1:
             return []
-        min_points = max(6, int(0.5 * math.pi * min_radius))
+        self._distance, nearest = cv2.distanceTransformWithLabels(
+            1 - edges, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
+        # Extent of the edge curve nearest each pixel: an outline that runs
+        # along a much longer curve (an eyelid margin, a glare band) is lying
+        # on an occluder, and that stretch is no evidence for the pupil.
         extent = np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
+        edge_extent = np.concatenate(([0], extent[labels[edges > 0]])).astype(np.float32)
+        self._nearest_extent = edge_extent[nearest]
+        min_points = max(6, int(0.5 * math.pi * min_radius))
+        sample = blurred[::4, ::4].ravel()
+        darkest, median = float(np.percentile(sample, 1)), float(np.median(sample))
+        self._dark_limit = darkest + 0.45 * max(0.0, median - darkest)
         keep = ((stats[:, cv2.CC_STAT_AREA] >= min_points) & (extent >= 3) &
                 (extent <= 2 * max_radius + 2))
         keep[0] = False
@@ -256,23 +293,29 @@ class PureDetector:
         if xs.size == 0:
             return []
         point_labels = labels[ys, xs]
+        # A pupil outline has the pupil on one side: keep curves that mostly
+        # run next to dark pixels (iris texture, sclera and skin edges do not).
+        dark = cv2.erode(blurred, self._square)[ys, xs] <= self._dark_limit
+        fraction = (np.bincount(point_labels, weights=dark, minlength=count) /
+                    np.maximum(1, np.bincount(point_labels, minlength=count)))
+        selected = fraction[point_labels] >= 0.6
+        if not selected.any():
+            return []
+        xs, ys, point_labels = xs[selected], ys[selected], point_labels[selected]
         order = np.argsort(point_labels, kind="stable")
         points = np.stack((xs[order], ys[order]), axis=1).astype(np.float32)
         curves = np.split(points, np.flatnonzero(np.diff(point_labels[order])) + 1)
         curves.sort(key=len, reverse=True)
-        curves = curves[:40]
+        curves = curves[:32]
         boxes = np.array([(curve[:, 0].min(), curve[:, 1].min(), curve[:, 0].max(), curve[:, 1].max())
                           for curve in curves], np.float32)
-        sample = blurred[::4, ::4].ravel()
-        darkest, median = float(np.percentile(sample, 1)), float(np.median(sample))
-        self._dark_limit = darkest + 0.45 * max(0.0, median - darkest)
         candidates, failed = [], []
         for index, curve in enumerate(list(curves)):
             candidate = self._evaluate(blurred, curve, min_radius, max_radius)
             if candidate is not None:
                 candidates.append((candidate, {index}))
                 continue
-            pieces = self._split(curve, min_points) if len(curve) >= 2 * min_points else []
+            pieces = self._split(curve, min_points) if index < 16 and len(curve) >= 2 * min_points else []
             if len(pieces) < 2:
                 failed.append(index)
                 continue
@@ -303,12 +346,16 @@ class PureDetector:
         # Gather support: other curves lying on a candidate's ellipse belong to
         # the same outline, interrupted by a lash, reflection, glint or lid.
         combined = []
+        lengths = np.array([len(curve) for curve in curves])
+        owner = np.repeat(np.arange(len(curves)), lengths)
+        everything = np.concatenate(curves)
         for candidate, members in sorted(candidates, key=lambda item: -item[0].confidence)[:8]:
-            reach = candidate.major + 2
-            near = np.flatnonzero((boxes[:, 0] <= candidate.cx + reach) & (boxes[:, 2] >= candidate.cx - reach) &
-                                  (boxes[:, 1] <= candidate.cy + reach) & (boxes[:, 3] >= candidate.cy - reach))
-            support = [curves[other] for other in near
-                       if other not in members and self._on_ellipse(candidate, curves[other])]
+            cos, sin = math.cos(candidate.angle), math.sin(candidate.angle)
+            dx, dy = everything[:, 0] - candidate.cx, everything[:, 1] - candidate.cy
+            off = np.abs(np.hypot((cos * dx + sin * dy) / candidate.major,
+                                  (-sin * dx + cos * dy) / candidate.minor) - 1) * candidate.minor
+            on = np.bincount(owner, weights=(off <= 1.5).astype(np.float64), minlength=len(curves)) / lengths
+            support = [curves[other] for other in np.flatnonzero(on >= 0.6) if other not in members]
             if support:
                 merged = self._evaluate(blurred, np.concatenate([candidate.points, *support]),
                                         min_radius, max_radius)
@@ -355,13 +402,6 @@ class PureDetector:
         pieces = np.split(path, cuts)
         return [(piece + origin).astype(np.float32) for piece in pieces if len(piece) >= min_points]
 
-    def _on_ellipse(self, candidate, curve):
-        np = self._np
-        cos, sin = math.cos(candidate.angle), math.sin(candidate.angle)
-        dx, dy = curve[:, 0] - candidate.cx, curve[:, 1] - candidate.cy
-        radial = np.hypot((cos * dx + sin * dy) / candidate.major, (-sin * dx + cos * dy) / candidate.minor)
-        return float(np.median(np.abs(radial - 1))) * candidate.minor <= 1.5
-
     def _evaluate(self, image, curve, min_radius, max_radius):
         cv2, np = self._cv2, self._np
         if len(curve) < 6:
@@ -381,18 +421,26 @@ class PureDetector:
         residual = float(np.mean(np.abs(np.hypot(u, v) - 1))) * minor
         if residual > 1.2:
             return None
-        sectors = ((np.arctan2(v, u) + math.pi) * (self.SECTORS / (2 * math.pi))).astype(np.int32)
-        spread = np.unique(np.clip(sectors, 0, self.SECTORS - 1)).size / self.SECTORS
-        offset = min(6.0, max(1.5, 0.3 * minor)) / math.sqrt(major * minor)
+        offset = min(3.0, max(1.5, 0.15 * minor)) / math.sqrt(major * minor)
         ex, ey = major * self._cos, minor * self._sin
         px, py = cx + cos * ex - sin * ey, cy + sin * ex + cos * ey
-        map_x = np.concatenate((cx + (1 - offset) * (px - cx), cx + (1 + offset) * (px - cx)))
-        map_y = np.concatenate((cy + (1 - offset) * (py - cy), cy + (1 + offset) * (py - cy)))
-        samples = cv2.remap(image, map_x.reshape(1, -1).astype(np.float32),
-                            map_y.reshape(1, -1).astype(np.float32), cv2.INTER_LINEAR,
+        map_x = np.concatenate((cx + (1 - offset) * (px - cx), cx + (1 + offset) * (px - cx), px))
+        map_y = np.concatenate((cy + (1 - offset) * (py - cy), cy + (1 + offset) * (py - cy), py))
+        map_x, map_y = map_x.reshape(1, -1).astype(np.float32), map_y.reshape(1, -1).astype(np.float32)
+        samples = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR,
                             borderMode=cv2.BORDER_REPLICATE).ravel().astype(np.float32)
-        inside, outside = samples[:self._cos.size], samples[self._cos.size:]
-        contrast = float(np.mean(outside - inside > self.MIN_CONTRAST))
+        count = self._cos.size
+        inside, outside = samples[:count], samples[count:2 * count]
+        darker_inside = outside - inside > self.MIN_CONTRAST
+        contrast = float(np.mean(darker_inside))
+        # Outline support: the fitted outline must run along detected edges
+        # (within a pixel) where it is darker inside, not just near its curve.
+        outline_x, outline_y = map_x[:, 2 * count:], map_y[:, 2 * count:]
+        near_edge = cv2.remap(self._distance, outline_x, outline_y, cv2.INTER_NEAREST,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=99.0).ravel() <= 1.0
+        occluder = cv2.remap(self._nearest_extent, outline_x, outline_y, cv2.INTER_NEAREST,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=0.0).ravel() > 6 * major
+        spread = float(np.mean(near_edge & darker_inside & ~occluder))
         if contrast < 0.25 or float(np.median(inside)) > self._dark_limit:
             return None
         confidence = (minor / major + spread + contrast) / 3
