@@ -1,6 +1,7 @@
 """Application state and commands, separate from capture, HTTP, and widgets."""
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import Future
 from dataclasses import asdict
 import json
@@ -10,7 +11,8 @@ import secrets
 import threading
 import time
 
-from .desktop import display_to_desktop, desktop_estimate_point, desktop_point, desktop_targets
+from .camera_settings import _device_key
+from .desktop import display_to_desktop, desktop_point, desktop_targets
 from .preview_transport import PreviewTransport
 from .samples import SourceKind
 from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGETS, VALIDATION_TARGETS
@@ -30,6 +32,40 @@ class _DesktopSurface:
         return desktop_point(self.displays, normalized)
 
 
+class _Steady:
+    """Hysteresis for a flickering condition, sampled on the runtime clock.
+
+    It turns on once the condition held for ON_FRACTION of the samples in the
+    last ON_WINDOW_NS, and off once it held for less than OFF_FRACTION of the
+    last OFF_WINDOW_NS, so 90-95% detection does not toggle the controls.
+    """
+    ON_FRACTION, ON_WINDOW_NS = 0.8, 1_500_000_000
+    OFF_FRACTION, OFF_WINDOW_NS = 0.6, 3_000_000_000
+
+    def __init__(self):
+        self.samples, self.value = deque(), False
+
+    def update(self, raw, now_ns):
+        if self.samples and now_ns < self.samples[-1][0]:
+            self.samples.clear()
+        if self.samples and self.samples[-1][0] == now_ns:
+            self.samples[-1] = (now_ns, raw)
+        else:
+            self.samples.append((now_ns, raw))
+        while now_ns - self.samples[0][0] > self.OFF_WINDOW_NS:
+            self.samples.popleft()
+
+        def fraction(window):
+            recent = [value for stamp, value in self.samples if now_ns - stamp <= window]
+            return sum(recent) / len(recent)
+
+        if self.value:
+            self.value = fraction(self.OFF_WINDOW_NS) >= self.OFF_FRACTION
+        else:
+            self.value = bool(raw) and fraction(self.ON_WINDOW_NS) >= self.ON_FRACTION
+        return self.value
+
+
 def json_safe(value):
     if isinstance(value, dict):
         return {str(key): json_safe(item) for key, item in value.items()}
@@ -47,9 +83,12 @@ class AppController:
     runtime's lock. It cannot acknowledge references or call desktop widgets.
     """
     def __init__(self, runtime_factory, *, reference=None, dot_marker=None, fiducials=None,
-                 all_screens=False, camera_settings=None):
+                 all_screens=False, camera_settings=None, calibration_store=None):
         self.runtime_factory = runtime_factory
         self.camera_settings = camera_settings
+        self.calibration_store = calibration_store
+        self._saved_calibration_id = None
+        self._restore_key = None
         self.reference, self.dot_marker, self.fiducials = reference, dot_marker, fiducials
         self.all_screens = all_screens
         self.displays = ()
@@ -73,6 +112,7 @@ class AppController:
         self._owner = threading.get_ident()
         self._dot_visible = False
         self.overlay_error = None
+        self._steady = {}
         self._publish()
 
     def _check_owner(self):
@@ -121,6 +161,7 @@ class AppController:
             self._publish()
             return
         self.preview = PreviewTransport(self.runtime, self.runtime_id)
+        self._steady = {}
         with self._published_lock:
             self._bundle = (self.runtime_id, self.preview)
         self.connection_state, self.notice = "starting", None
@@ -273,7 +314,7 @@ class AppController:
                 self.stop(restart=True)
         elif action == "output":
             mode, enabled = command.get("mode"), command.get("enabled")
-            if mode not in ("gaze", "estimate", "right_motion", "left_motion") or type(enabled) is not bool:
+            if mode not in ("gaze", "right_motion", "left_motion") or type(enabled) is not bool:
                 raise CommandError("Invalid desktop dot setting")
             if enabled and self.runtime is not None and not getattr(self.runtime, "assignment_confirmed", True):
                 raise CommandError("Confirm the eye camera sides before enabling the desktop dot.")
@@ -406,9 +447,64 @@ class AppController:
             not self.wants_quit and self._commands.empty()):
             self._restart = False
             self.start()
+        self._sync_saved_mapping()
         self._present()
         if time.monotonic() >= self._next_publish:
             self._publish()
+
+    def _fingerprint(self, runtime, world, display):
+        """The geometry a mapping depends on: which camera is each eye, its
+        mounting, the capture mode and the screen layout it covers."""
+        eyes = {config.role: [_device_key(config.device_instance_id, config.platform),
+                              int(config.orientation)]
+                for config in runtime.profile if config.role in ("right_eye", "left_eye")}
+        screen = ({"display": asdict(display)} if world else
+                  {"displays": [asdict(item) for item in self.displays]})
+        return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": world, **screen}
+
+    def _sync_saved_mapping(self):
+        """Save a newly checked mapping; restore the saved one on a fresh session."""
+        runtime = self.runtime
+        if (self.calibration_store is None or runtime is None or self.connection_state != "connected" or
+                not getattr(runtime, "assignment_confirmed", True)):
+            return
+        with runtime.lock:
+            stage, calibration_id = runtime.session.stage, runtime.session.calibration_id
+        if stage == "live":
+            if calibration_id == self._saved_calibration_id or self.calibration_display is None:
+                return
+            mapping = runtime.export_calibration()
+            if mapping is None:
+                return
+            fingerprint = self._fingerprint(runtime, mapping["world_mode"], self.calibration_display)
+            try:
+                self.calibration_store.save(fingerprint, json_safe(mapping))
+            except OSError as error:
+                self.notice = f"The screen mapping works but could not be saved: {error}"
+            self._saved_calibration_id = calibration_id
+            return
+        key = (self.runtime_id, self.displays)
+        if stage != "align" or key == self._restore_key:
+            return
+        self._restore_key = key
+        saved = self.calibration_store.load()
+        if saved is None:
+            return
+        fingerprint, mapping = saved
+        world = bool(mapping.get("world_mode"))
+        display = (next((item for item in self.displays
+                         if fingerprint == self._fingerprint(runtime, True, item)), None)
+                   if world else self.selected_display)
+        if (display is None or (world and self.fiducials is None) or
+                fingerprint != self._fingerprint(runtime, world, display) or
+                not runtime.restore_calibration(mapping)):
+            return
+        self.calibration_display = display
+        self.calibration_surface = display if world else _DesktopSurface(self.displays)
+        self._saved_calibration_id = mapping.get("calibration_id")
+        self.output_enabled, self.output_mode = True, "gaze"
+        self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
+        self._publish()
 
     def _present(self):
         self._dot_visible = False
@@ -449,14 +545,7 @@ class AppController:
             if stage in ("calibrate", "validate") or not self.output_enabled or runtime.model_only:
                 self.dot_marker.hide()
                 return
-            if self.output_mode == "estimate":
-                state = runtime.gaze_estimate()
-                point = desktop_estimate_point(self.displays, state.point)
-                if point is None:
-                    self.dot_marker.hide()
-                    return
-                self.dot_marker.show(point, kind="motion", radius=12, label="estimate")
-            elif self.output_mode != "gaze":
+            if self.output_mode != "gaze":
                 state = runtime.motion_preview("right_eye" if self.output_mode == "right_motion" else "left_eye")
                 if state.point is None or self.selected_display is None:
                     self.dot_marker.hide()
@@ -504,8 +593,10 @@ class AppController:
                 collection = {key: value for key, value in collection.items() if key != "token"}
                 pair = tuple(runtime.observations[role] for role in ("right_eye", "left_eye")
                              if role in runtime.observations)
-                usable = (runtime.selected_regions == {"right_eye", "left_eye"} and
-                          runtime.session.usable(pair, runtime.capture_api.now()))
+                now = runtime.capture_api.now()
+                usable = self._steady.setdefault("pupils", _Steady()).update(
+                    runtime.selected_regions == {"right_eye", "left_eye"} and
+                    runtime.session.usable(pair, now), now.value_ns)
                 model_only = runtime.model_only
                 simulated = runtime.session.source_kind != SourceKind.LIVE
                 world_mode = runtime.session.world_mode
@@ -529,6 +620,13 @@ class AppController:
                                 "Desktop calibration is unavailable on this platform." if self.reference is None else
                                 "Both pupils need fresh tracking before you can continue.")
             performance = runtime.performance_snapshot()
+            for role, row in performance.items():
+                # The badge follows a steadied state; tracking_state stays raw
+                # for diagnostics.
+                raw = row.get("tracking_state")
+                steady = self._steady.setdefault(role, _Steady()).update(raw == "tracking", now.value_ns)
+                row["status_state"] = ("tracking" if steady else
+                                       "acquiring" if raw == "tracking" else raw)
             camera_status = runtime.camera_status_snapshot()
         state = {
             "version": 1, "runtime_id": self.runtime_id, "test_mode": simulated,

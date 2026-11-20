@@ -81,7 +81,7 @@ class BrowserWindow:
 
 class DesktopApp:
     def __init__(self, runtime_factory, *, all_screens=False, auto_close_seconds=None,
-                 open_browser=True, uncalibrated_dot=False, camera_settings=None):
+                 open_browser=True, uncalibrated_dot=False, camera_settings=None, calibration_store=None):
         import tkinter as tk
 
         configure_dpi()
@@ -110,7 +110,8 @@ class DesktopApp:
             reference = ReferencePresenter(self.root, self.target_marker) if self.target_marker else None
             self.controller = AppController(runtime_factory, reference=reference,
                                             dot_marker=self.dot_marker, fiducials=self.fiducials,
-                                            all_screens=all_screens, camera_settings=camera_settings)
+                                            all_screens=all_screens, camera_settings=camera_settings,
+                                            calibration_store=calibration_store)
             self.controller.overlay_error = marker_error
             self.controller.update_displays(displays(self.root))
             self.controller.start()

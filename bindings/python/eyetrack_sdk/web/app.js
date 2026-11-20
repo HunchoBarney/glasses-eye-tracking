@@ -180,8 +180,9 @@ function render() {
     const card = $(`.eye-card[data-role="${role}"]`);
     const names = {tracking: "Pupil found", acquiring: "Finding pupil", unselected: "Finding pupil", lost: "Pupil lost", stale: "Image delayed", opening: "Connecting"};
     const statusNode = card.querySelector(".eye-status");
-    statusNode.textContent = connected ? names[row.tracking_state] || "Waiting" : connection === "starting" ? "Connecting" : "Camera off";
-    statusNode.className = `eye-status ${connected && row.tracking_state === "tracking" ? "good" : connected && ["lost", "stale"].includes(row.tracking_state) ? "warning" : ""}`;
+    const shown = row.status_state || row.tracking_state;
+    statusNode.textContent = connected ? names[shown] || "Waiting" : connection === "starting" ? "Connecting" : "Camera off";
+    statusNode.className = `eye-status ${connected && shown === "tracking" ? "good" : connected && ["lost", "stale"].includes(shown) ? "warning" : ""}`;
     const rate = card.querySelector(".eye-rate");
     rate.textContent = connected && Number.isFinite(row.processing_hz) ?
       `${number(row.processing_hz, 0)} fps${Number.isFinite(row.recent_pupil_support) ? ` · detected ${number(row.recent_pupil_support * 100, 0)}%` : ""}` : "No fresh frames";
@@ -216,7 +217,7 @@ function render() {
       "Amber marks are what the detector sees — make the four screen markers visible";
   }
   const sidesConfirmed = state.camera_setup?.confirmed !== false;
-  const pupils = connected && sidesConfirmed && roles.every((role) => state.cameras[role]?.tracking_state === "tracking");
+  const pupils = connected && sidesConfirmed && roles.every((role) => (state.cameras[role]?.status_state || state.cameras[role]?.tracking_state) === "tracking");
   const intermittent = connected && roles.some((role) => {
     const row = state.cameras[role];
     return row?.recent_processed_frames >= 20 && Number.isFinite(row.recent_pupil_support) &&
@@ -278,12 +279,11 @@ function render() {
   disabled("#output-mode", pending || active() || state.capabilities.model_only);
   disabled("#output-toggle", pending || !connected || !sidesConfirmed || !state.capabilities.overlay || active() || state.capabilities.model_only);
   $("#output-toggle").setAttribute("aria-checked", String(state.output.enabled));
-  const outputCopy = state.output.mode === "estimate" ? "Uncalibrated estimate from pupil movement. Rough position only — not a checked measurement." :
-    state.output.mode !== "gaze" ? "Pupil-image movement only. This does not show where you look on screen." :
+  const outputCopy = state.output.mode !== "gaze" ? "Pupil-image movement only. This does not show where you look on screen." :
     !mapped ? "Available after the screen mapping passes its checks." :
     state.output.visible ? (state.output.head_free ? "Screen gaze is visible and survives head movement. Keep the corner markers in view." :
       "Screen gaze is visible. Keep your head in the calibrated position.") :
-    state.output.enabled ? "The dot waits for fresh tracking from both eyes." : "Show the checked screen-gaze dot on your display.";
+    state.output.enabled ? "The dot waits for fresh tracking from either eye." : "Show the checked screen-gaze dot on your display.";
   text("#output-description", outputCopy);
   renderDiagnostics();
 }

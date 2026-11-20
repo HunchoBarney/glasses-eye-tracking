@@ -1,6 +1,7 @@
 """Headless application-boundary tests. All images, clocks, and runtimes are fixtures."""
 import http.client
 import json
+import random
 import socket
 import struct
 import threading
@@ -587,6 +588,51 @@ class ControllerBoundaryTests(unittest.TestCase):
             with self.subTest(action=action), self.assertRaises(CommandError):
                 self.command(action)
         self.assertIsNone(runtime.session.presented_token)
+
+
+    def test_readiness_and_eye_badges_hold_steady_through_intermittent_detection(self):
+        # GLAS-4: at 95%/90% per-frame detection the main button toggled 20
+        # times and the left badge 14 times in 10 s.
+        runtime = self.start()
+        rng = random.Random(4)
+        states = {}
+        runtime.performance_snapshot = lambda: {
+            role: {"tracking_state": state, "processing_hz": 30, "current_input_age_ms": 0}
+            for role, state in states.items()}
+        runtime.selected_regions.update(("right_eye", "left_eye"))
+        ready, badges, raw_ready = [], [], []
+        for frame in range(450):
+            self.clock.ns += 33_333_333
+            found = {"right_eye": rng.random() < 0.95, "left_eye": rng.random() < 0.9}
+            states.update({role: "tracking" if hit else "lost" for role, hit in found.items()})
+            runtime.observations = {
+                role: EyeObservation(frame + 1, self.clock.now(), SourceKind.SIMULATED,
+                                     (0.5, 0.5) if hit else None, 0.8 if hit else 0.0)
+                for role, hit in found.items()}
+            raw_ready.append(all(found.values()))
+            if frame % 5 == 0:
+                state = self.state()
+                ready.append(state["readiness"]["can_calibrate"])
+                badges.append(state["cameras"]["left_eye"]["status_state"])
+        toggles = lambda values: sum(a != b for a, b in zip(values[15:], values[16:]))
+        self.assertGreater(toggles(raw_ready), 20)
+        self.assertLessEqual(toggles(ready), 1)
+        self.assertLessEqual(toggles(badges), 1)
+        self.assertTrue(ready[-1])
+        self.assertEqual(badges[-1], "tracking")
+
+    def test_steady_readiness_still_drops_when_a_pupil_is_really_lost(self):
+        runtime = self.start()
+        for _ in range(30):
+            self.clock.ns += 100_000_000
+            runtime.feed()
+            self.state()
+        self.assertTrue(self.state()["readiness"]["can_calibrate"])
+        runtime.observations = {}
+        for _ in range(15):
+            self.clock.ns += 100_000_000
+            self.state()
+        self.assertFalse(self.state()["readiness"]["can_calibrate"])
 
 
 class LocalHttpTests(unittest.TestCase):

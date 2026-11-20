@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import tempfile
 import threading
 import time
 import unittest
@@ -11,9 +12,10 @@ from unittest.mock import Mock, patch
 from eyetrack_sdk import CameraConfig, CameraIntrinsics, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
+from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_model import EyeModel3D
-from eyetrack_sdk.desktop import Display, desktop_estimate_point, desktop_point, desktop_targets
+from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
 from eyetrack_sdk.preview_transport import PreviewTransport
@@ -82,6 +84,12 @@ class LiveWorkerTests(unittest.TestCase):
             finally:
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
+
+    def test_gaze_pair_keeps_eye_roles_when_one_eye_is_missing(self):
+        left = EyeObservation(4, Timestamp(1, 1, ClockDomain.HOST_MONOTONIC, True),
+                              SourceKind.LIVE, (0.5, 0.5), 0.8)
+        self.runtime.observations = {"left_eye": left}
+        self.assertEqual(self.runtime.gaze_pair(), (None, left))
 
     def test_reader_failure_stops_both_and_preserves_the_error(self):
         self.fail_role = CameraRole.RIGHT_EYE
@@ -480,15 +488,6 @@ class DesktopGeometryTests(unittest.TestCase):
         validation = desktop_targets(screens, local[:4], minimum=2)
         self.assertEqual(len(validation), 4)
 
-    def test_estimate_point_reaches_neighbouring_display_and_hides_in_gaps(self):
-        screens = (Display("left", -100, 0, 100, 100),
-                   Display("main", 50, 0, 100, 100, True))
-        self.assertEqual(desktop_estimate_point(screens, (0.5, 0.5)), (100, 50))
-        self.assertEqual(desktop_estimate_point(screens, (-1.005, 0.5)), (-49, 50))
-        self.assertIsNone(desktop_estimate_point(screens, (-0.4, 0.5)))
-        self.assertIsNone(desktop_estimate_point((), (0.5, 0.5)))
-        self.assertIsNone(desktop_estimate_point(screens, (math.inf, 0.5)))
-
 
 class LiveCalibrationControlTests(unittest.TestCase):
     """Real runtime/FSM/controller/presenter, synthetic observations and no Tk/capture."""
@@ -699,7 +698,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.feed(started + index * 10_000_000)
         state = self.published()["calibration"]["collection"]
         self.assertGreaterEqual(state["samples"], 12)
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         self.assertEqual(state["phase"], "capture")
         self.assertAlmostEqual(state["progress"], 0.25)
         self.assertAlmostEqual(self.marker.show.call_args.kwargs["progress"], 0.25)
@@ -711,7 +710,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.start()
         self.capture_current()
         state = self.published()["calibration"]["collection"]
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         self.assertEqual(state["phase"], "captured")
         self.assertEqual(state["progress"], 1)
         self.assertEqual(self.marker.show.call_args.kwargs["label"], "Captured")
@@ -719,7 +718,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.acknowledge()
         self.feed(self.time + 600_000_000)
         state = self.published()["calibration"]["collection"]
-        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["phase"], "presenting")
         self.assertEqual(state["samples"], 0)
         self.assertEqual(self.runtime.session.completed, 1)
@@ -731,7 +730,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         state = self.published()["calibration"]["collection"]
         self.assertEqual(state["phase"], "paused")
         self.assertEqual(state["progress"], 1)
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         training = list(self.runtime.session.training)
         self.feed(self.time + 5_000_000_000)
         self.command("resume")
@@ -739,7 +738,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.feed(self.time + 600_000_000)
         self.assertEqual(self.runtime.session.completed, 1)
         self.assertEqual(self.runtime.session.training, training)
-        self.assertEqual(self.runtime.session.target_number(), (2, 9))
+        self.assertEqual(self.runtime.session.target_number(), (2, 10))
 
     def test_pause_mid_capture_discards_only_partial_progress_and_hides_reference(self):
         self.start()
@@ -752,7 +751,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.command("pause")
         state = self.published()["calibration"]["collection"]
         self.assertEqual(state["phase"], "paused")
-        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["progress"], 0)
         self.assertEqual(state["samples"], 0)
         self.assertEqual(self.runtime.session.completed, 1)
@@ -780,7 +779,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def test_output_stays_hidden_until_all_independent_checks_and_final_feedback_pass(self):
         self.start()
-        for number in range(1, 10):
+        for number in range(1, 11):
             self.capture_current()
             self.assertEqual(self.runtime.session.completed, number)
             self.assertFalse(self.published()["output"]["visible"])
@@ -789,7 +788,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.feed(self.time + 599_999_999)
             self.assertFalse(self.published()["output"]["visible"])
             self.feed(self.time + 1)
-            if number < 9:
+            if number < 10:
                 self.assertFalse(self.published()["output"]["visible"])
         self.assertEqual(self.runtime.session.stage, "live")
         self.assertEqual(self.runtime.session.metrics["held_out_targets"], 4)
@@ -831,16 +830,110 @@ class LiveCalibrationControlTests(unittest.TestCase):
         point = self.dot_marker.show.call_args[0][0]
         self.assertLess(point[0], 0)
 
-    def test_estimate_output_is_uncalibrated_anchored_and_never_a_gaze_sample(self):
-        self.command("output", mode="estimate", enabled=True)
+
+    def test_calibrate_click_tolerates_one_lost_frame_after_steady_tracking(self):
+        # The steadied button stays enabled through a single lost frame; the
+        # click must not fail on that frame (GLAS-4 finding 6).
+        self.feed(self.time + 33_000_000)
+        self.runtime._last_usable_ns = self.time  # Recorded by the runtime loop.
+        self.time += 33_000_000
+        left = self.runtime.observations["left_eye"]
+        self.runtime.observations["left_eye"] = replace(left, point=None, quality=0.0)
+        self.command("calibrate")
+        self.assertEqual(self.runtime.session.stage, "calibrate")
+        self.command("cancel")
+        self.time += 600_000_000
+        self.runtime.observations["left_eye"] = replace(left, point=None, quality=0.0)
+        with self.assertRaises(CommandError):
+            self.command("calibrate")
+
+
+    def complete_calibration(self):
+        self.command("calibrate")
+        for number in range(self.runtime.session.target_number()[1]):
+            self.capture_current()
+            self.acknowledge()
+            self.feed(self.time + 600_000_000)
+        self.assertEqual(self.runtime.session.stage, "live")
         self.controller.tick()
-        point = self.dot_marker.show.call_args[0][0]
-        self.assertEqual(self.dot_marker.show.call_args[1]["label"], "estimate")
-        self.assertTrue(self.controller.selected_display.contains(point))
-        self.assertIsNone(self.runtime.dot.last_valid_sample)
-        self.runtime.observations = {}
-        self.controller.tick()
-        self.dot_marker.hide.assert_called()
+
+    def restarted(self, store, *, profile=None, eye_mode="detail", displays=None):
+        """A new camera session (stop/start or reconnect) with its own runtime."""
+        runtime = TrackingRuntime(self.sdk, profile or self.runtime.profile, eye_mode=eye_mode)
+        clock = patch.object(runtime.capture_api, "now", side_effect=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        runtime.start, runtime.ready = Mock(), True
+        runtime.selected_regions.update(("right_eye", "left_eye"))
+        controller = AppController(lambda: runtime, reference=self.presenter, dot_marker=self.dot_marker,
+                                   calibration_store=store)
+        controller.update_displays(displays or self.controller.displays)
+        self.addCleanup(controller.close)
+        controller.start()
+        controller.tick()
+        return runtime, controller
+
+    def test_checked_mapping_is_saved_per_wearer_and_survives_a_restart(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name, wearer="karanvir")
+        self.controller.calibration_store = store
+        self.complete_calibration()
+        document = json.loads(store.path.read_text(encoding="utf-8"))
+        self.assertEqual(set(document), {"version", "wearer", "fingerprint", "mapping"})
+        self.assertEqual(len(document["mapping"]["training"]), len(self.runtime.session.train_targets))
+        self.assertLess(store.path.stat().st_size, 20_000)
+        text = store.path.read_text(encoding="utf-8")
+        for forbidden in ("test-right", "test-left", "preview", "png", "data"):
+            self.assertNotIn(forbidden, text)
+        calibration_id = self.runtime.session.calibration_id
+
+        runtime, controller = self.restarted(store)
+        self.assertEqual(runtime.session.stage, "live")
+        self.assertEqual(runtime.session.calibration_id, calibration_id)
+        self.assertTrue(controller.output_enabled)
+        self.time += 40_000_000
+        pair = tuple(EyeObservation(self.sequence + 1, self.now(), SourceKind.LIVE,
+                                    (base + scale * 0.5, base + scale * 0.5), 0.8)
+                     for base, scale in ((0.4, 0.2), (0.3, 0.3)))
+        runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
+        runtime.dot.submit(runtime.session.estimate(pair, self.now()))
+        self.dot_marker.show.reset_mock()
+        controller.tick()
+        self.dot_marker.show.assert_called()
+
+    def test_saved_mapping_is_not_restored_after_a_geometry_change(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name)
+        self.controller.calibration_store = store
+        self.complete_calibration()
+        swapped = (CameraConfig("right_eye", "test-left", Orientation.IDENTITY),
+                   CameraConfig("left_eye", "test-right", Orientation.ROTATE_180))
+        for label, options in (
+                ("swapped eyes", {"profile": swapped}),
+                ("capture mode", {"eye_mode": "fast"}),
+                ("display layout", {"displays": (Display("test-display", -1200, 0, 1920, 1080, True),)})):
+            with self.subTest(label):
+                runtime, _ = self.restarted(store, **options)
+                self.assertEqual(runtime.session.stage, "align")
+        runtime, _ = self.restarted(store)
+        self.assertEqual(runtime.session.stage, "live")
+
+    def test_new_pupil_lock_keeps_a_checked_mapping(self):
+        self.complete_calibration()
+        calibration_id = self.runtime.session.calibration_id
+        self.runtime.set_region("left_eye", 100, 80, 640, 480)
+        self.assertEqual(self.runtime.session.stage, "live")
+        self.assertEqual(self.runtime.session.calibration_id, calibration_id)
+
+    def test_uncalibrated_estimate_output_is_not_offered(self):
+        # It anchored to the wearer's own recent median and drifted to the
+        # centre, so it never showed gaze. Only checked gaze or labelled
+        # motion previews may drive the dot.
+        with self.assertRaises(CommandError):
+            self.command("output", mode="estimate", enabled=True)
+        self.assertFalse(hasattr(self.runtime, "gaze_estimate"))
 
 
 if __name__ == "__main__":

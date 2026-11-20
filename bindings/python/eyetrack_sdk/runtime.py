@@ -1,7 +1,6 @@
 """Eye-only capture and tracking. No windows, HTTP, or control widgets."""
 from __future__ import annotations
 
-from collections import deque
 from contextlib import ExitStack
 import math
 import threading
@@ -63,8 +62,8 @@ class TrackingRuntime:
         self.previews, self.observations, self.regions = {}, {}, {}
         self.model_states = {}
         self.selected_regions = set()
-        self._estimate_centers = {}
         self.generation, self.ready, self.error = 0, False, None
+        self._last_usable_ns = None
         self.thread = None
         self.performance = {}
         self.intrinsics = {}
@@ -183,12 +182,13 @@ class TrackingRuntime:
                             self.input_event.clear()
                             if self.model_only:
                                 continue
-                            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                                         if role in self.observations)
+                            pair = self.gaze_pair()
                             now = self.capture_api.now()
+                            if self.session.usable(pair, now):
+                                self._last_usable_ns = now.value_ns
                             self.session.tick(pair, now)
                             signature = (self.generation, self.session.stage,
-                                         tuple(eye.sequence for eye in pair))
+                                         tuple(None if eye is None else eye.sequence for eye in pair))
                             if signature != last_signature:
                                 self.dot.submit(self.session.estimate(pair, now))
                                 last_signature = signature
@@ -509,6 +509,12 @@ class TrackingRuntime:
             return None
         return homography.apply(denormalize_in_bbox(point, reference))
 
+    def gaze_pair(self):
+        """(right, left) observations; a missing eye is None so the session
+        can still map the other eye on its own."""
+        with self.lock:
+            return tuple(self.observations.get(role) for role in ("right_eye", "left_eye"))
+
     def _fail(self, error):
         import traceback
         traceback.print_exc()
@@ -523,10 +529,10 @@ class TrackingRuntime:
     def reset(self, message):
         with self.lock:
             self.generation += 1
+            self._last_usable_ns = None
             self.observations.clear()
             self.model_states.clear()
             self.previews.clear()
-            self._estimate_centers.clear()
             self.session.reset(message)
             self.dot.clear()
             self.world_homography = self.world_inverse = self.world_quad = None
@@ -551,11 +557,22 @@ class TrackingRuntime:
                 region_width, region_height,
             )
             self.selected_regions.add(role)
+            if self.session.stage == "live":
+                # The mapping uses whole-image pupil coordinates, so a new
+                # search region is not a geometry change: restart tracking
+                # only and keep the checked mapping.
+                self.generation += 1
+                self._last_usable_ns = None
+                self.observations.clear()
+                self.model_states.clear()
+                self.previews.clear()
+                self.dot.clear()
+                return
             self.reset("Pupil lock updated. Check both outlines before setting up screen gaze.")
 
     def auto_seed_once(self):
         with self.lock:
-            if self.session.stage != "align":
+            if self.session.stage not in ("align", "live"):
                 return []
             generation = self.generation
             candidates = {role: entry for role, entry in self.previews.items()
@@ -577,7 +594,7 @@ class TrackingRuntime:
                 with self.lock:
                     age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
                     if (generation != self.generation or role in self.selected_regions or
-                        self.session.stage != "align" or age_ms is None or age_ms > 100):
+                        self.session.stage not in ("align", "live") or age_ms is None or age_ms > 100):
                         continue
                     self.set_region(role, feature.x, feature.y, width, height)
                     generation = self.generation
@@ -596,10 +613,15 @@ class TrackingRuntime:
                 return False
             if not self.ready:
                 return False
-            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                         if role in self.observations)
-            if (self.selected_regions != {"right_eye", "left_eye"} or
-                not self.session.usable(pair, self.capture_api.now())):
+            pair = self.gaze_pair()
+            now = self.capture_api.now()
+            if self.session.usable(pair, now):
+                self._last_usable_ns = now.value_ns
+            # The ready button is steadied, so a click can land on one lost
+            # frame; both pupils tracked within the last half second suffices.
+            recent = (self._last_usable_ns is not None and
+                      0 <= now.value_ns - self._last_usable_ns <= 500_000_000)
+            if self.selected_regions != {"right_eye", "left_eye"} or not recent:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             world_hooks = {}
@@ -622,6 +644,38 @@ class TrackingRuntime:
             self.dot.clear()
             self.input_event.set()
             return True
+
+    def export_calibration(self):
+        """The checked mapping as plain numbers, or None. Never imagery."""
+        with self.lock:
+            mapping = self.session.export()
+            if mapping is not None and mapping["world_mode"]:
+                if self._world_ref is None:
+                    return None
+                mapping["world_reference"] = list(self._world_ref)
+            return mapping
+
+    def restore_calibration(self, mapping):
+        """Install a saved mapping once the eye sides are confirmed."""
+        with self.lock:
+            if (self.model_only or not self.ready or not self.assignment_confirmed or
+                    self.session.stage != "align"):
+                return False
+            hooks = {}
+            if mapping.get("world_mode"):
+                reference = mapping.get("world_reference")
+                if (self.world_camera is None or not isinstance(reference, list) or len(reference) != 4 or
+                        not all(isinstance(value, (int, float)) and math.isfinite(value) for value in reference)):
+                    return False
+                hooks = {"world_from_screen": self._world_from_screen,
+                         "world_to_screen": self._world_to_screen}
+            if not self.session.restore(mapping, **hooks):
+                return False
+            if hooks:
+                self._world_ref = tuple(reference)
+            self.dot.clear()
+        self.input_event.set()
+        return True
 
     def cancel_calibration(self, message="Calibration cancelled. Eye tracking is still running."):
         with self.lock:
@@ -713,44 +767,6 @@ class TrackingRuntime:
                 not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
                 return DotState("Pupil not tracked")
             return DotState("Eye motion only", eye.point, int(age * 1e6))
-
-    ESTIMATE_GAIN = 3.0       # assumed screen displacement per normalized pupil displacement
-    ESTIMATE_HISTORY = 240    # ~8 s of resting-position samples at 30 Hz
-
-    def gaze_estimate(self):
-        """Uncalibrated binocular estimate: each eye's current pupil position is
-        displaced from a rolling resting anchor by an assumed gain. Returns a
-        normalized estimate point that may exceed [0,1] so adjacent displays are
-        reachable. This is never submitted as a gaze sample."""
-        with self.lock:
-            eyes, oldest_age = [], 0
-            for role in ("right_eye", "left_eye"):
-                eye = self.observations.get(role)
-                if eye is None or role not in self.selected_regions:
-                    continue
-                age = _input_age_ms(eye.timestamp, self.capture_api.now())
-                if age is None or age > 100:
-                    continue
-                if (eye.source_kind != SourceKind.LIVE or eye.point is None or
-                    not math.isfinite(eye.quality) or not 0.15 <= eye.quality <= 1 or
-                    not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
-                    continue
-                eyes.append((role, eye.point))
-                oldest_age = max(oldest_age, age)
-            if not eyes:
-                return DotState("Waiting for pupils")
-            estimates = []
-            for role, point in eyes:
-                history = self._estimate_centers.setdefault(role, deque(maxlen=self.ESTIMATE_HISTORY))
-                history.append(point)
-                xs = sorted(p[0] for p in history)
-                ys = sorted(p[1] for p in history)
-                center_x, center_y = xs[len(xs) // 2], ys[len(ys) // 2]
-                estimates.append((0.5 + (point[0] - center_x) * self.ESTIMATE_GAIN,
-                                  0.5 + (point[1] - center_y) * self.ESTIMATE_GAIN))
-            point = (sum(item[0] for item in estimates) / len(estimates),
-                     sum(item[1] for item in estimates) / len(estimates))
-            return DotState("Uncalibrated estimate", point, int(oldest_age * 1e6))
 
     def snapshot(self):
         with self.lock:

@@ -13,8 +13,8 @@ class _OneEuro:
     still, almost raw positions during saccades. Positions and radii only; the
     detector's own gates still decide validity."""
 
-    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0):
-        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0, jump=1.5):
+        self.min_cutoff, self.beta, self.d_cutoff, self.jump = min_cutoff, beta, d_cutoff, jump
         self.x = self.dx = None
 
     @staticmethod
@@ -28,7 +28,7 @@ class _OneEuro:
         derivative_cutoff = self._alpha(self.d_cutoff, dt)
         result = []
         for index, value in enumerate(values):
-            if abs(value - self.x[index]) > 1.5:
+            if abs(value - self.x[index]) > self.jump:
                 # A real move is never smoothed: snap through and let the
                 # derivative estimate relearn, or pursuit/saccades lag.
                 self.x[index], self.dx[index] = value, 0.0
@@ -69,7 +69,7 @@ class PupilTracker:
         self._base = None if roi is None else roi[2:]
         self._size, self._key = None, None
         self._sequence = self._received = None
-        self._prior = self._pending = self._last_good = None
+        self._prior = self._pending = self._last_good = self._output = None
         self._prior_ns = self._pending_ns = self._loss_ns = None
         self._velocity = (0.0, 0.0)
         self._smoother = _OneEuro()
@@ -113,7 +113,7 @@ class PupilTracker:
             self._statistics["losses"] += 1
         if self._ever_tracked and self._loss_ns is None and now_ns is not None:
             self._loss_ns = now_ns
-        self._prior = self._prior_ns = None
+        self._prior = self._prior_ns = self._output = None
         if not keep_pending:
             self._pending = self._pending_ns = None
         self._velocity = (0.0, 0.0)
@@ -140,26 +140,31 @@ class PupilTracker:
             self._statistics["reacquisitions"] += 1
             self._statistics["last_reacquisition_ms"] = (input_ns - self._loss_ns) / 1e6
         dt = None if self._prior_ns is None else (input_ns - self._prior_ns) / 1e9
-        smoothed = self._smoother.update(
+        x, y, major, minor = self._smoother.update(
             (feature.x, feature.y, feature.radius_x, feature.radius_y), dt)
-        feature = replace(
-            feature, x=smoothed[0], y=smoothed[1], radius_x=smoothed[2], radius_y=smoothed[3])
-        if self._prior is not None:
+        # The axes are smoothed independently, so a near-circular pupil can
+        # come out with its minor axis longer. Keep the major-axis contract.
+        angle = feature.angle_radians
+        if minor > major:
+            major, minor = minor, major
+            angle = math.remainder(angle + math.pi / 2, math.pi)
+        if (self._output is not None and minor > 0 and (major - minor) / minor < 0.18):
             # On a near-circular pupil the fitted angle is numerically
             # meaningless and flips by ±90° — hold the last angle until the
             # ellipse is elongated enough for orientation to matter.
-            minor = min(feature.radius_x, feature.radius_y)
-            if minor > 0 and abs(feature.radius_x - feature.radius_y) / minor < 0.18:
-                feature = replace(feature, angle_radians=self._prior.angle_radians)
+            angle = self._output.angle_radians
+        output = replace(feature, x=x, y=y, radius_x=major, radius_y=minor, angle_radians=angle)
         if self._prior is not None:
             self._velocity = (feature.x - self._prior.x, feature.y - self._prior.y)
-        self._prior, self._prior_ns = feature, input_ns
+        # Native refine is seeded with the measured ellipse, never the smoothed
+        # display value: smoothing is presentation, not a measurement.
+        self._prior, self._prior_ns, self._output = feature, input_ns, output
         self._last_good = feature
         self._pending = self._pending_ns = self._loss_ns = None
         self._ever_tracked, self.state = True, "tracking"
         self._statistics["accepted_frames"] += 1
         self.roi = self._region(feature)
-        return PupilTrackingResult(feature, self.roi, self.state)
+        return PupilTrackingResult(output, self.roi, self.state)
 
     def process(self, frame, now):
         metadata, stamp = frame.metadata, frame.metadata.received_time
