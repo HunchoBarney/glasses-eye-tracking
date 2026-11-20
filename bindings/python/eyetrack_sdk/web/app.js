@@ -180,8 +180,9 @@ function render() {
     const card = $(`.eye-card[data-role="${role}"]`);
     const names = {tracking: "Pupil found", acquiring: "Finding pupil", unselected: "Finding pupil", lost: "Pupil lost", stale: "Image delayed", opening: "Connecting"};
     const statusNode = card.querySelector(".eye-status");
-    statusNode.textContent = connected ? names[row.tracking_state] || "Waiting" : connection === "starting" ? "Connecting" : "Camera off";
-    statusNode.className = `eye-status ${connected && row.tracking_state === "tracking" ? "good" : connected && ["lost", "stale"].includes(row.tracking_state) ? "warning" : ""}`;
+    const shown = row.status_state || row.tracking_state;
+    statusNode.textContent = connected ? names[shown] || "Waiting" : connection === "starting" ? "Connecting" : "Camera off";
+    statusNode.className = `eye-status ${connected && shown === "tracking" ? "good" : connected && ["lost", "stale"].includes(shown) ? "warning" : ""}`;
     const rate = card.querySelector(".eye-rate");
     rate.textContent = connected && Number.isFinite(row.processing_hz) ?
       `${number(row.processing_hz, 0)} fps${Number.isFinite(row.recent_pupil_support) ? ` · detected ${number(row.recent_pupil_support * 100, 0)}%` : ""}` : "No fresh frames";
@@ -216,7 +217,7 @@ function render() {
       "Amber marks are what the detector sees — make the four screen markers visible";
   }
   const sidesConfirmed = state.camera_setup?.confirmed !== false;
-  const pupils = connected && sidesConfirmed && roles.every((role) => state.cameras[role]?.tracking_state === "tracking");
+  const pupils = connected && sidesConfirmed && roles.every((role) => (state.cameras[role]?.status_state || state.cameras[role]?.tracking_state) === "tracking");
   const intermittent = connected && roles.some((role) => {
     const row = state.cameras[role];
     return row?.recent_processed_frames >= 20 && Number.isFinite(row.recent_pupil_support) &&

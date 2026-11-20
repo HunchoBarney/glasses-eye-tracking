@@ -63,6 +63,7 @@ class TrackingRuntime:
         self.model_states = {}
         self.selected_regions = set()
         self.generation, self.ready, self.error = 0, False, None
+        self._last_usable_ns = None
         self.thread = None
         self.performance = {}
         self.intrinsics = {}
@@ -183,6 +184,8 @@ class TrackingRuntime:
                                 continue
                             pair = self.gaze_pair()
                             now = self.capture_api.now()
+                            if self.session.usable(pair, now):
+                                self._last_usable_ns = now.value_ns
                             self.session.tick(pair, now)
                             signature = (self.generation, self.session.stage,
                                          tuple(None if eye is None else eye.sequence for eye in pair))
@@ -526,6 +529,7 @@ class TrackingRuntime:
     def reset(self, message):
         with self.lock:
             self.generation += 1
+            self._last_usable_ns = None
             self.observations.clear()
             self.model_states.clear()
             self.previews.clear()
@@ -598,10 +602,15 @@ class TrackingRuntime:
                 return False
             if not self.ready:
                 return False
-            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                         if role in self.observations)
-            if (self.selected_regions != {"right_eye", "left_eye"} or
-                not self.session.usable(pair, self.capture_api.now())):
+            pair = self.gaze_pair()
+            now = self.capture_api.now()
+            if self.session.usable(pair, now):
+                self._last_usable_ns = now.value_ns
+            # The ready button is steadied, so a click can land on one lost
+            # frame; both pupils tracked within the last half second suffices.
+            recent = (self._last_usable_ns is not None and
+                      0 <= now.value_ns - self._last_usable_ns <= 500_000_000)
+            if self.selected_regions != {"right_eye", "left_eye"} or not recent:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             world_hooks = {}

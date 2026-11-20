@@ -1,6 +1,7 @@
 """Application state and commands, separate from capture, HTTP, and widgets."""
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import Future
 from dataclasses import asdict
 import json
@@ -28,6 +29,40 @@ class _DesktopSurface:
 
     def point(self, normalized):
         return desktop_point(self.displays, normalized)
+
+
+class _Steady:
+    """Hysteresis for a flickering condition, sampled on the runtime clock.
+
+    It turns on once the condition held for ON_FRACTION of the samples in the
+    last ON_WINDOW_NS, and off once it held for less than OFF_FRACTION of the
+    last OFF_WINDOW_NS, so 90-95% detection does not toggle the controls.
+    """
+    ON_FRACTION, ON_WINDOW_NS = 0.8, 1_500_000_000
+    OFF_FRACTION, OFF_WINDOW_NS = 0.6, 3_000_000_000
+
+    def __init__(self):
+        self.samples, self.value = deque(), False
+
+    def update(self, raw, now_ns):
+        if self.samples and now_ns < self.samples[-1][0]:
+            self.samples.clear()
+        if self.samples and self.samples[-1][0] == now_ns:
+            self.samples[-1] = (now_ns, raw)
+        else:
+            self.samples.append((now_ns, raw))
+        while now_ns - self.samples[0][0] > self.OFF_WINDOW_NS:
+            self.samples.popleft()
+
+        def fraction(window):
+            recent = [value for stamp, value in self.samples if now_ns - stamp <= window]
+            return sum(recent) / len(recent)
+
+        if self.value:
+            self.value = fraction(self.OFF_WINDOW_NS) >= self.OFF_FRACTION
+        else:
+            self.value = bool(raw) and fraction(self.ON_WINDOW_NS) >= self.ON_FRACTION
+        return self.value
 
 
 def json_safe(value):
@@ -73,6 +108,7 @@ class AppController:
         self._owner = threading.get_ident()
         self._dot_visible = False
         self.overlay_error = None
+        self._steady = {}
         self._publish()
 
     def _check_owner(self):
@@ -121,6 +157,7 @@ class AppController:
             self._publish()
             return
         self.preview = PreviewTransport(self.runtime, self.runtime_id)
+        self._steady = {}
         with self._published_lock:
             self._bundle = (self.runtime_id, self.preview)
         self.connection_state, self.notice = "starting", None
@@ -497,8 +534,10 @@ class AppController:
                 collection = {key: value for key, value in collection.items() if key != "token"}
                 pair = tuple(runtime.observations[role] for role in ("right_eye", "left_eye")
                              if role in runtime.observations)
-                usable = (runtime.selected_regions == {"right_eye", "left_eye"} and
-                          runtime.session.usable(pair, runtime.capture_api.now()))
+                now = runtime.capture_api.now()
+                usable = self._steady.setdefault("pupils", _Steady()).update(
+                    runtime.selected_regions == {"right_eye", "left_eye"} and
+                    runtime.session.usable(pair, now), now.value_ns)
                 model_only = runtime.model_only
                 simulated = runtime.session.source_kind != SourceKind.LIVE
                 world_mode = runtime.session.world_mode
@@ -522,6 +561,13 @@ class AppController:
                                 "Desktop calibration is unavailable on this platform." if self.reference is None else
                                 "Both pupils need fresh tracking before you can continue.")
             performance = runtime.performance_snapshot()
+            for role, row in performance.items():
+                # The badge follows a steadied state; tracking_state stays raw
+                # for diagnostics.
+                raw = row.get("tracking_state")
+                steady = self._steady.setdefault(role, _Steady()).update(raw == "tracking", now.value_ns)
+                row["status_state"] = ("tracking" if steady else
+                                       "acquiring" if raw == "tracking" else raw)
             camera_status = runtime.camera_status_snapshot()
         state = {
             "version": 1, "runtime_id": self.runtime_id, "test_mode": simulated,

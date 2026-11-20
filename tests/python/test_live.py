@@ -828,6 +828,23 @@ class LiveCalibrationControlTests(unittest.TestCase):
         point = self.dot_marker.show.call_args[0][0]
         self.assertLess(point[0], 0)
 
+
+    def test_calibrate_click_tolerates_one_lost_frame_after_steady_tracking(self):
+        # The steadied button stays enabled through a single lost frame; the
+        # click must not fail on that frame (GLAS-4 finding 6).
+        self.feed(self.time + 33_000_000)
+        self.runtime._last_usable_ns = self.time  # Recorded by the runtime loop.
+        self.time += 33_000_000
+        left = self.runtime.observations["left_eye"]
+        self.runtime.observations["left_eye"] = replace(left, point=None, quality=0.0)
+        self.command("calibrate")
+        self.assertEqual(self.runtime.session.stage, "calibrate")
+        self.command("cancel")
+        self.time += 600_000_000
+        self.runtime.observations["left_eye"] = replace(left, point=None, quality=0.0)
+        with self.assertRaises(CommandError):
+            self.command("calibrate")
+
     def test_uncalibrated_estimate_output_is_not_offered(self):
         # It anchored to the wearer's own recent median and drifted to the
         # centre, so it never showed gaze. Only checked gaze or labelled
