@@ -1,0 +1,400 @@
+"""Pupil detectors behind one interface.
+
+Every detector exposes ``detect`` and ``refine`` with the signatures of
+``ExperimentalApi`` and returns an ``EyeFeature`` whose ``quality`` is the
+per-frame confidence in [0, 1]. ``valid`` means the confidence reached the
+detector's acceptance threshold; an invalid result still carries the best
+rejected candidate's confidence in ``quality`` (its geometry stays NaN).
+
+``PureDetector`` follows the published PuRe algorithm (Santini, Fuhl and
+Kasneci, "PuRe: Robust pupil detection for real-time pervasive eye tracking",
+CVIU 2018) and the prior-guided search of PuReST (Santini et al., ETRA 2018),
+written from the papers on OpenCV; no third-party detector code is included.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from . import Orientation, PixelFormat
+from .experimental import EyeFeature
+
+PURE_ALGORITHM_VERSION = 101
+DETECTORS = ("pure", "v9")
+
+
+def make_detector(name, api):
+    if name == "v9":
+        return NativeDetector(api)
+    if name == "pure":
+        return PureDetector()
+    raise ValueError(f"Unknown pupil detector {name!r}; choose one of {', '.join(DETECTORS)}")
+
+
+class NativeDetector:
+    """The hand-tuned native detector (algorithm 9); its quality is its confidence."""
+
+    name = "v9"
+
+    def __init__(self, api):
+        self.api = api
+
+    def detect(self, data, width, height, row_stride, pixel_format,
+               orientation=Orientation.IDENTITY, roi=None):
+        return self.api.detect(data, width, height, row_stride, pixel_format, orientation, roi)
+
+    def refine(self, data, width, height, row_stride, pixel_format,
+               orientation=Orientation.IDENTITY, roi=None, *, prior):
+        return self.api.refine(data, width, height, row_stride, pixel_format, orientation, roi,
+                               prior=prior)
+
+
+_CHANNELS = {PixelFormat.GRAY8: 1, PixelFormat.RGB24: 3, PixelFormat.BGR24: 3,
+             PixelFormat.RGBA32: 4, PixelFormat.BGRA32: 4}
+
+
+def oriented_gray(data, width, height, row_stride, pixel_format, orientation=Orientation.IDENTITY):
+    """Grayscale copy of a frame in presentation orientation (pixel-centre coordinates)."""
+    import cv2
+    import numpy as np
+
+    pixel_format, orientation = PixelFormat(pixel_format), Orientation(orientation)
+    channels = _CHANNELS.get(pixel_format)
+    if channels is None:
+        raise ValueError(f"Unsupported pixel format {pixel_format.name} for pupil detection")
+    if width < 1 or height < 1 or row_stride < width * channels:
+        raise ValueError("Invalid frame dimensions or row stride")
+    if len(data) < row_stride * (height - 1) + width * channels:
+        raise ValueError("Frame buffer is smaller than its dimensions")
+    shape = (height, width) if channels == 1 else (height, width, channels)
+    strides = (row_stride, 1) if channels == 1 else (row_stride, channels, 1)
+    image = np.ndarray(shape, np.uint8, buffer=data, strides=strides)
+    if channels == 1:
+        gray = np.ascontiguousarray(image)
+    else:
+        code = {PixelFormat.RGB24: cv2.COLOR_RGB2GRAY, PixelFormat.BGR24: cv2.COLOR_BGR2GRAY,
+                PixelFormat.RGBA32: cv2.COLOR_RGBA2GRAY,
+                PixelFormat.BGRA32: cv2.COLOR_BGRA2GRAY}[pixel_format]
+        gray = cv2.cvtColor(np.ascontiguousarray(image), code)
+    if orientation == Orientation.IDENTITY:
+        return gray
+    if orientation == Orientation.MIRROR_HORIZONTAL:
+        return cv2.flip(gray, 1)
+    if orientation == Orientation.MIRROR_VERTICAL:
+        return cv2.flip(gray, 0)
+    return cv2.rotate(gray, {Orientation.ROTATE_90_CW: cv2.ROTATE_90_CLOCKWISE,
+                             Orientation.ROTATE_180: cv2.ROTATE_180,
+                             Orientation.ROTATE_270_CW: cv2.ROTATE_90_COUNTERCLOCKWISE}[orientation])
+
+
+def _neighbour_tables():
+    # Neighbour bits clockwise from north-west, matching PureDetector._kernel.
+    offsets = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]
+    count, components = [], []
+    for code in range(256):
+        present = [offsets[bit] for bit in range(8) if code >> bit & 1]
+        count.append(len(present))
+        groups, seen = 0, set()
+        for start in present:
+            if start in seen:
+                continue
+            groups += 1
+            stack = [start]
+            seen.add(start)
+            while stack:
+                y, x = stack.pop()
+                for other in present:
+                    if other not in seen and max(abs(other[0] - y), abs(other[1] - x)) == 1:
+                        seen.add(other)
+                        stack.append(other)
+        components.append(groups)
+    return count, components
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    cx: float
+    cy: float
+    major: float
+    minor: float
+    angle: float
+    confidence: float
+    contrast: float
+    spread: float
+    inner: float
+    residual: float
+    points: object
+
+
+class PureDetector:
+    """PuRe-style edge-based pupil detector with a confidence score."""
+
+    name = "pure"
+    WORKING_SIZE = (320, 240)
+    MIN_RATIO = 0.3
+    MIN_CONTRAST = 6.0
+    SECTORS = 16
+
+    def __init__(self, *, threshold=0.66, track_threshold=0.56, min_radius=4.0,
+                 max_radius_fraction=0.25):
+        import cv2
+        import numpy as np
+
+        self._cv2, self._np = cv2, np
+        self.threshold, self.track_threshold = threshold, track_threshold
+        self.min_radius, self.max_radius_fraction = min_radius, max_radius_fraction
+        count, components = _neighbour_tables()
+        count, components = np.array(count, np.uint8), np.array(components, np.uint8)
+        self._removable = ((count >= 2) & (components == 1)).astype(np.uint8)
+        self._junction = (components >= 3).astype(np.uint8)
+        self._kernel = np.array([[1, 2, 4], [128, 0, 8], [64, 32, 16]], np.float32)
+        self._ones = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.float32)
+        angles = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        self._cos, self._sin = np.cos(angles).astype(np.float32), np.sin(angles).astype(np.float32)
+
+    def detect(self, data, width, height, row_stride, pixel_format,
+               orientation=Orientation.IDENTITY, roi=None):
+        gray = oriented_gray(data, width, height, row_stride, pixel_format, orientation)
+        return self.detect_gray(gray, roi)
+
+    def refine(self, data, width, height, row_stride, pixel_format,
+               orientation=Orientation.IDENTITY, roi=None, *, prior):
+        gray = oriented_gray(data, width, height, row_stride, pixel_format, orientation)
+        return self.detect_gray(gray, roi, prior=prior)
+
+    def detect_gray(self, gray, roi=None, *, prior=None):
+        image_height, image_width = gray.shape
+        if roi is None:
+            roi = (0, 0, image_width, image_height)
+        x0, y0, roi_width, roi_height = (int(value) for value in roi)
+        if (roi_width < 16 or roi_height < 16 or x0 < 0 or y0 < 0 or
+                x0 + roi_width > image_width or y0 + roi_height > image_height):
+            raise ValueError("Pupil region must lie inside the image and be at least 16x16")
+        max_radius = self.max_radius_fraction * min(image_width, image_height)
+        radius_range, threshold = (self.min_radius, max_radius), self.threshold
+        if prior is not None and prior.valid:
+            radius_range = (max(self.min_radius, 0.6 * prior.radius_y),
+                            min(max_radius, 1.6 * prior.radius_x))
+            threshold = self.track_threshold
+        best, confidence = self._search(gray[y0:y0 + roi_height, x0:x0 + roi_width], radius_range)
+        if best is None or best.confidence < threshold:
+            return EyeFeature(False, math.nan, math.nan, math.nan, math.nan, confidence,
+                              math.nan, 0.0, math.nan, PURE_ALGORITHM_VERSION)
+        return EyeFeature(True, best.cx + x0, best.cy + y0, best.major, best.minor, best.confidence,
+                          best.angle, best.spread, best.residual, PURE_ALGORITHM_VERSION)
+
+    def _search(self, image, radius_range):
+        cv2 = self._cv2
+        height, width = image.shape
+        scale = min(1.0, self.WORKING_SIZE[0] / width, self.WORKING_SIZE[1] / height)
+        if scale < 1.0:
+            size = (max(16, round(width * scale)), max(16, round(height * scale)))
+            small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+            scale_x, scale_y = size[0] / width, size[1] / height
+        else:
+            small, scale_x, scale_y = image, 1.0, 1.0
+        scale = 0.5 * (scale_x + scale_y)
+        min_radius, max_radius = max(2.0, radius_range[0] * scale), radius_range[1] * scale
+        if max_radius <= min_radius:
+            return None, 0.0
+        blurred = cv2.GaussianBlur(small, (5, 5), 1.0)
+        candidates = self._candidates(blurred, min_radius, max_radius)
+        if not candidates:
+            return None, 0.0
+        best = max(candidates, key=lambda candidate: candidate.confidence)
+        # PuRe prefers a darker candidate nested inside the winner: the winner
+        # is then usually the iris outline around the real pupil.
+        inner = [candidate for candidate in candidates
+                 if candidate.major < 0.8 * best.major and candidate.inner < best.inner - 4 and
+                 candidate.confidence >= max(self.track_threshold, 0.8 * best.confidence) and
+                 self._inside(best, candidate.cx, candidate.cy, 0.6)]
+        if inner:
+            best = max(inner, key=lambda candidate: candidate.confidence)
+        return _Candidate(
+            (best.cx + 0.5) / scale_x - 0.5, (best.cy + 0.5) / scale_y - 0.5,
+            best.major / scale, best.minor / scale, best.angle, best.confidence,
+            best.contrast, best.spread, best.inner, best.residual / scale, None,
+        ), best.confidence
+
+    @staticmethod
+    def _inside(candidate, x, y, limit):
+        cos, sin = math.cos(candidate.angle), math.sin(candidate.angle)
+        u = (cos * (x - candidate.cx) + sin * (y - candidate.cy)) / candidate.major
+        v = (-sin * (x - candidate.cx) + cos * (y - candidate.cy)) / candidate.minor
+        return u * u + v * v <= limit * limit
+
+    def _edges(self, blurred):
+        cv2, np = self._cv2, self._np
+        dx = cv2.Sobel(blurred, cv2.CV_16S, 1, 0, ksize=3)
+        dy = cv2.Sobel(blurred, cv2.CV_16S, 0, 1, ksize=3)
+        magnitude = (np.abs(dx[::2, ::2]).astype(np.int32) + np.abs(dy[::2, ::2])).ravel()
+        rank = int(0.92 * (magnitude.size - 1))
+        high = max(24.0, float(np.partition(magnitude, rank)[rank]))
+        edges = (cv2.Canny(dx, dy, 0.4 * high, high) > 0).astype(np.uint8)
+        # Thin staircase corners in two checkerboard passes (deleting adjacent
+        # pixels together could disconnect a curve), then cut junctions so each
+        # remaining component is a single curve.
+        parity = (np.indices(edges.shape).sum(axis=0) & 1).astype(np.uint8)
+        for phase in (0, 1):
+            code = cv2.filter2D(edges, cv2.CV_32F, self._kernel, borderType=cv2.BORDER_CONSTANT)
+            edges &= 1 - (self._removable[code.astype(np.uint8)] & edges & (parity == phase))
+        code = cv2.filter2D(edges, cv2.CV_32F, self._kernel, borderType=cv2.BORDER_CONSTANT)
+        edges &= 1 - self._junction[code.astype(np.uint8)]
+        return edges
+
+    def _candidates(self, blurred, min_radius, max_radius):
+        cv2, np = self._cv2, self._np
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(self._edges(blurred), connectivity=8)
+        if count <= 1:
+            return []
+        min_points = max(6, int(0.5 * math.pi * min_radius))
+        extent = np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
+        keep = ((stats[:, cv2.CC_STAT_AREA] >= min_points) & (extent >= 3) &
+                (extent <= 2 * max_radius + 2))
+        keep[0] = False
+        ys, xs = np.nonzero(keep[labels])
+        if xs.size == 0:
+            return []
+        point_labels = labels[ys, xs]
+        order = np.argsort(point_labels, kind="stable")
+        points = np.stack((xs[order], ys[order]), axis=1).astype(np.float32)
+        curves = np.split(points, np.flatnonzero(np.diff(point_labels[order])) + 1)
+        curves.sort(key=len, reverse=True)
+        curves = curves[:40]
+        boxes = np.array([(curve[:, 0].min(), curve[:, 1].min(), curve[:, 0].max(), curve[:, 1].max())
+                          for curve in curves], np.float32)
+        sample = blurred[::4, ::4].ravel()
+        darkest, median = float(np.percentile(sample, 1)), float(np.median(sample))
+        self._dark_limit = darkest + 0.45 * max(0.0, median - darkest)
+        candidates, failed = [], []
+        for index, curve in enumerate(list(curves)):
+            candidate = self._evaluate(blurred, curve, min_radius, max_radius)
+            if candidate is not None:
+                candidates.append((candidate, {index}))
+                continue
+            pieces = self._split(curve, min_points) if len(curve) >= 2 * min_points else []
+            if len(pieces) < 2:
+                failed.append(index)
+                continue
+            # A curve that fits no ellipse often joins the pupil outline to a
+            # lid, lash or iris edge at a corner; PuRe breaks curves there.
+            for piece in pieces:
+                curves.append(piece)
+                boxes = np.vstack((boxes, [(piece[:, 0].min(), piece[:, 1].min(),
+                                            piece[:, 0].max(), piece[:, 1].max())]))
+                candidate = self._evaluate(blurred, piece, min_radius, max_radius)
+                if candidate is None:
+                    failed.append(len(curves) - 1)
+                else:
+                    candidates.append((candidate, {len(curves) - 1}))
+        # Combine pairs of nearby curves that fail alone (short arcs).
+        tried = 0
+        for position, first in enumerate(failed[:16]):
+            a = boxes[first]
+            for second in failed[position + 1:16]:
+                b = boxes[second]
+                if tried >= 24 or a[0] - 2 > b[2] or b[0] - 2 > a[2] or a[1] - 2 > b[3] or b[1] - 2 > a[3]:
+                    continue
+                tried += 1
+                merged = self._evaluate(blurred, np.concatenate((curves[first], curves[second])),
+                                        min_radius, max_radius)
+                if merged is not None:
+                    candidates.append((merged, {first, second}))
+        # Gather support: other curves lying on a candidate's ellipse belong to
+        # the same outline, interrupted by a lash, reflection, glint or lid.
+        combined = []
+        for candidate, members in sorted(candidates, key=lambda item: -item[0].confidence)[:8]:
+            reach = candidate.major + 2
+            near = np.flatnonzero((boxes[:, 0] <= candidate.cx + reach) & (boxes[:, 2] >= candidate.cx - reach) &
+                                  (boxes[:, 1] <= candidate.cy + reach) & (boxes[:, 3] >= candidate.cy - reach))
+            support = [curves[other] for other in near
+                       if other not in members and self._on_ellipse(candidate, curves[other])]
+            if support:
+                merged = self._evaluate(blurred, np.concatenate([candidate.points, *support]),
+                                        min_radius, max_radius)
+                if merged is not None and merged.confidence > candidate.confidence:
+                    combined.append(merged)
+        return [candidate for candidate, _ in candidates] + combined
+
+    def _split(self, curve, min_points):
+        cv2, np = self._cv2, self._np
+        origin = curve.min(axis=0).astype(np.int32) - 1
+        local = curve.astype(np.int32) - origin
+        size = local.max(axis=0) + 2
+        mask = np.zeros((size[1], size[0]), np.uint8)
+        mask[local[:, 1], local[:, 0]] = 1
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            return []
+        contour = max(contours, key=len)[:, 0, :]
+        neighbours = cv2.filter2D(mask, cv2.CV_8U, self._ones, borderType=cv2.BORDER_CONSTANT)
+        ends = np.flatnonzero(neighbours[contour[:, 1], contour[:, 0]] == 1)
+        # The outer contour of a one-pixel open curve walks it out and back;
+        # the stretch between two end pixels visits each pixel once, in order.
+        # A branched curve has more ends; its full contour still visits every
+        # pixel and turns sharply at each branch, so it splits there instead.
+        path = contour[ends[0]:ends[1] + 1] if len(ends) == 2 else contour
+        step = 3
+        if len(path) < 4 * step:
+            return []
+        heading = np.arctan2(*(path[step:] - path[:-step]).T[::-1])
+        turn = np.abs(np.remainder(heading[step:] - heading[:-step] + math.pi, 2 * math.pi) - math.pi)
+        sharp = turn > 1.0
+        cuts, index = [], 0
+        while index < len(sharp):
+            if sharp[index]:
+                end = index
+                while end + 1 < len(sharp) and sharp[end + 1]:
+                    end += 1
+                cuts.append(step + index + int(np.argmax(turn[index:end + 1])))
+                index = end + 1
+            else:
+                index += 1
+        if not cuts:
+            return []
+        pieces = np.split(path, cuts)
+        return [(piece + origin).astype(np.float32) for piece in pieces if len(piece) >= min_points]
+
+    def _on_ellipse(self, candidate, curve):
+        np = self._np
+        cos, sin = math.cos(candidate.angle), math.sin(candidate.angle)
+        dx, dy = curve[:, 0] - candidate.cx, curve[:, 1] - candidate.cy
+        radial = np.hypot((cos * dx + sin * dy) / candidate.major, (-sin * dx + cos * dy) / candidate.minor)
+        return float(np.median(np.abs(radial - 1))) * candidate.minor <= 1.5
+
+    def _evaluate(self, image, curve, min_radius, max_radius):
+        cv2, np = self._cv2, self._np
+        if len(curve) < 6:
+            return None
+        (cx, cy), (first, second), degrees = cv2.fitEllipse(curve)
+        major, minor = 0.5 * max(first, second), 0.5 * min(first, second)
+        if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(major) and minor > 0):
+            return None
+        height, width = image.shape
+        if (minor < min_radius or major > max_radius or minor / major < self.MIN_RATIO or
+                not (0 <= cx <= width - 1 and 0 <= cy <= height - 1)):
+            return None
+        angle = math.remainder(math.radians(degrees if first >= second else degrees + 90), math.pi)
+        cos, sin = math.cos(angle), math.sin(angle)
+        dx, dy = curve[:, 0] - cx, curve[:, 1] - cy
+        u, v = (cos * dx + sin * dy) / major, (-sin * dx + cos * dy) / minor
+        residual = float(np.mean(np.abs(np.hypot(u, v) - 1))) * minor
+        if residual > 1.2:
+            return None
+        sectors = ((np.arctan2(v, u) + math.pi) * (self.SECTORS / (2 * math.pi))).astype(np.int32)
+        spread = np.unique(np.clip(sectors, 0, self.SECTORS - 1)).size / self.SECTORS
+        offset = min(6.0, max(1.5, 0.3 * minor)) / math.sqrt(major * minor)
+        ex, ey = major * self._cos, minor * self._sin
+        px, py = cx + cos * ex - sin * ey, cy + sin * ex + cos * ey
+        map_x = np.concatenate((cx + (1 - offset) * (px - cx), cx + (1 + offset) * (px - cx)))
+        map_y = np.concatenate((cy + (1 - offset) * (py - cy), cy + (1 + offset) * (py - cy)))
+        samples = cv2.remap(image, map_x.reshape(1, -1).astype(np.float32),
+                            map_y.reshape(1, -1).astype(np.float32), cv2.INTER_LINEAR,
+                            borderMode=cv2.BORDER_REPLICATE).ravel().astype(np.float32)
+        inside, outside = samples[:self._cos.size], samples[self._cos.size:]
+        contrast = float(np.mean(outside - inside > self.MIN_CONTRAST))
+        if contrast < 0.25 or float(np.median(inside)) > self._dark_limit:
+            return None
+        confidence = (minor / major + spread + contrast) / 3
+        return _Candidate(cx, cy, major, minor, angle, confidence, contrast, spread,
+                          float(np.mean(inside)), residual, curve)
