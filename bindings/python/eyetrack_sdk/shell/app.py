@@ -31,9 +31,11 @@ from ..calibration_store import app_data_dir
 from ..camera_settings import CameraSettings, connection_stamp
 from ..desktop import Display, displays as win32_displays
 from ..dot_presenter import DotPresenter, correlation, thumbnail
+from ..feature_log import FeatureRecorder
 from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOTKEY
 from ..onboarding import EYE_ROLES, WinkMatcher, plan_cameras, write_profile
 from ..presentation import ReferencePresenter
+from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import eye_meters, tray_status
 from ..wearers import AppSettings, WearerStore
 from . import theme
@@ -146,7 +148,8 @@ class TrayApp(QObject):
     STATUS_MS = 200
 
     def __init__(self, qt_app, *, data_dir=None, library=None, profile=None, simulate=None,
-                 pointer=None, hotkeys=None, login=None, tray=True, start=True):
+                 pointer=None, hotkeys=None, login=None, tray=True, start=True,
+                 detector=DEFAULT_DETECTOR, record_features=None):
         super().__init__()
         self.qt_app = qt_app
         self.data = Path(data_dir or app_data_dir())
@@ -155,6 +158,9 @@ class TrayApp(QObject):
         self.wearers = WearerStore(self.data / "wearers")
         self.profile_path = Path(profile) if profile else self._find_profile()
         self.library = library
+        self.detector = detector
+        self.record_features = Path(record_features) if record_features else None
+        self._feature_sessions = 0
         self.sdk = None
         self.pointer = pointer or _Pointer()
         self.hotkeys = hotkeys or GlobalHotkeys()
@@ -289,9 +295,17 @@ class TrayApp(QObject):
         platform = {"win32": "windows", "darwin": "macos"}.get(sys.platform)
         if any(config.platform != platform for config in current):
             raise ValueError("The camera profile is for a different operating system")
+        feature_log = None
+        if self.record_features is not None:
+            self._feature_sessions += 1
+            path = self.record_features
+            if self._feature_sessions > 1:
+                path = path.with_name(f"{path.stem}-{self._feature_sessions}{path.suffix}")
+            feature_log = FeatureRecorder(path)
         return TrackingRuntime(self._sdk(), current, eye_mode=settings.eye_mode, assignment_confirmed=confirmed,
                                camera_connections=connections,
-                               connection_check=lambda: settings.connections(current) == connections)
+                               connection_check=lambda: settings.connections(current) == connections,
+                               feature_log=feature_log, detector=self.detector)
 
     def _start_cameras(self):
         if self.paused or self.controller.runtime is not None or self.controller._closing_worker is not None:
@@ -1043,6 +1057,11 @@ def main(argv=None):
     parser.add_argument("--data", help="Folder for settings and wearers (default: %%APPDATA%%/EyeTrack)")
     parser.add_argument("--measure-seconds", type=float,
                         help="Simulation: quit after this long and print time to first dot")
+    parser.add_argument("--detector", choices=DETECTORS, default=DEFAULT_DETECTOR,
+                        help="Pupil detector: v9 (native, default) or pure (PuRe-style on OpenCV, with confidence)")
+    parser.add_argument("--record-features", metavar="PATH",
+                        help="Write per-frame pupil features (numbers only, never images) to a JSON Lines file. "
+                             "A reconnect continues in PATH-2, PATH-3, ...")
     args = parser.parse_args(argv)
     qt_app = QApplication(sys.argv[:1])
     qt_app.setApplicationName("EyeTrack")
@@ -1062,7 +1081,8 @@ def main(argv=None):
         from ..sim import SimWorld
         simulate = SimWorld()
         data = data or tempfile.mkdtemp(prefix="eyetrack-sim-")
-    shell = TrayApp(qt_app, data_dir=data, library=args.library, profile=args.profile, simulate=simulate)
+    shell = TrayApp(qt_app, data_dir=data, library=args.library, profile=args.profile, simulate=simulate,
+                    detector=args.detector, record_features=args.record_features)
     if instance is not None:
         instance.newConnection.connect(lambda: (instance.nextPendingConnection(),
                                                 shell.open_setup("setup") if shell.setup_needed else

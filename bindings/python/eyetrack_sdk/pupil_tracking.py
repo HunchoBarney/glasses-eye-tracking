@@ -48,12 +48,14 @@ class PupilTrackingResult:
     state: str
     reason: str | None = None
     configuration_changed: bool = False
+    confidence: float = 0.0
 
 
 class PupilTracker:
     def __init__(self, api, *, orientation=Orientation.IDENTITY, source_kind=SourceKind.LIVE,
-                 camera_role=None):
+                 camera_role=None, detector=None):
         self.api, self.samples = api, SampleApi(api.sdk)
+        self.detector = api if detector is None else detector
         self.orientation, self.source_kind = Orientation(orientation), SourceKind(source_kind)
         if self.source_kind not in (SourceKind.LIVE, SourceKind.REPLAY, SourceKind.SIMULATED):
             raise ValueError("Pupil tracking requires an explicit live, replayed or simulated source")
@@ -164,7 +166,7 @@ class PupilTracker:
         self._ever_tracked, self.state = True, "tracking"
         self._statistics["accepted_frames"] += 1
         self.roi = self._region(feature)
-        return PupilTrackingResult(output, self.roi, self.state)
+        return PupilTrackingResult(output, self.roi, self.state, confidence=feature.quality)
 
     def process(self, frame, now):
         metadata, stamp = frame.metadata, frame.metadata.received_time
@@ -224,7 +226,7 @@ class PupilTracker:
             # candidate sits at a new position the stale velocity does not know.
             self.roi = self._region(prior, self._velocity if prior is self._prior else (0.0, 0.0))
             try:
-                feature = self.api.refine(*arguments, roi=self.roi, prior=prior)
+                feature = self.detector.refine(*arguments, roi=self.roi, prior=prior)
             except SdkError:
                 # The native contract rejects pathological priors (out-of-ROI
                 # centre, degenerate radii, odd quality). That is a refine
@@ -250,7 +252,7 @@ class PupilTracker:
             self._lost(stamp.value_ns, keep_pending=prior is self._prior)
             self.roi = self._expanded(self.roi)
         try:
-            feature = self.api.detect(*arguments, roi=self.roi)
+            feature = self.detector.detect(*arguments, roi=self.roi)
         except SdkError:
             feature = EyeFeature.missing()
         if (feature.valid and not self._compatible(feature) and self._last_good is not None and
@@ -267,11 +269,13 @@ class PupilTracker:
                 self._lost(stamp.value_ns, keep_pending=True)
             self._pending, self._pending_ns = feature, stamp.value_ns
             self.roi, self.state = self._region(feature), "acquiring"
-            return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, "confirming_candidate")
+            return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, "confirming_candidate",
+                                       confidence=feature.quality)
         if was_tracking and not grace:
             self._lost(stamp.value_ns)
         if not grace:
             self.roi = self._expanded(self.roi)
         self.state = "lost" if self._ever_tracked else "acquiring"
         reason = "candidate_shape_mismatch" if feature.valid else "no_current_pupil"
-        return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, reason)
+        return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, reason,
+                                   confidence=feature.quality)

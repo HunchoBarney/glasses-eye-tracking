@@ -1,0 +1,4 @@
+# Runtime and benchmark dependencies; install into the project venv only:
+#   python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt
+numpy==2.5.5
+opencv-python-headless==5.1.0.95

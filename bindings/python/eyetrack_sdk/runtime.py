@@ -13,6 +13,7 @@ from .eye_model import EyeModel3D
 from .dot_presenter import PARK_NS, EyePresence
 from .gaze_dot import DotState, GazeDotModel
 from .performance import RateMeter
+from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult
 from .samples import CameraRole, SampleApi, SourceKind
 from .tracking import CalibrationSession, EyeObservation
@@ -41,7 +42,8 @@ def _input_age_ms(stamp, now):
 class TrackingRuntime:
     def __init__(self, sdk, profile, *, eye_mode="detail", model_only=False,
                  uncalibrated_dot=False, assignment_confirmed=True,
-                 connection_check=None, camera_connections=None):
+                 connection_check=None, camera_connections=None, feature_log=None,
+                 detector=DEFAULT_DETECTOR):
         if eye_mode not in EYE_MODES:
             raise ValueError("Unknown eye mode; choose detail or fast")
         if model_only and uncalibrated_dot:
@@ -51,8 +53,11 @@ class TrackingRuntime:
         self.assignment_confirmed = assignment_confirmed
         self.connection_check = connection_check
         self.camera_connections = camera_connections
+        self.feature_log = feature_log
         self.sdk, self.profile = sdk, profile
         self.capture_api, self.experimental = CaptureApi(sdk), ExperimentalApi(sdk)
+        self.detector = detector
+        self._seed_detector = make_detector(detector, self.experimental)
         self.dot = GazeDotModel(SampleApi(sdk))
         self.session = CalibrationSession(self.experimental)
         if model_only:
@@ -135,6 +140,9 @@ class TrackingRuntime:
                     width, height = self.sdk.dimensions(capture.info.width, capture.info.height, config.orientation)
                     intrinsics = orient_intrinsics(
                         config.intrinsics, capture.info.width, capture.info.height, config.orientation)
+                    if self.feature_log is not None:
+                        self.feature_log.set_stream(role, width=width, height=height,
+                                                    orientation=config.orientation, camera_role=role)
                     with self.lock:
                         self.regions[role] = (0, 0, width, height)
                         self.intrinsics[role] = intrinsics
@@ -209,11 +217,14 @@ class TrackingRuntime:
         finally:
             with self.lock:
                 self.ready = False
+            if self.feature_log is not None:
+                self.feature_log.close()
 
     def _eye_loop(self, role, capture, orientation, intrinsics=None):
         try:
             camera_role = CameraRole.RIGHT_EYE if role == "right_eye" else CameraRole.LEFT_EYE
-            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role)
+            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role,
+                                   detector=make_detector(self.detector, self.experimental))
             tracker_generation, eye_model, next_model_fit = None, None, 0
             presence = EyePresence()
             while not self.stop_event.is_set():
@@ -256,6 +267,13 @@ class TrackingRuntime:
                     point, feature.quality, model_estimate.model_point,
                     model_estimate.gaze_vector, model_estimate.state)
                 detection_ms = (time.perf_counter() - processing_start) * 1000
+                if self.feature_log is not None:
+                    self.feature_log.record(
+                        role, sequence=metadata.sequence, timestamp=metadata.received_time,
+                        source_kind=metadata.source_kind,
+                        detector=getattr(getattr(tracker, "detector", None), "name", "v9"),
+                        feature=feature, confidence=result.confidence, state=result.state,
+                        reason=result.reason)
                 with self.lock:
                     if generation != self.generation:
                         continue
@@ -621,7 +639,7 @@ class TrackingRuntime:
             age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
             if age_ms is None or age_ms > 100:
                 continue
-            feature = self.experimental.detect(
+            feature = self._seed_detector.detect(
                 frame.data, metadata.width, metadata.height, frame.row_stride,
                 metadata.pixel_format, orientation)
             width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
@@ -866,6 +884,8 @@ class TrackingRuntime:
             thread = self.thread
         if thread is not None:
             thread.join()
+        if self.feature_log is not None:
+            self.feature_log.close()
         with self.lock:
             self.ready = False
             self.reset("Cameras stopped. Set up screen gaze after reconnecting.")
