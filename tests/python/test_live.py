@@ -696,7 +696,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.feed(started + index * 10_000_000)
         state = self.published()["calibration"]["collection"]
         self.assertGreaterEqual(state["samples"], 12)
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         self.assertEqual(state["phase"], "capture")
         self.assertAlmostEqual(state["progress"], 0.25)
         self.assertAlmostEqual(self.marker.show.call_args.kwargs["progress"], 0.25)
@@ -708,7 +708,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.start()
         self.capture_current()
         state = self.published()["calibration"]["collection"]
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         self.assertEqual(state["phase"], "captured")
         self.assertEqual(state["progress"], 1)
         self.assertEqual(self.marker.show.call_args.kwargs["label"], "Captured")
@@ -716,7 +716,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.acknowledge()
         self.feed(self.time + 600_000_000)
         state = self.published()["calibration"]["collection"]
-        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["phase"], "presenting")
         self.assertEqual(state["samples"], 0)
         self.assertEqual(self.runtime.session.completed, 1)
@@ -728,7 +728,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         state = self.published()["calibration"]["collection"]
         self.assertEqual(state["phase"], "paused")
         self.assertEqual(state["progress"], 1)
-        self.assertEqual(state["target"], [1, 9])
+        self.assertEqual(state["target"], [1, 10])
         training = list(self.runtime.session.training)
         self.feed(self.time + 5_000_000_000)
         self.command("resume")
@@ -736,7 +736,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.feed(self.time + 600_000_000)
         self.assertEqual(self.runtime.session.completed, 1)
         self.assertEqual(self.runtime.session.training, training)
-        self.assertEqual(self.runtime.session.target_number(), (2, 9))
+        self.assertEqual(self.runtime.session.target_number(), (2, 10))
 
     def test_pause_mid_capture_discards_only_partial_progress_and_hides_reference(self):
         self.start()
@@ -749,7 +749,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.command("pause")
         state = self.published()["calibration"]["collection"]
         self.assertEqual(state["phase"], "paused")
-        self.assertEqual(state["target"], [2, 9])
+        self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["progress"], 0)
         self.assertEqual(state["samples"], 0)
         self.assertEqual(self.runtime.session.completed, 1)
@@ -777,7 +777,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def test_output_stays_hidden_until_all_independent_checks_and_final_feedback_pass(self):
         self.start()
-        for number in range(1, 10):
+        for number in range(1, 11):
             self.capture_current()
             self.assertEqual(self.runtime.session.completed, number)
             self.assertFalse(self.published()["output"]["visible"])
@@ -786,7 +786,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.feed(self.time + 599_999_999)
             self.assertFalse(self.published()["output"]["visible"])
             self.feed(self.time + 1)
-            if number < 9:
+            if number < 10:
                 self.assertFalse(self.published()["output"]["visible"])
         self.assertEqual(self.runtime.session.stage, "live")
         self.assertEqual(self.runtime.session.metrics["held_out_targets"], 4)

@@ -68,10 +68,10 @@ class CalibrationWorkflowTests(unittest.TestCase):
     def test_validation_is_separate_and_required_before_dot(self):
         self.assertTrue(set(TRAIN_TARGETS).isdisjoint(VALIDATION_TARGETS))
         self.session.start(1200, 700)
-        for _ in TRAIN_TARGETS:
+        for _ in self.session.train_targets:
             self.collect_target()
         self.assertEqual(self.session.stage, "validate")
-        self.assertEqual(self.session.target_number(), (10, 14))
+        self.assertEqual(self.session.target_number(), (11, 15))
         self.assertFalse(self.session.estimate(self.pair(self.time, (0.5, 0.5)), stamp(self.time)).valid)
         for _ in VALIDATION_TARGETS:
             self.collect_target()
@@ -93,7 +93,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
 
     def test_failed_held_out_validation_never_enables_gaze(self):
         self.session.start(1200, 700)
-        for _ in TRAIN_TARGETS:
+        for _ in self.session.train_targets:
             self.collect_target()
         models = self.session.models
         for _ in VALIDATION_TARGETS:
@@ -108,7 +108,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         train = desktop_targets(displays, TRAIN_TARGETS)
         validation = desktop_targets(displays, VALIDATION_TARGETS, minimum=2)
         self.session.start(2400, 700, targets=(train, validation))
-        for _ in train:
+        for _ in self.session.train_targets:
             self.collect_target()
         for _ in validation:
             self.collect_target()
@@ -125,7 +125,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         train = desktop_targets(displays, TRAIN_TARGETS)
         validation = desktop_targets(displays, VALIDATION_TARGETS, minimum=2)
         self.session.start(2400, 700, targets=(train, validation))
-        for _ in train:
+        for _ in self.session.train_targets:
             self.collect_target()
         for _ in validation:
             self.collect_target(offset=(0.18, 0.18))
@@ -154,7 +154,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
                          for eye in original_pair(ns, target))
         self.pair = small_motion
         self.session.start(1200, 700)
-        for _ in TRAIN_TARGETS:
+        for _ in self.session.train_targets:
             self.collect_target()
         for _ in VALIDATION_TARGETS:
             self.collect_target(jitter=0.08)
@@ -212,10 +212,10 @@ class CalibrationWorkflowTests(unittest.TestCase):
     def test_quick_calibration_uses_five_points_and_independent_checks(self):
         self.assertTrue(set(QUICK_TRAIN_TARGETS).isdisjoint(QUICK_VALIDATION_TARGETS))
         self.session.start(1920, 1080, mode="quick")
-        for _ in QUICK_TRAIN_TARGETS:
+        for _ in self.session.train_targets:
             self.collect_target()
         self.assertEqual(self.session.stage, "validate")
-        self.assertEqual(self.session.target_number(), (6, 9))
+        self.assertEqual(self.session.target_number(), (7, 10))
         self.assertFalse(self.session.estimate(self.pair(self.time, (0.5, 0.5)), stamp(self.time)).valid)
         for _ in QUICK_VALIDATION_TARGETS:
             self.collect_target()
@@ -230,7 +230,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
 
     def test_quick_mode_rejects_failed_validation_without_refitting(self):
         self.session.start(1920, 1080, mode="quick")
-        for _ in QUICK_TRAIN_TARGETS:
+        for _ in self.session.train_targets:
             self.collect_target()
         models = self.session.models
         for _ in QUICK_VALIDATION_TARGETS:
@@ -370,6 +370,59 @@ class CalibrationWorkflowTests(unittest.TestCase):
             target = (0.8 + 0.006 * step, 0.3)
             value = self.session.estimate(self.pair(self.time, target), stamp(self.time))
         self.assertLess(abs(value.x - target[0]), 0.01)
+
+
+    def test_real_world_pupil_jitter_does_not_stall_calibration(self):
+        # GLAS-4: per-frame jitter of ~5 px in Wide mode (0.008 of the image)
+        # stalled calibration at the fixed 0.008 hold-spread gate. Here the
+        # left eye's hold spread is 0.0114 of the image.
+        self.session.start(1200, 700)
+        for _ in self.session.train_targets:
+            self.collect_target(jitter=0.038)
+        for _ in self.session.validation_targets:
+            self.collect_target(jitter=0.038)
+        self.assertEqual(self.session.stage, "live")
+        self.assertAlmostEqual(self.session.metrics["hold_spread"], 0.0114, places=4)
+
+    def test_hold_spread_gate_adapts_to_the_wearers_typical_jitter(self):
+        self.session.start(1200, 700)
+        rows = [tuple(0.5 + (0.016 if index % 2 else -0.016) for _ in range(4)) for index in range(24)]
+        self.session.collected = list(rows)
+        self.assertIsNone(self.session._stable_center())
+        self.session.collected = list(rows)
+        self.assertIsNone(self.session._stable_center())
+        self.session.collected = list(rows)
+        self.assertIsNotNone(self.session._stable_center())
+        # A hold far beyond the wearer's jitter (a glance away) still fails.
+        self.session.collected = [tuple(0.5 + (0.03 if index % 2 else -0.03) for _ in range(4))
+                                  for index in range(24)]
+        self.assertIsNone(self.session._stable_center())
+
+    def test_slow_glasses_slip_fails_at_the_mid_training_probe(self):
+        # GLAS-4: 0.6 px/s of slip passed every hold and failed only after
+        # the last check, about 51 s in. The first target is revisited
+        # halfway through training and a shift beyond noise fails there.
+        self.session.start(1200, 700)
+        self.assertEqual(self.session.train_targets[self.session.probe_index], TRAIN_TARGETS[0])
+        for number in range(self.session.probe_index):
+            self.collect_target(offset=(0.008 * number, 0))
+        self.assertEqual(self.session.stage, "calibrate")
+        self.prepare_collection()
+        for index in range(24):
+            ns = self.time + index * 50_000_000
+            self.session.tick(self.pair(ns, (0.5 + 0.008 * self.session.probe_index, 0.5)), stamp(ns))
+        self.time += 1_200_000_000
+        self.session.tick(None, stamp(self.time))
+        self.assertEqual(self.session.stage, "failed")
+        self.assertIn("glasses moved", self.session.message)
+        self.assertIsNone(self.session.models)
+
+    def test_steady_glasses_pass_the_mid_training_probe(self):
+        self.session.start(1200, 700, mode="quick")
+        self.assertEqual(len(self.session.train_targets), len(QUICK_TRAIN_TARGETS) + 1)
+        for _ in self.session.train_targets:
+            self.collect_target(jitter=0.02)
+        self.assertEqual(self.session.stage, "validate")
 
 
 class CalibrationPacingTests(unittest.TestCase):
@@ -529,7 +582,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertEqual(self.session.target, target)
         self.assertNotEqual(self.session.target_token, token, "Captured cue needs its own acknowledgement")
         token = self.session.target_token
-        self.assertEqual(self.session.target_number(), (1, 9))
+        self.assertEqual(self.session.target_number(), (1, 10))
         self.assertEqual(self.session.collection(self.time)["phase"], "captured")
         self.session.present_target(token, captured)
         for offset in (1, 300_000_000, 599_999_999):
@@ -540,7 +593,7 @@ class CalibrationPacingTests(unittest.TestCase):
             self.assert_no_gaze()
         self.tick(captured + 600_000_000)
         self.assertNotEqual(self.session.target_token, token)
-        self.assertEqual(self.session.target_number(), (2, 9))
+        self.assertEqual(self.session.target_number(), (2, 10))
         self.assertEqual(self.session.completed, 1)
         self.assertEqual(self.session.collection(self.time)["samples"], 0)
 
@@ -560,7 +613,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.session.present_target(self.session.target_token, self.time)
         self.tick(self.time + 600_000_000)
         self.assertEqual(self.session.completed, 1)
-        self.assertEqual(self.session.target_number(), (2, 9))
+        self.assertEqual(self.session.target_number(), (2, 10))
         presented, token, target = self.present()
         for index in range(1, 101):
             self.feed(presented + index * 100_000_000, target)
@@ -580,7 +633,7 @@ class CalibrationPacingTests(unittest.TestCase):
             self.session.collect(captured + offset)
             self.feed(captured + offset, target)
             self.assertEqual(self.session.target, target)
-            self.assertEqual(self.session.target_number(), (1, 9))
+            self.assertEqual(self.session.target_number(), (1, 10))
             self.assertEqual(self.session.completed, 1)
             self.assertEqual(self.session.collection(self.time)["phase"], "captured")
         presented = self.time
@@ -588,9 +641,9 @@ class CalibrationPacingTests(unittest.TestCase):
         self.tick(presented + 300_000_000)
         self.session.present_target(token, self.time)  # Duplicate callbacks cannot extend feedback.
         self.tick(presented + 599_999_999)
-        self.assertEqual(self.session.target_number(), (1, 9))
+        self.assertEqual(self.session.target_number(), (1, 10))
         self.tick(presented + 600_000_000)
-        self.assertEqual(self.session.target_number(), (2, 9))
+        self.assertEqual(self.session.target_number(), (2, 10))
         self.assertEqual(self.session.completed, 1)
 
     def test_new_target_has_no_old_samples_or_implicit_presentation(self):
@@ -692,9 +745,9 @@ class CalibrationPacingTests(unittest.TestCase):
         self.session.present_target(self.session.target_token, self.time)
         presented = self.time
         self.tick(presented + 599_999_999)
-        self.assertEqual(self.session.target_number(), (1, 9))
+        self.assertEqual(self.session.target_number(), (1, 10))
         self.tick(presented + 600_000_000)
-        self.assertEqual(self.session.target_number(), (2, 9))
+        self.assertEqual(self.session.target_number(), (2, 10))
         self.assertEqual(self.session.completed, 1)
         self.assertEqual(self.session.training, training)
 
@@ -720,7 +773,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertFalse(self.session.paused)
         self.assertEqual(self.session.attempt, 0)
         self.assertEqual(self.session.training, training)
-        self.assertEqual(self.session.target_number(), (2, 9))
+        self.assertEqual(self.session.target_number(), (2, 10))
         self.assertEqual(retry_sample_counts, [0, 0], "New attempts must not display old sample counts")
 
     def test_cancellation_invalidates_queued_ack_and_all_partial_state(self):
@@ -785,27 +838,27 @@ class CalibrationPacingTests(unittest.TestCase):
 
     def test_last_training_point_is_confirmed_before_a_distinct_check_boundary(self):
         self.start()
-        for _ in QUICK_TRAIN_TARGETS[:-1]:
+        for _ in self.session.train_targets[:-1]:
             self.complete_current()
         token, target = self.capture_current()
         captured = self.time
         self.assertEqual(self.session.stage, "calibrate")
         self.assertEqual(self.session.target, target)
-        self.assertEqual(self.session.target_number(), (5, 9))
-        self.assertEqual(self.session.completed, 5)
+        self.assertEqual(self.session.target_number(), (6, 10))
+        self.assertEqual(self.session.completed, 6)
         self.assert_no_gaze()
         self.session.present_target(token, captured)
         self.tick(captured + 599_999_999)
         self.assertEqual(self.session.target_token, token)
         self.tick(captured + 600_000_000)
         self.assertEqual(self.session.stage, "validate")
-        self.assertEqual(self.session.target_number(), (6, 9))
+        self.assertEqual(self.session.target_number(), (7, 10))
         self.assertEqual(self.session.collection(self.time)["phase"], "presenting")
         self.session.present_target(self.session.target_token, self.time)
         boundary_start = self.time
         state = self.session.collection(self.time)
         self.assertEqual(state["phase"], "validation_intro")
-        self.assertEqual(self.session.completed, 5)
+        self.assertEqual(self.session.completed, 6)
         self.assertEqual(self.session.validation, [])
         self.assert_no_gaze()
         models = self.session.models
@@ -825,13 +878,13 @@ class CalibrationPacingTests(unittest.TestCase):
 
     def test_last_validation_confirmation_finishes_once_without_refitting_or_early_gaze(self):
         self.start()
-        for number, _ in enumerate(QUICK_TRAIN_TARGETS, 1):
+        for number, _ in enumerate(self.session.train_targets, 1):
             self.complete_current()
             self.assertEqual(self.session.completed, number)
             self.assert_no_gaze()
         models, training = self.session.models, list(self.session.training)
         self.assertIsNotNone(models)
-        for number, _ in enumerate(QUICK_VALIDATION_TARGETS[:-1], 6):
+        for number, _ in enumerate(QUICK_VALIDATION_TARGETS[:-1], 7):
             self.complete_current()
             self.assertEqual(self.session.completed, number)
             self.assertIs(self.session.models, models)
@@ -839,22 +892,22 @@ class CalibrationPacingTests(unittest.TestCase):
         token, target = self.capture_current()
         self.assertEqual(self.session.stage, "validate")
         self.assertEqual(self.session.target, QUICK_VALIDATION_TARGETS[-1])
-        self.assertEqual(self.session.target_number(), (9, 9))
+        self.assertEqual(self.session.target_number(), (10, 10))
         self.assertEqual(self.session.collection(self.time)["phase"], "captured")
-        self.assertEqual(self.session.completed, 9)
+        self.assertEqual(self.session.completed, 10)
         self.assertIsNone(self.session.metrics)
         self.assert_no_gaze()
         self.session.present_target(token, self.time)
         presented = self.time
         self.feed(presented + 599_999_999, target)
-        self.assertEqual(self.session.target_number(), (9, 9))
+        self.assertEqual(self.session.target_number(), (10, 10))
         self.assert_no_gaze()
         self.tick(presented + 600_000_000)
         self.assertEqual(self.session.stage, "live")
         self.assertIsNone(self.session.target)
         self.assertIsNone(self.session.target_number())
         self.assertEqual(self.session.collection(self.time)["phase"], "inactive")
-        self.assertEqual(self.session.completed, 9)
+        self.assertEqual(self.session.completed, 10)
         self.assertEqual(self.session.training, training)
         self.assertIs(self.session.models, models)
         self.assertEqual(self.session.metrics["held_out_targets"], 4)
@@ -867,7 +920,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.session.present_target(token, self.time)  # A queued final cue cannot repeat completion.
         self.session.collect(self.time)
         self.feed(self.time + 1, target)
-        self.assertEqual(self.session.completed, 9)
+        self.assertEqual(self.session.completed, 10)
         self.assertEqual(self.session.calibration_id, calibration_id)
         self.assertIs(self.session.models, models)
 

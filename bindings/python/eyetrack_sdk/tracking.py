@@ -105,6 +105,13 @@ class CalibrationSession:
     # gap longer than SMOOTHING_GAP_NS restarts the filter at the new point.
     SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 0.05}
     SMOOTHING_GAP_NS = 200_000_000
+    # A hold is a fixation when its per-axis median absolute deviation is
+    # within 2.5x this wearer's typical hold spread, between these bounds in
+    # eye-image-normalized units (0.012 is ~8 px at 640 px, ~4 px at 320 px).
+    MIN_SPREAD, MAX_SPREAD = 0.012, 0.02
+    # The first target is captured again mid-training. A shift beyond noise
+    # means the glasses slipped, so fail then rather than after the checks.
+    MIN_SLIP = 0.006
 
     def __init__(self, api: ExperimentalApi, *, source_kind: SourceKind = SourceKind.LIVE,
                  space_id: int = 1):
@@ -121,6 +128,9 @@ class CalibrationSession:
         self.models = None
         self.calibration_id = 0
         self.training, self.validation = [], []
+        self.training_spreads = []
+        self.hold_spreads = []
+        self.probe_index = None
         self.validation_scatter = []
         self.metrics = None
         self.feature_mode = "pupil_center"
@@ -200,6 +210,14 @@ class CalibrationSession:
         # pupil->world map is valid under head motion.
         self.world_mode = world_from_screen is not None
         self.world_from_screen, self.world_to_screen = world_from_screen, world_to_screen
+        if not self.world_mode and len(self.train_targets) >= 5:
+            # Head-still mapping: revisit the first target halfway through.
+            # In world mode the head may move, so the same display target
+            # legitimately reads differently and no probe is taken.
+            self.probe_index = (len(self.train_targets) + 1) // 2
+            train = list(self.train_targets)
+            train.insert(self.probe_index, train[0])
+            self.train_targets = tuple(train)
         self.collected_targets = []
         self.presentation_required = require_presentation
         self.intro_kind = "start"
@@ -397,11 +415,30 @@ class CalibrationSession:
         if len(self.collected) < 12:
             return None
         center = tuple(statistics.median(row[axis] for row in self.collected) for axis in range(4))
-        deviations = [
+        deviations = tuple(
             statistics.median(abs(row[axis] - center[axis]) for row in self.collected)
             for axis in range(4)
-        ]
-        return center if max(deviations) <= 0.008 else None
+        )
+        # Scale the gate to the jitter this wearer actually shows: the median
+        # spread of earlier holds, accepted or not, so one hold that contains
+        # a glance away cannot loosen it and steady noise cannot stall it.
+        typical = statistics.median(self.hold_spreads) if len(self.hold_spreads) >= 2 else 0
+        limit = min(self.MAX_SPREAD, max(self.MIN_SPREAD, 2.5 * typical))
+        self.hold_spreads.append(max(deviations))
+        self._hold_spread = (deviations, len(self.collected))
+        return center if max(deviations) <= limit else None
+
+    def _slipped(self, center):
+        """Compare the probe hold with the first hold of the same target."""
+        (first, _), (first_spread, first_count) = self.training[0], self.training_spreads[0]
+        spread, count = self._hold_spread
+        for axis in range(4):
+            # Standard error of a median from its MAD (1.4826 * 1.2533).
+            error = math.hypot(1.858 * first_spread[axis] / math.sqrt(first_count),
+                               1.858 * spread[axis] / math.sqrt(count))
+            if abs(center[axis] - first[axis]) > max(self.MIN_SLIP, 4 * error):
+                return True
+        return False
 
     def _finish_collection(self, now_ns: int):
         end_ns = self.collect_end
@@ -426,13 +463,23 @@ class CalibrationSession:
                         for axis in range(2))
                   if self.world_mode else self.target)
         if self.stage == "calibrate":
+            if self.index == self.probe_index and self._slipped(center):
+                self.stage = "failed"
+                self.next_collect_at = None
+                self.message = ("The glasses moved on your face during calibration: the first point "
+                                "now reads differently. Settle them and start again.")
+                return
             self.training.append((center, target))
+            self.training_spreads.append(self._hold_spread)
         else:
             prediction = self._predict(center)
             if prediction is None:
                 self._retry(now_ns, "Validation feature is outside the calibrated range.")
                 return
-            predictions = [self._predict(row) for row in self.collected]
+            # Per-sample predictions average both eyes' maps without the
+            # agreement gate: noisy single samples disagree by chance, and the
+            # hold median above already had to agree.
+            predictions = [self._predict(row, agree=False) for row in self.collected]
             supported = [point for point in predictions if point is not None]
             if len(supported) < 12 or len(supported) / len(predictions) < 0.8:
                 self._retry(now_ns, "Too few consistent validation predictions.")
@@ -512,6 +559,7 @@ class CalibrationSession:
                 {"target": target, "error_normalized": error, "error_pixels": pixels}
                 for target, error, pixels in zip(self.validation_targets, errors, pixel_errors)
             ],
+            "hold_spread": statistics.median(self.hold_spreads),
         }
         if rms > 0.06 or max(errors) > 0.12 or scatter_rms > 0.05:
             self.stage = "failed"
@@ -527,13 +575,13 @@ class CalibrationSession:
                         if self.world_mode else
                         "Screen mapping passed. Keep your head in the same position.")
 
-    def _predict(self, feature):
+    def _predict(self, feature, *, agree=True):
         if self.models is None:
             return None
         points = [model.predict(*feature[axis:axis + 2]) for model, axis in zip(self.models, (0, 2))]
         if any(point is None for point in points):
             return None
-        if math.dist(points[0], points[1]) > 0.08:
+        if agree and math.dist(points[0], points[1]) > 0.08:
             return None
         return tuple((first + second) / 2 for first, second in zip(*points))
 
