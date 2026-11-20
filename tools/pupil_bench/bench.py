@@ -187,6 +187,7 @@ def main():
     parser.add_argument("--cases", default=",".join(RIG_CASES))
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--legacy-seed", type=int, default=3)
     parser.add_argument("--pure-threshold", type=float, default=PureDetector().threshold)
     parser.add_argument("--out")
     parser.add_argument("--records", help="Reuse per-frame records from an earlier --out file")
@@ -196,7 +197,7 @@ def main():
         records = json.loads(Path(args.records).read_text())["records"]
     else:
         detectors = [Native(args.library) if name == "v9" else Pure() for name in names]
-        records = run(detectors, args.cases.split(","), args.frames, args.seed)
+        records = run(detectors, args.cases.split(","), args.frames, args.seed, legacy_seed=args.legacy_seed)
     rows = summarize(records, {"pure": args.pure_threshold})
     print(table(rows, names))
     for name in names:

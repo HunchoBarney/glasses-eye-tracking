@@ -128,7 +128,7 @@ class PureDetectorTests(unittest.TestCase):
             self.assertLessEqual(math.hypot(feature.x - truth.x, feature.y - truth.y), max(3, 0.3 * truth.major))
 
     def test_factory(self):
-        self.assertEqual(DEFAULT_DETECTOR, "pure")
+        self.assertEqual(DEFAULT_DETECTOR, "v9")
         self.assertEqual(set(DETECTORS), {"pure", "v9"})
         self.assertIsInstance(make_detector("pure", self.api), PureDetector)
         self.assertIsInstance(make_detector("v9", self.api), NativeDetector)
@@ -152,7 +152,7 @@ class PureTrackerTests(unittest.TestCase):
                                detector=PureDetector())
         first = self.process(tracker, 1, eye((300.0, 240.0)))
         self.assertFalse(first.feature.valid)
-        self.assertGreater(first.confidence, 0.66)
+        self.assertGreater(first.confidence, 0.72)
         for sequence in range(2, 12):
             center = (300.0 + 6 * sequence, 240.0 - 2 * sequence)
             result = self.process(tracker, sequence, eye(center, seed=sequence))

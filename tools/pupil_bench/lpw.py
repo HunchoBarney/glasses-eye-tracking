@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
     parser.add_argument("--every", type=int, default=25)
     parser.add_argument("--pure-threshold", type=float, default=PureDetector().threshold)
+    parser.add_argument("--detectors", default="v9,pure")
     parser.add_argument("--out")
     args = parser.parse_args()
     root = Path(args.root).resolve()
@@ -60,6 +61,8 @@ def main():
         data = image.tobytes()
         for name, detect in (("v9", lambda: native.detect(data, 640, 480, 1920, PixelFormat.BGR24)),
                              ("pure", lambda: pure.detect(data, 640, 480, 1920, PixelFormat.BGR24))):
+            if name not in args.detectors.split(","):
+                continue
             start = time.perf_counter()
             feature = detect()
             elapsed = (time.perf_counter() - start) * 1000
@@ -70,7 +73,7 @@ def main():
         Path(args.out).write_text(json.dumps(records))
     print("| Detector | frames | correct (<=5 px) | wrong place (>5 px) | of which >15 px | missed | ms median / p95 |")
     print("|---|---|---|---|---|---|---|")
-    for name in ("v9", "pure"):
+    for name in args.detectors.split(","):
         rows = [record for record in records if record["detector"] == name]
         accepted = [record for record in rows if record["valid"] and
                     (name == "v9" or record["confidence"] >= args.pure_threshold)]

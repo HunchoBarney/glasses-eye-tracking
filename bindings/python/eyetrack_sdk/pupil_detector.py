@@ -21,7 +21,7 @@ from .experimental import EyeFeature
 
 PURE_ALGORITHM_VERSION = 101
 DETECTORS = ("pure", "v9")
-DEFAULT_DETECTOR = "pure"
+DEFAULT_DETECTOR = "v9"
 
 
 def make_detector(name, api):
@@ -129,6 +129,7 @@ class _Candidate:
     inner: float
     residual: float
     points: object
+    support: object = None
 
 
 class PureDetector:
@@ -140,7 +141,7 @@ class PureDetector:
     MIN_CONTRAST = 6.0
     SECTORS = 16
 
-    def __init__(self, *, threshold=0.66, track_threshold=0.56, min_radius=6.0,
+    def __init__(self, *, threshold=0.72, track_threshold=0.62, min_radius=6.0,
                  max_radius_fraction=0.25):
         import cv2
         import numpy as np
@@ -157,6 +158,7 @@ class PureDetector:
         self._ones = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.float32)
         angles = np.linspace(0, 2 * math.pi, 48, endpoint=False)
         self._cos, self._sin = np.cos(angles).astype(np.float32), np.sin(angles).astype(np.float32)
+        self._steps = np.arange(-4.0, 4.01, 0.5, dtype=np.float32)
 
     def detect(self, data, width, height, row_stride, pixel_format,
                orientation=Orientation.IDENTITY, roi=None):
@@ -210,30 +212,58 @@ class PureDetector:
         coarse = replace(best, cx=(best.cx + 0.5) / scale_x - 0.5, cy=(best.cy + 0.5) / scale_y - 0.5,
                          major=best.major / scale, minor=best.minor / scale,
                          residual=best.residual / scale)
-        # The working size finds the pupil; the full-resolution crop around it
-        # measures it, since a small pupil spans only a few working pixels.
-        if coarse.minor >= 20:
-            return coarse, coarse.confidence
-        half = int(1.4 * coarse.major) + 6
-        x0, y0 = max(0, int(coarse.cx) - half), max(0, int(coarse.cy) - half)
-        x1, y1 = min(width, int(coarse.cx) + half + 1), min(height, int(coarse.cy) + half + 1)
-        fine = None
-        if x1 - x0 >= 16 and y1 - y0 >= 16:
-            fine = self._best(image[y0:y1, x0:x1], max(2.0, 0.75 * coarse.minor), 1.33 * coarse.major,
-                              near=(coarse.cx - x0, coarse.cy - y0, 0.35 * coarse.major))
-        if fine is None:
-            return coarse, coarse.confidence
-        return replace(fine, cx=fine.cx + x0, cy=fine.cy + y0), fine.confidence
+        return self._polish(image, coarse), coarse.confidence
 
-    def _best(self, image, min_radius, max_radius, near=None):
+    def _polish(self, image, candidate):
+        """Re-measure a working-size fit at full resolution: the strongest
+        dark-to-bright step along each supported outline normal, refitted."""
+        cv2, np = self._cv2, self._np
+        support = candidate.support
+        if support is None or support.sum() < 12:
+            return candidate
+        cos, sin = math.cos(candidate.angle), math.sin(candidate.angle)
+        ex, ey = candidate.major * self._cos[support], candidate.minor * self._sin[support]
+        px, py = candidate.cx + cos * ex - sin * ey, candidate.cy + sin * ex + cos * ey
+        length = np.hypot(px - candidate.cx, py - candidate.cy)
+        nx, ny = (px - candidate.cx) / length, (py - candidate.cy) / length
+        height, width = image.shape
+        margin = int(candidate.major) + 8
+        x0, y0 = max(0, int(candidate.cx) - margin), max(0, int(candidate.cy) - margin)
+        crop = cv2.GaussianBlur(image[y0:min(height, int(candidate.cy) + margin + 1),
+                                      x0:min(width, int(candidate.cx) + margin + 1)], (3, 3), 0.8)
+        steps = self._steps
+        map_x = (px[:, None] - x0 + steps[None, :] * nx[:, None]).astype(np.float32)
+        map_y = (py[:, None] - y0 + steps[None, :] * ny[:, None]).astype(np.float32)
+        profiles = cv2.remap(crop, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        gradient = np.diff(profiles.astype(np.float32), axis=1)
+        peak = np.argmax(gradient, axis=1)
+        strength = gradient[np.arange(peak.size), peak]
+        keep = strength >= max(1.0, 0.4 * float(np.median(strength)))
+        offset = steps[peak] + 0.5 * (steps[1] - steps[0])
+        points = np.stack((px + offset * nx, py + offset * ny), axis=1)[keep].astype(np.float32)
+        for _ in range(2):
+            if len(points) < 12:
+                return candidate
+            (cx, cy), (first, second), degrees = cv2.fitEllipse(points)
+            major, minor = 0.5 * max(first, second), 0.5 * min(first, second)
+            if not (math.isfinite(cx) and math.isfinite(cy) and minor > 0):
+                return candidate
+            angle = math.remainder(math.radians(degrees if first >= second else degrees + 90), math.pi)
+            c, s = math.cos(angle), math.sin(angle)
+            dx, dy = points[:, 0] - cx, points[:, 1] - cy
+            residual = np.abs(np.hypot((c * dx + s * dy) / major, (-s * dx + c * dy) / minor) - 1) * minor
+            points = points[residual <= 1.5]
+        if (math.hypot(cx - candidate.cx, cy - candidate.cy) > 0.25 * candidate.minor or
+                not 0.8 <= major / candidate.major <= 1.25 or not 0.8 <= minor / candidate.minor <= 1.25):
+            return candidate
+        return replace(candidate, cx=cx, cy=cy, major=major, minor=minor, angle=angle,
+                       residual=float(np.mean(residual)))
+
+    def _best(self, image, min_radius, max_radius):
         if max_radius <= min_radius:
             return None
         blurred = self._cv2.GaussianBlur(image, (5, 5), 1.0)
         candidates = self._candidates(blurred, min_radius, max_radius)
-        if near is not None:
-            x, y, limit = near
-            candidates = [candidate for candidate in candidates
-                          if math.hypot(candidate.cx - x, candidate.cy - y) <= limit]
         if not candidates:
             return None
         best = max(candidates, key=lambda candidate: candidate.confidence)
@@ -447,9 +477,10 @@ class PureDetector:
                               borderMode=cv2.BORDER_CONSTANT, borderValue=99.0).ravel() <= 1.0
         occluder = cv2.remap(self._nearest_extent, outline_x, outline_y, cv2.INTER_NEAREST,
                              borderMode=cv2.BORDER_CONSTANT, borderValue=0.0).ravel() > 6 * major
-        spread = float(np.mean(near_edge & darker_inside & ~occluder))
+        supported = near_edge & darker_inside & ~occluder
+        spread = float(np.mean(supported))
         if contrast < 0.25 or float(np.median(inside)) > self._dark_limit:
             return None
         confidence = (minor / major + spread + contrast) / 3
         return _Candidate(cx, cy, major, minor, angle, confidence, contrast, spread,
-                          float(np.mean(inside)), residual, curve)
+                          float(np.mean(inside)), residual, curve, supported)

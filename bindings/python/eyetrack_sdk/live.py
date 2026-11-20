@@ -34,7 +34,7 @@ def main():
     parser.add_argument("--wearer", default="default",
                         help="Whose saved screen mapping to use (kept in the user's app-data folder).")
     parser.add_argument("--detector", choices=DETECTORS, default=DEFAULT_DETECTOR,
-                        help="Pupil detector: pure (PuRe-style, OpenCV, with confidence) or v9 (native).")
+                        help="Pupil detector: v9 (native, default) or pure (PuRe-style on OpenCV, with confidence).")
     parser.add_argument("--record-features", metavar="PATH",
                         help="Write per-frame pupil features (numbers only, never images) to a JSON Lines "
                              "file for replay and analysis. A reconnect continues in PATH-2, PATH-3, ...")
