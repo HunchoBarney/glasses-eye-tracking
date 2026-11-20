@@ -575,6 +575,44 @@ class CalibrationSession:
                         if self.world_mode else
                         "Screen mapping passed. Keep your head in the same position.")
 
+    def export(self):
+        """The fitted mapping's inputs as plain numbers, for saving per wearer."""
+        if self.stage != "live":
+            return None
+        return {"mode": self.mode, "feature_mode": self.feature_mode, "world_mode": self.world_mode,
+                "width": self.width, "height": self.height, "calibration_id": self.calibration_id,
+                "training": [[*center, *target] for center, target in self.training],
+                "metrics": self.metrics}
+
+    def restore(self, mapping, *, world_from_screen=None, world_to_screen=None):
+        """Refit a saved mapping. Returns False, leaving the session unchanged,
+        when the record is malformed or no longer fits."""
+        try:
+            training = [((*row[:4],), (*row[4:6],)) for row in mapping["training"]]
+            if (mapping["mode"] not in ("quick", "full") or mapping["feature_mode"] != "pupil_center" or
+                    bool(mapping["world_mode"]) != (world_to_screen is not None) or
+                    any(len(row) != 6 for row in mapping["training"]) or
+                    not all(isinstance(value, (int, float)) and math.isfinite(value)
+                            for row in mapping["training"] for value in row) or
+                    type(mapping["calibration_id"]) is not int or not 0 < mapping["calibration_id"] < (1 << 64)):
+                return False
+            fit = _AffineMap if mapping["mode"] == "quick" else self.api.fit
+            models = tuple(fit([(*center[axis:axis + 2], *target) for center, target in training])
+                           for axis in (0, 2))
+            width, height = int(mapping["width"]), int(mapping["height"])
+        except (KeyError, TypeError, ValueError, SdkError):
+            return False
+        if max(model.training_rms for model in models) > 0.05 or width < 100 or height < 100:
+            return False
+        self.reset("Restored your saved screen mapping.")
+        self.stage, self.mode, self.models, self.training = "live", mapping["mode"], models, training
+        self.width, self.height = width, height
+        self.calibration_id = mapping["calibration_id"]
+        self.metrics = mapping.get("metrics")
+        self.world_mode = world_to_screen is not None
+        self.world_from_screen, self.world_to_screen = world_from_screen, world_to_screen
+        return True
+
     def _predict(self, feature, *, agree=True):
         if self.models is None:
             return None

@@ -557,11 +557,22 @@ class TrackingRuntime:
                 region_width, region_height,
             )
             self.selected_regions.add(role)
+            if self.session.stage == "live":
+                # The mapping uses whole-image pupil coordinates, so a new
+                # search region is not a geometry change: restart tracking
+                # only and keep the checked mapping.
+                self.generation += 1
+                self._last_usable_ns = None
+                self.observations.clear()
+                self.model_states.clear()
+                self.previews.clear()
+                self.dot.clear()
+                return
             self.reset("Pupil lock updated. Check both outlines before setting up screen gaze.")
 
     def auto_seed_once(self):
         with self.lock:
-            if self.session.stage != "align":
+            if self.session.stage not in ("align", "live"):
                 return []
             generation = self.generation
             candidates = {role: entry for role, entry in self.previews.items()
@@ -583,7 +594,7 @@ class TrackingRuntime:
                 with self.lock:
                     age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
                     if (generation != self.generation or role in self.selected_regions or
-                        self.session.stage != "align" or age_ms is None or age_ms > 100):
+                        self.session.stage not in ("align", "live") or age_ms is None or age_ms > 100):
                         continue
                     self.set_region(role, feature.x, feature.y, width, height)
                     generation = self.generation
@@ -633,6 +644,38 @@ class TrackingRuntime:
             self.dot.clear()
             self.input_event.set()
             return True
+
+    def export_calibration(self):
+        """The checked mapping as plain numbers, or None. Never imagery."""
+        with self.lock:
+            mapping = self.session.export()
+            if mapping is not None and mapping["world_mode"]:
+                if self._world_ref is None:
+                    return None
+                mapping["world_reference"] = list(self._world_ref)
+            return mapping
+
+    def restore_calibration(self, mapping):
+        """Install a saved mapping once the eye sides are confirmed."""
+        with self.lock:
+            if (self.model_only or not self.ready or not self.assignment_confirmed or
+                    self.session.stage != "align"):
+                return False
+            hooks = {}
+            if mapping.get("world_mode"):
+                reference = mapping.get("world_reference")
+                if (self.world_camera is None or not isinstance(reference, list) or len(reference) != 4 or
+                        not all(isinstance(value, (int, float)) and math.isfinite(value) for value in reference)):
+                    return False
+                hooks = {"world_from_screen": self._world_from_screen,
+                         "world_to_screen": self._world_to_screen}
+            if not self.session.restore(mapping, **hooks):
+                return False
+            if hooks:
+                self._world_ref = tuple(reference)
+            self.dot.clear()
+        self.input_event.set()
+        return True
 
     def cancel_calibration(self, message="Calibration cancelled. Eye tracking is still running."):
         with self.lock:

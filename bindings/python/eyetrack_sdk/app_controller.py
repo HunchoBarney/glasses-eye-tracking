@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 
+from .camera_settings import _device_key
 from .desktop import display_to_desktop, desktop_point, desktop_targets
 from .preview_transport import PreviewTransport
 from .samples import SourceKind
@@ -82,9 +83,12 @@ class AppController:
     runtime's lock. It cannot acknowledge references or call desktop widgets.
     """
     def __init__(self, runtime_factory, *, reference=None, dot_marker=None, fiducials=None,
-                 all_screens=False, camera_settings=None):
+                 all_screens=False, camera_settings=None, calibration_store=None):
         self.runtime_factory = runtime_factory
         self.camera_settings = camera_settings
+        self.calibration_store = calibration_store
+        self._saved_calibration_id = None
+        self._restore_key = None
         self.reference, self.dot_marker, self.fiducials = reference, dot_marker, fiducials
         self.all_screens = all_screens
         self.displays = ()
@@ -443,9 +447,64 @@ class AppController:
             not self.wants_quit and self._commands.empty()):
             self._restart = False
             self.start()
+        self._sync_saved_mapping()
         self._present()
         if time.monotonic() >= self._next_publish:
             self._publish()
+
+    def _fingerprint(self, runtime, world, display):
+        """The geometry a mapping depends on: which camera is each eye, its
+        mounting, the capture mode and the screen layout it covers."""
+        eyes = {config.role: [_device_key(config.device_instance_id, config.platform),
+                              int(config.orientation)]
+                for config in runtime.profile if config.role in ("right_eye", "left_eye")}
+        screen = ({"display": asdict(display)} if world else
+                  {"displays": [asdict(item) for item in self.displays]})
+        return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": world, **screen}
+
+    def _sync_saved_mapping(self):
+        """Save a newly checked mapping; restore the saved one on a fresh session."""
+        runtime = self.runtime
+        if (self.calibration_store is None or runtime is None or self.connection_state != "connected" or
+                not getattr(runtime, "assignment_confirmed", True)):
+            return
+        with runtime.lock:
+            stage, calibration_id = runtime.session.stage, runtime.session.calibration_id
+        if stage == "live":
+            if calibration_id == self._saved_calibration_id or self.calibration_display is None:
+                return
+            mapping = runtime.export_calibration()
+            if mapping is None:
+                return
+            fingerprint = self._fingerprint(runtime, mapping["world_mode"], self.calibration_display)
+            try:
+                self.calibration_store.save(fingerprint, json_safe(mapping))
+            except OSError as error:
+                self.notice = f"The screen mapping works but could not be saved: {error}"
+            self._saved_calibration_id = calibration_id
+            return
+        key = (self.runtime_id, self.displays)
+        if stage != "align" or key == self._restore_key:
+            return
+        self._restore_key = key
+        saved = self.calibration_store.load()
+        if saved is None:
+            return
+        fingerprint, mapping = saved
+        world = bool(mapping.get("world_mode"))
+        display = (next((item for item in self.displays
+                         if fingerprint == self._fingerprint(runtime, True, item)), None)
+                   if world else self.selected_display)
+        if (display is None or (world and self.fiducials is None) or
+                fingerprint != self._fingerprint(runtime, world, display) or
+                not runtime.restore_calibration(mapping)):
+            return
+        self.calibration_display = display
+        self.calibration_surface = display if world else _DesktopSurface(self.displays)
+        self._saved_calibration_id = mapping.get("calibration_id")
+        self.output_enabled, self.output_mode = True, "gaze"
+        self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
+        self._publish()
 
     def _present(self):
         self._dot_visible = False

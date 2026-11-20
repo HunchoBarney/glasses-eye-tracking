@@ -7,6 +7,7 @@ import os
 import sys
 
 from . import Feature, Sdk, load_camera_profile
+from .calibration_store import CalibrationStore
 from .camera_settings import CameraSettings
 from .capture import CaptureApi
 from .runtime import EYE_MODES, TrackingRuntime, _input_age_ms
@@ -26,6 +27,8 @@ def main():
                         help="Allow eye-motion preview across displays. Screen gaze uses its checked display.")
     parser.add_argument("--fullscreen", action="store_true",
                         help="Compatibility flag; controls always use a normal desktop window.")
+    parser.add_argument("--wearer", default="default",
+                        help="Whose saved screen mapping to use (kept in the user's app-data folder).")
     parser.add_argument("--auto-close-seconds", type=float)
     parser.add_argument("--no-browser", action="store_true",
                         help="Run the desktop host without opening its browser window (for integration tests).")
@@ -64,7 +67,7 @@ def main():
 
         DesktopApp(factory, all_screens=args.all_screens, auto_close_seconds=args.auto_close_seconds,
                    open_browser=not args.no_browser, uncalibrated_dot=args.uncalibrated_dot,
-                   camera_settings=settings).run()
+                   camera_settings=settings, calibration_store=CalibrationStore(wearer=args.wearer)).run()
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         parser.exit(1, f"EyeTrack could not start: {error}\n")
     return 0

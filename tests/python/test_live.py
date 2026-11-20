@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 from eyetrack_sdk import CameraConfig, CameraIntrinsics, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
+from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_model import EyeModel3D
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
@@ -844,6 +846,86 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.runtime.observations["left_eye"] = replace(left, point=None, quality=0.0)
         with self.assertRaises(CommandError):
             self.command("calibrate")
+
+
+    def complete_calibration(self):
+        self.command("calibrate")
+        for number in range(self.runtime.session.target_number()[1]):
+            self.capture_current()
+            self.acknowledge()
+            self.feed(self.time + 600_000_000)
+        self.assertEqual(self.runtime.session.stage, "live")
+        self.controller.tick()
+
+    def restarted(self, store, *, profile=None, eye_mode="detail", displays=None):
+        """A new camera session (stop/start or reconnect) with its own runtime."""
+        runtime = TrackingRuntime(self.sdk, profile or self.runtime.profile, eye_mode=eye_mode)
+        clock = patch.object(runtime.capture_api, "now", side_effect=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        runtime.start, runtime.ready = Mock(), True
+        runtime.selected_regions.update(("right_eye", "left_eye"))
+        controller = AppController(lambda: runtime, reference=self.presenter, dot_marker=self.dot_marker,
+                                   calibration_store=store)
+        controller.update_displays(displays or self.controller.displays)
+        self.addCleanup(controller.close)
+        controller.start()
+        controller.tick()
+        return runtime, controller
+
+    def test_checked_mapping_is_saved_per_wearer_and_survives_a_restart(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name, wearer="karanvir")
+        self.controller.calibration_store = store
+        self.complete_calibration()
+        document = json.loads(store.path.read_text(encoding="utf-8"))
+        self.assertEqual(set(document), {"version", "wearer", "fingerprint", "mapping"})
+        self.assertEqual(len(document["mapping"]["training"]), len(self.runtime.session.train_targets))
+        self.assertLess(store.path.stat().st_size, 20_000)
+        text = store.path.read_text(encoding="utf-8")
+        for forbidden in ("test-right", "test-left", "preview", "png", "data"):
+            self.assertNotIn(forbidden, text)
+        calibration_id = self.runtime.session.calibration_id
+
+        runtime, controller = self.restarted(store)
+        self.assertEqual(runtime.session.stage, "live")
+        self.assertEqual(runtime.session.calibration_id, calibration_id)
+        self.assertTrue(controller.output_enabled)
+        self.time += 40_000_000
+        pair = tuple(EyeObservation(self.sequence + 1, self.now(), SourceKind.LIVE,
+                                    (base + scale * 0.5, base + scale * 0.5), 0.8)
+                     for base, scale in ((0.4, 0.2), (0.3, 0.3)))
+        runtime.observations = dict(zip(("right_eye", "left_eye"), pair))
+        runtime.dot.submit(runtime.session.estimate(pair, self.now()))
+        self.dot_marker.show.reset_mock()
+        controller.tick()
+        self.dot_marker.show.assert_called()
+
+    def test_saved_mapping_is_not_restored_after_a_geometry_change(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name)
+        self.controller.calibration_store = store
+        self.complete_calibration()
+        swapped = (CameraConfig("right_eye", "test-left", Orientation.IDENTITY),
+                   CameraConfig("left_eye", "test-right", Orientation.ROTATE_180))
+        for label, options in (
+                ("swapped eyes", {"profile": swapped}),
+                ("capture mode", {"eye_mode": "fast"}),
+                ("display layout", {"displays": (Display("test-display", -1200, 0, 1920, 1080, True),)})):
+            with self.subTest(label):
+                runtime, _ = self.restarted(store, **options)
+                self.assertEqual(runtime.session.stage, "align")
+        runtime, _ = self.restarted(store)
+        self.assertEqual(runtime.session.stage, "live")
+
+    def test_new_pupil_lock_keeps_a_checked_mapping(self):
+        self.complete_calibration()
+        calibration_id = self.runtime.session.calibration_id
+        self.runtime.set_region("left_eye", 100, 80, 640, 480)
+        self.assertEqual(self.runtime.session.stage, "live")
+        self.assertEqual(self.runtime.session.calibration_id, calibration_id)
 
     def test_uncalibrated_estimate_output_is_not_offered(self):
         # It anchored to the wearer's own recent median and drifted to the
