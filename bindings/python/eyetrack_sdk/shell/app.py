@@ -182,6 +182,7 @@ class TrayApp(QObject):
         self._weak = {}
         self._prompted_session = None
         self._restore_on_failure = False
+        self._fit_cancelled = False
         self._discovery = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyetrack-discovery")
         self._scan = None
         self.scan_problem = self.profile_problem = None
@@ -465,9 +466,6 @@ class TrayApp(QObject):
         self._status = None
 
     def fix_offset(self):
-        if not self.can_point():
-            self.notify("Offset not changed", "Wait for a fresh gaze estimate, then look at the pointer.", kind="warning")
-            return None
         try:
             offset = self.controller.fix_offset(self.pointer.get())
         except CommandError as error:
@@ -488,7 +486,7 @@ class TrayApp(QObject):
         if not self.settings["jump_pointer"]:
             self.notify("Jump pointer is off", "Turn it on in Settings, Shortcuts", seconds=2.5)
             return None
-        target = self.controller.gaze_pixel() if self.can_point() else None
+        target = self.controller.gaze_pixel()
         if target is None:
             self.notify("Pointer not moved", "EyeTrack can't see your eyes right now", kind="warning", seconds=2.5)
             return None
@@ -795,9 +793,10 @@ class TrayApp(QObject):
     def _update_stage(self):
         state = self.controller.state.get("calibration") or {}
         collection = state.get("collection") or {}
-        number = collection.get("target") or (0, 0)
-        self.stage.set_progress(max(0, (number[0] if number else 1) - 1), number[1] if number else 0,
-                                collection.get("phase"), state.get("message"), collection.get("retry_reason"))
+        current, total = collection.get("target") or (0, 0)
+        phase = collection.get("phase")
+        done = collection.get("completed", current if phase == "captured" else max(0, current - 1))
+        self.stage.set_progress(done, total, phase, state.get("message"), collection.get("retry_reason"))
         if state.get("stage") not in ("calibrate", "validate"):
             self.stage.close()
 
@@ -987,14 +986,13 @@ class TrayApp(QObject):
         return self.controller.has_mapping
 
     def can_point(self):
-        return (self.assignment_confirmed() and self.has_mapping() and
-                (self.controller.dot_status or {}).get("state") in ("tracking", "one_eye") and
-                self.controller.gaze_pixel() is not None)
+        return self.controller.gaze_pixel() is not None
 
     def start_screen_fit(self):
         if not self.views_ready():
             raise ValueError("The eye cameras are still starting. Try again in a moment.")
         self._restore_on_failure = self.has_mapping()
+        self._fit_cancelled = False
         self.stage.open()
         try:
             self.controller.run("calibrate", world=False)
@@ -1013,6 +1011,11 @@ class TrayApp(QObject):
         if stage in ("calibrate", "validate"):
             return "running", None
         self.stage.close()
+        failure = getattr(self.controller, "fit_failure", None)
+        if failure:
+            return "failed", failure
+        if self._fit_cancelled and self.has_mapping():
+            return "failed", "Stopped. Your previous screen fit is still in use."
         if stage == "live" and self.controller.calibration_display is not None:
             self.measure.setdefault("screen_fit_done_ns", time.monotonic_ns())
             return "passed", None
@@ -1024,6 +1027,7 @@ class TrayApp(QObject):
         return "failed", message or "The fit did not pass. Start again when you are ready."
 
     def _cancel_screen_fit(self):
+        self._fit_cancelled = True
         try:
             self.controller.run("cancel")
         except CommandError:

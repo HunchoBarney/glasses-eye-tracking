@@ -420,7 +420,7 @@ class ScreenFitStage:
         self.caption = ("Screen fit paused" if self.paused else "Waiting for both pupils" if phase == "waiting"
                         else "Try this dot again" if retry else "Checking the fit" if phase == "validation_intro"
                         else self.CAPTION)
-        counter = f"Dot {done + 1} of {total}   ·   " if total else ""
+        counter = f"{done} of {total} complete   ·   " if total else ""
         self.detail = counter + ("Space resumes   ·   Esc stops" if self.paused else "Esc stops")
         for window in self.windows:
             window.update()

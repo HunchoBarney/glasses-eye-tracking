@@ -288,6 +288,32 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertFalse(shell.stage.active)
         self.assertTrue(pump(lambda: shell.has_mapping() and shell.overlay.visible, 3))
 
+    def test_restored_live_map_does_not_mask_failed_refit_or_poison_next_success(self):
+        shell = self.everyday()
+        window = shell.open_setup("screen")
+        window.flow.screen_phase = "running"
+        window.hide()
+        shell.controller.fit_failure = "The replacement failed its checks."
+        window.tick(time.monotonic_ns())
+        self.assertEqual(window.flow.screen_phase, "failed")
+        self.assertEqual(window.pages["screen"]["message"].text(), shell.controller.fit_failure)
+        self.assertEqual(window.next.text(), "Try again")
+        self.assertTrue(shell.has_mapping())
+        shell.controller.fit_failure = None
+        window.flow.screen_phase = "running"
+        window.tick(time.monotonic_ns())
+        self.assertEqual(window.flow.screen_phase, "passed")
+        self.assertEqual(window.pages["screen"]["message"].text(), "")
+
+    def test_final_capture_shows_all_completed_points_not_the_previous_index(self):
+        shell = self.shell(start=False)
+        self.addCleanup(shell.quit)
+        shell.controller.state["calibration"] = {
+            "stage": "validate", "collection": {"target": [10, 10], "phase": "captured", "completed": 10}}
+        shell._update_stage()
+        self.assertEqual(shell.stage.progress, 1.0)
+        self.assertIn("10 of 10", shell.stage.detail)
+
     def test_done_page_is_visible_after_running_hidden_and_hotkey_updates_settings(self):
         shell = self.everyday()
         window = shell.open_setup()
