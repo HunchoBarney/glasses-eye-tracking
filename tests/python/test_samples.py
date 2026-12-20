@@ -131,6 +131,13 @@ class SampleContractTests(unittest.TestCase):
         with self.assertRaises(SdkError):
             VirtualSource(self.api, [ReplayEvent(0, sample())], source_kind=SourceKind.LIVE)
 
+    def test_failed_backward_poll_does_not_resurrect_exhausted_source(self):
+        with VirtualSource(self.api, []) as source:
+            self.assertIsNone(source.poll(100))
+            with self.assertRaises(SdkError):
+                source.poll(99)
+            self.assertTrue(source.exhausted)
+
     def test_unsorted_and_repeated_sequences_are_rejected(self):
         for events in (
             [ReplayEvent(10, sample()), ReplayEvent(0, sample(1))],

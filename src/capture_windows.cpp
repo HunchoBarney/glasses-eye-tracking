@@ -283,6 +283,10 @@ public:
         try {
             const auto receipt = host_time();
             check(result);
+            if ((flags & MF_SOURCE_READERF_ERROR) != 0) {
+                state->fail(ET_PLATFORM_ERROR);
+                return S_OK;
+            }
             if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
                 state->fail(ET_DEVICE_NOT_FOUND);
                 return S_OK;
@@ -316,7 +320,9 @@ public:
             if (sample != nullptr) {
                 copy_sample(sample, state, owner, timestamp, receipt);
             }
-            request_next(owner);
+            if (!state->stop_requested) {
+                request_next(owner);
+            }
         } catch (const NativeError& error) {
             state->fail(error.status, platform_code(error.code));
         } catch (const std::bad_alloc&) {
@@ -449,6 +455,10 @@ class WindowsBackend final : public Backend {
             if (matches == 0) {
                 throw NativeError{HRESULT_FROM_WIN32(ERROR_NOT_FOUND), ET_DEVICE_NOT_FOUND};
             }
+            const auto name = utf8(attribute(devices.values[selected], MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME));
+            if (excluded_device(state_->config.device_id, name)) {
+                throw NativeError{E_ACCESSDENIED, ET_PERMISSION_DENIED};
+            }
             check(devices.values[selected]->ActivateObject(IID_PPV_ARGS(&source.source)));
             auto owner = std::make_shared<ReaderControl>();
             owner->state = state_;
@@ -487,7 +497,7 @@ class WindowsBackend final : public Backend {
                 const std::lock_guard lock(owner->mutex);
                 owner->active = false;
             }
-            if (SUCCEEDED(owner->reader->Flush(all_streams))) {
+            if (state_->stats().last_status == ET_OK && SUCCEEDED(owner->reader->Flush(all_streams))) {
                 std::unique_lock lock(owner->mutex);
                 owner->changed.wait_for(lock, std::chrono::seconds(2), [&] { return owner->flushed; });
             }

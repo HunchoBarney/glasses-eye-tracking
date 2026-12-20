@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import json
-import math
+import sys
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 from pathlib import Path
@@ -69,6 +69,18 @@ class _ImageView(ct.Structure):
         ("row_stride", ct.c_uint32),
         ("pixel_format", ct.c_uint32),
     ]
+
+    @classmethod
+    def from_pixels(cls, data, width, height, row_stride, pixel_format):
+        if type(data) is not bytes:
+            view = memoryview(data)
+            if not view.c_contiguous:
+                raise ValueError("Input image buffer must be contiguous")
+            data = view.tobytes()
+        result = cls(ct.sizeof(cls), ct.cast(data, ct.POINTER(ct.c_uint8)), len(data),
+                     width, height, row_stride, pixel_format)
+        result._pixels = data
+        return result
 
 
 class _ImageBuffer(ct.Structure):
@@ -221,21 +233,15 @@ class Sdk:
             PixelFormat.GRAY8: 1, PixelFormat.RGB24: 3, PixelFormat.BGR24: 3,
             PixelFormat.RGBA32: 4, PixelFormat.BGRA32: 4,
         }[pixel_format]
-        view = memoryview(data)
-        if not view.c_contiguous:
-            raise ValueError("Input image buffer must be contiguous")
-        payload = view.cast("B").tobytes()
         source_stride = _uint32(width * bytes_per_pixel if row_stride is None else row_stride,
                                 "row_stride")
+        source = _ImageView.from_pixels(data, width, height, source_stride, pixel_format)
         required = (height - 1) * source_stride + width * bytes_per_pixel
-        if source_stride < width * bytes_per_pixel or len(payload) < required:
+        if source_stride < width * bytes_per_pixel or source.data_size < required:
             raise ValueError("Input buffer or stride is too small for its declared image")
         output_width, output_height = self.dimensions(width, height, orientation)
         output_stride = _uint32(output_width * bytes_per_pixel, "output row_stride")
-        source_data = (ct.c_uint8 * len(payload)).from_buffer_copy(payload)
         output_data = (ct.c_uint8 * (output_stride * output_height))()
-        source = _ImageView(ct.sizeof(_ImageView), source_data, len(payload),
-                            width, height, source_stride, pixel_format)
         destination = _ImageBuffer(ct.sizeof(_ImageBuffer), output_data, len(output_data),
                                    output_width, output_height, output_stride, pixel_format)
         self._check(self._native.et_orient_image(
@@ -259,7 +265,10 @@ def load_camera_profile(path: str | Path) -> tuple[CameraConfig, ...]:
         payload = source.read(65537)
     if len(payload) > 65536:
         raise ValueError("Camera profile exceeds the 64 KiB limit")
-    document = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_object)
+    try:
+        document = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_object)
+    except RecursionError as error:
+        raise ValueError("Camera profile is too deeply nested") from error
     if not isinstance(document, dict):
         raise ValueError("Invalid profile fields")
     version = document.get("schema_version")
@@ -289,6 +298,8 @@ def load_camera_profile(path: str | Path) -> tuple[CameraConfig, ...]:
             raise ValueError("Unknown or duplicate camera role")
         if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
             raise ValueError("Camera device identities must be nonempty and unique")
+        if "\0" in identity or len(identity.encode("utf-8")) >= 1024:
+            raise ValueError("Camera device identities must fit the SDK UTF-8 device ID")
         identity_key = identity.casefold() if platform == "windows" else identity
         if identity_key in identities:
             raise ValueError("Camera device identities must be nonempty and unique")
@@ -307,7 +318,7 @@ def load_camera_profile(path: str | Path) -> tuple[CameraConfig, ...]:
             numeric = []
             for name in ("focal_x", "focal_y", "center_x", "center_y"):
                 value = values[name]
-                if (type(value) not in (int, float) or not math.isfinite(value)):
+                if type(value) not in (int, float) or not abs(value) <= sys.float_info.max:
                     raise ValueError("Camera intrinsics must be finite numbers")
                 numeric.append(float(value))
             if numeric[0] <= 0 or numeric[1] <= 0:

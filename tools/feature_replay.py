@@ -55,6 +55,8 @@ def main(argv=None):
     replay.add_argument("--table", action="store_true", help="Compact per-second table instead of every observation")
     replay.add_argument("--limit", type=int, help="Stop after this many observations")
     args = parser.parse_args(argv)
+    if args.command == "replay" and args.limit is not None and (args.limit < 0 or args.table):
+        parser.error("--limit needs a nonnegative count and cannot be combined with --table")
     try:
         if args.command == "summary":
             print(format_summary(summarize(args.log)))
@@ -70,6 +72,9 @@ def main(argv=None):
                          f"x={observation.point[0]:.4f} y={observation.point[1]:.4f}")
                 print(f"+{(observation.timestamp.value_ns - first) / 1e9:8.3f}s {role:9} "
                       f"seq={observation.sequence:<6} q={observation.quality:.2f} {point}")
+    except (TypeError, AttributeError, OverflowError) as error:
+        print(f"feature_replay: invalid feature log data: {error}", file=sys.stderr)
+        return 1
     except (OSError, ValueError) as error:
         print(f"feature_replay: {error}", file=sys.stderr)
         return 1

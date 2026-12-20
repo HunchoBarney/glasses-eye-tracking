@@ -156,6 +156,9 @@ void freshness() {
     expect(evaluate(nullptr, time_at(0), 100).state == ET_STATE_NO_DATA, "No data became gaze");
     expect(evaluate(&sample, time_at(100), 100).state == ET_STATE_VALID, "Boundary age rejected");
     sample.publish_time = time_at(101);
+    const auto unpublished = evaluate(&sample, time_at(100), 100);
+    expect(unpublished.state == ET_STATE_FUTURE && unpublished.age_valid == 1 && unpublished.age_ns == 100,
+           "An unpublished estimate became usable or lost its input age");
     const auto stale = evaluate(&sample, time_at(101), 100);
     expect(stale.state == ET_STATE_STALE && stale.age_valid == 1 && stale.age_ns == 101,
            "Recent publication concealed stale observations");

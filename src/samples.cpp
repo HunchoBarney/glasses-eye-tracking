@@ -189,7 +189,7 @@ et_status et_evaluate_gaze(
             result.state = ET_STATE_INVALID;
         } else if (!same_clock) {
             result.state = ET_STATE_CLOCK_MISMATCH;
-        } else if (future) {
+        } else if (future || (sample->publish_time.valid && sample->publish_time.value_ns > now->value_ns)) {
             result.state = ET_STATE_FUTURE;
         } else {
             result.state = result.age_ns <= max_age_ns ? ET_STATE_VALID : ET_STATE_STALE;
