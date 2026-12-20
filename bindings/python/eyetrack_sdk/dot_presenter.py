@@ -95,6 +95,10 @@ class DotPresenter:
     def has_point(self):
         return self._anchor is not None
 
+    @property
+    def confirming_move(self):
+        return self._pending_saccade
+
     def _px(self, a, b):
         return math.hypot((a[0] - b[0]) * self.surface_px[0], (a[1] - b[1]) * self.surface_px[1])
 

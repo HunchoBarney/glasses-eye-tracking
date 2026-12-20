@@ -135,6 +135,8 @@ class CalibrationSession:
         self.training_spreads = []
         self.hold_spreads = []
         self.probe_index = None
+        self._displaced = False
+        self.unfiltered_point = None
         self.validation_scatter = []
         self.eye_checks = ([], [])
         self.agreeing_samples = []
@@ -172,6 +174,10 @@ class CalibrationSession:
         self.eye_estimates, self.eye_estimates_ns = {}, None
         self._conflict_start = self._conflict_last = None
         self._conflict = False
+
+    @property
+    def mapping_suspect(self):
+        return self._displaced or self._conflict
 
     @property
     def target(self):
@@ -491,6 +497,7 @@ class CalibrationSession:
                 return
             if self.index == self.probe_index and self._slipped(center):
                 self.stage = "failed"
+                self._displaced = True
                 self.next_collect_at = None
                 self.message = ("The glasses moved on your face during calibration: the first point "
                                 "now reads differently. Settle them and start again.")
@@ -711,6 +718,7 @@ class CalibrationSession:
             calibration_id=self.calibration_id, mapping_id=self.calibration_id,
         )
         self.eye_estimates, self.eye_estimates_ns = {}, now.value_ns
+        self.unfiltered_point = None
         if self.stage != "live":
             return GazeSample(**base, invalid_reason=InvalidReason.NO_CALIBRATION)
         # pair is (right eye, left eye); either may be None, stale or
@@ -771,6 +779,7 @@ class CalibrationSession:
                 # The screen quad/homography is lost right now — hide, never guess.
                 return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
             point = mapped
+        self.unfiltered_point = point
         time_ns = sum(item[1].value_ns for item in predictions.values()) // len(predictions)
         if self._smoothed_ns is not None and not 0 < time_ns - self._smoothed_ns <= self.SMOOTHING_GAP_NS:
             self._smoother = _OneEuro(**self.SMOOTHING)

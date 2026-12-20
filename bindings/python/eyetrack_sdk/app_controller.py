@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import json
 import math
 from queue import Empty, Full, Queue
@@ -22,6 +22,17 @@ from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGE
 
 class CommandError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class _PreviousFit:
+    generation: int
+    store: object
+    fingerprint: dict
+    mapping: dict
+    offset: tuple
+    output_enabled: bool
+    output_mode: str
 
 
 class _DesktopSurface:
@@ -91,6 +102,7 @@ class AppController:
         self.calibration_store = calibration_store
         self._saved_calibration_id = None
         self._restore_key = None
+        self._previous_fit = self.fit_failure = None
         self.reference, self.dot_marker, self.fiducials = reference, dot_marker, fiducials
         self.all_screens = all_screens
         self.displays = ()
@@ -156,6 +168,7 @@ class AppController:
         self._closing_error = None
         self._last_dot = self._offscreen_since = None
         self._saved_calibration_id = self._restore_key = None
+        self._previous_fit = self.fit_failure = None
         self.gaze_offset = (0.0, 0.0)
         try:
             self.runtime = self.runtime_factory()
@@ -188,6 +201,7 @@ class AppController:
 
     def stop(self, *, restart=False):
         self._check_owner()
+        self._previous_fit = self.fit_failure = None
         self._restart = restart
         if not restart:
             self._retry_dot = None
@@ -228,18 +242,27 @@ class AppController:
             return
         previous = self.selected_display
         had_displays = bool(self.displays)
+        if had_displays and self.has_mapping:
+            self._previous_fit = self._remember_fit()
+        if self._active():
+            self.fit_failure = "The display layout changed during the fit. The new fit was stopped."
         self.displays = display_list
         self.selected_display = next(
             (item for item in display_list if previous and item.identity == previous.identity),
             display_list[0] if display_list else None)
         if had_displays:
             self._invalidate_mapping("The display layout changed. Set up screen gaze again.")
+        if display_list and self._previous_fit is not None:
+            self._restore_previous()
         self._publish()
 
     def _invalidate_mapping(self, message):
         self._retry_dot = None
         if self.runtime is not None:
-            self.runtime.cancel_calibration(message)
+            with self.runtime.lock:
+                if self._previous_fit is not None and self.runtime.session.mapping_suspect:
+                    self._previous_fit = None
+                self.runtime.cancel_calibration(message)
         self.calibration_display = None
         self.calibration_surface = None
         self.notice = message
@@ -345,6 +368,7 @@ class AppController:
                     raise CommandError("Desktop calibration is unavailable on this display.")
                 if self._active():
                     raise CommandError("Calibration is already running.")
+                previous_fit = self._remember_fit()
                 left = min(d.left for d in self.displays)
                 top = min(d.top for d in self.displays)
                 world = (command.get("world", True) is not False and
@@ -394,6 +418,11 @@ class AppController:
                         raise CommandError("Both pupils need fresh tracking before calibration can start.")
                     self.calibration_display = display
                     self.calibration_surface = surface
+                self.fit_failure = None
+                if previous_fit is not None:
+                    self._previous_fit = previous_fit
+                self._last_dot = self._dot_sequence = self._offscreen_since = None
+                self.dot_presenter.reset()
                 self.output_enabled, self.output_mode = True, "gaze"
                 self.reference.clear()
             elif action == "pause":
@@ -401,9 +430,12 @@ class AppController:
             elif action == "resume":
                 runtime.retry_target()
             elif action == "cancel":
-                runtime.cancel_calibration()
-                self.output_enabled = False
-                self._hide_markers()
+                if self._active():
+                    self.fit_failure = "Screen fit cancelled."
+                    runtime.cancel_calibration()
+                    self.output_enabled = False
+                    self._hide_markers()
+                    self._restore_previous()
             elif action == "collect":
                 if not runtime.collect():
                     raise CommandError("Wait for the marker to settle and both pupils to be tracked.")
@@ -468,29 +500,109 @@ class AppController:
     def _fingerprint(self, runtime, world, display):
         """The geometry a mapping depends on: which camera is each eye, its
         mounting, the capture mode and the screen layout it covers."""
+        roles = {"right_eye", "left_eye", "world"} if world else {"right_eye", "left_eye"}
         eyes = {config.role: [_device_key(config.device_instance_id, config.platform),
                               int(config.orientation)]
-                for config in runtime.profile if config.role in ("right_eye", "left_eye")}
+                for config in runtime.profile if config.role in roles}
         screen = ({"display": asdict(display)} if world else
                   {"displays": [asdict(item) for item in self.displays]})
+        if getattr(runtime, "detector", "v9") != "v9":
+            screen["detector"] = runtime.detector
         return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": world, **screen}
+
+    def _remember_fit(self):
+        runtime = self.runtime
+        if self.calibration_display is None or not self.has_mapping:
+            return None
+        with runtime.lock:
+            mapping = runtime.export_calibration()
+            if mapping is None or not runtime.assignment_confirmed or runtime.session.mapping_suspect:
+                return None
+            fingerprint = self._fingerprint(runtime, mapping["world_mode"], self.calibration_display)
+            return _PreviousFit(runtime.generation, self.calibration_store, fingerprint, mapping,
+                                self.gaze_offset, self.output_enabled, self.output_mode)
+
+    def _connections_unchanged(self):
+        try:
+            self.runtime.check_camera_connections()
+        except (OSError, RuntimeError) as error:
+            self.notice = str(error)
+            return False
+        return True
+
+    def _restore_previous(self):
+        previous, runtime = self._previous_fit, self.runtime
+        if previous is None or runtime is None:
+            return
+        display = self._matching_display(previous.fingerprint, previous.mapping)
+        if display is not None and not self._connections_unchanged():
+            self._previous_fit = None
+            return
+        with runtime.lock:
+            if (self.connection_state != "connected" or not runtime.ready or runtime.error or
+                    not runtime.assignment_confirmed or runtime.stop_event.is_set() or
+                    previous.generation != runtime.generation or previous.store is not self.calibration_store or
+                    runtime.session.mapping_suspect):
+                self._previous_fit = None
+                return
+            if display is None:
+                return
+            self._previous_fit = None
+            if runtime.session.stage == "failed":
+                runtime.cancel_calibration(self.fit_failure)
+            if not runtime.restore_calibration(previous.mapping):
+                return
+        self._install_mapping(previous.mapping, display, previous.offset)
+        self.output_enabled, self.output_mode = previous.output_enabled, previous.output_mode
+        self.notice = "Restored the previous checked screen fit."
+
+    def _matching_display(self, fingerprint, mapping):
+        world = bool(mapping.get("world_mode"))
+        if world and self.fiducials is None:
+            return None
+        candidates = self.displays if world else (self.selected_display,)
+        return next((item for item in candidates if item is not None and
+                     fingerprint == self._fingerprint(self.runtime, world, item)), None)
+
+    def _install_mapping(self, mapping, display, offset):
+        self.calibration_display = display
+        self.calibration_surface = display if mapping["world_mode"] else _DesktopSurface(self.displays)
+        self._saved_calibration_id = mapping["calibration_id"]
+        self.gaze_offset = offset
+        self._last_dot = self._dot_sequence = self._offscreen_since = None
+        self.dot_presenter.reset()
 
     def _sync_saved_mapping(self):
         """Save a newly checked mapping; restore the saved one on a fresh session."""
         runtime = self.runtime
-        if (self.calibration_store is None or runtime is None or self.connection_state != "connected" or
-                not getattr(runtime, "assignment_confirmed", True)):
+        if runtime is None or self.connection_state != "connected":
             return
         with runtime.lock:
             stage, calibration_id = runtime.session.stage, runtime.session.calibration_id
+            if not getattr(runtime, "assignment_confirmed", True):
+                self._previous_fit = None
+                return
+            failed = stage == "failed" and self.fit_failure is None
+            if failed:
+                self.fit_failure = runtime.session.message
+                if runtime.session.mapping_suspect:
+                    self._previous_fit = None
+        if failed:
+            self._restore_previous()
+            self._publish()
+            return
         if stage == "live":
+            self._previous_fit = None
             if calibration_id == self._saved_calibration_id or self.calibration_display is None:
+                return
+            self.gaze_offset = (0.0, 0.0)
+            if self.calibration_store is None:
+                self._saved_calibration_id = calibration_id
                 return
             mapping = runtime.export_calibration()
             if mapping is None:
                 return
             fingerprint = self._fingerprint(runtime, mapping["world_mode"], self.calibration_display)
-            self.gaze_offset = (0.0, 0.0)
             try:
                 self.calibration_store.save(fingerprint, json_safe(mapping))
             except OSError as error:
@@ -498,26 +610,19 @@ class AppController:
             self._saved_calibration_id = calibration_id
             return
         key = (self.runtime_id, self.displays)
-        if stage != "align" or key == self._restore_key:
+        if (stage != "align" or key == self._restore_key or self.calibration_store is None or
+                self._saved_calibration_id is not None or self.fit_failure is not None):
             return
         self._restore_key = key
         saved = self.calibration_store.load()
         if saved is None:
             return
         fingerprint, mapping = saved
-        world = bool(mapping.get("world_mode"))
-        display = (next((item for item in self.displays
-                         if fingerprint == self._fingerprint(runtime, True, item)), None)
-                   if world else self.selected_display)
-        if (display is None or (world and self.fiducials is None) or
-                fingerprint != self._fingerprint(runtime, world, display) or
-                not runtime.restore_calibration(mapping)):
+        display = self._matching_display(fingerprint, mapping)
+        if display is None or not self._connections_unchanged() or not runtime.restore_calibration(mapping):
             return
-        self.calibration_display = display
-        self.calibration_surface = display if world else _DesktopSurface(self.displays)
-        self._saved_calibration_id = mapping.get("calibration_id")
         offset = getattr(self.calibration_store, "offset", None)
-        self.gaze_offset = offset() if offset else (0.0, 0.0)
+        self._install_mapping(mapping, display, offset() if offset else (0.0, 0.0))
         self.output_enabled, self.output_mode = True, "gaze"
         self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         self._publish()
@@ -796,6 +901,7 @@ class AppController:
         self._check_owner()
         self.calibration_store = store
         self._saved_calibration_id = self._restore_key = None
+        self._previous_fit = self.fit_failure = None
         self.gaze_offset = (0.0, 0.0)
         if self.runtime is not None:
             reset = getattr(self.runtime, "reset", self.runtime.cancel_calibration)
@@ -811,8 +917,7 @@ class AppController:
     GAZE_POINT_MAX_AGE_NS = DotPresenter.HOLD_NS
 
     def gaze_pixel(self):
-        """Desktop pixel where the dot shows the gaze now, or None when it
-        is not following the eyes (lost, parked, error, no mapping)."""
+        """Unclamped gaze pixel, only while both the estimate and dot are on the same screen."""
         runtime = self.runtime
         if (self._last_dot is None or runtime is None or self.connection_state != "connected" or
                 not self.output_enabled or self.output_mode != "gaze" or self.calibration_display is None):
@@ -828,9 +933,27 @@ class AppController:
             now = runtime.capture_api.now()
             if not now.valid or not 0 <= now.value_ns - stamp <= self.GAZE_POINT_MAX_AGE_NS:
                 return None
-            if runtime.session.source_kind == SourceKind.LIVE and runtime.dot.render(now).point is None:
+            surface = self.calibration_surface
+            shown = surface.point(view.point) if surface else None
+            if shown is None or runtime.session.unfiltered_point is None:
                 return None
-            return pixel
+            estimates = [runtime.session.unfiltered_point]
+            if runtime.session.source_kind == SourceKind.LIVE:
+                sample = runtime.dot.last_valid_sample
+                point = runtime.dot.render(now).point
+                if (point is None or sample is None or sample.sequence != runtime.session.sequence or
+                        sample.calibration_id != runtime.session.calibration_id or
+                        now.value_ns - sample.sample_time.value_ns > self.GAZE_POINT_MAX_AGE_NS):
+                    return None
+                estimates.append(point)
+            elif runtime.session.source_kind != SourceKind.SIMULATED:
+                return None
+            for estimate in estimates:
+                corrected = tuple(value + delta for value, delta in zip(estimate, self.gaze_offset))
+                current = surface.point(corrected)
+                if current is None or not any(d.contains(current) and d.contains(shown) for d in self.displays):
+                    return None
+            return shown
 
     MAX_OFFSET = 0.35
 
@@ -838,13 +961,14 @@ class AppController:
         """The wearer looks at the mouse pointer and presses: shift the dot so
         the current gaze lands on the pointer. Returns the new offset."""
         self._check_owner()
-        if self.gaze_pixel() is None:
+        if self.gaze_pixel() is None or self.dot_presenter.confirming_move:
             raise CommandError("EyeTrack can't see your eyes right now. Look at the pointer and try again.")
         view = self._last_dot[0]
         world_mode = self._dot_frame[0]
         target = (display_normalized(self.calibration_display, pointer) if world_mode else
                   virtual_normalized(self.displays, pointer))
-        if target is None or view.point is None:
+        screens = (self.calibration_display,) if world_mode else self.displays
+        if target is None or view.point is None or not any(d.contains(pointer) for d in screens):
             raise CommandError("The pointer is outside the screens EyeTrack knows.")
         offset = (self.gaze_offset[0] + target[0] - view.point[0],
                   self.gaze_offset[1] + target[1] - view.point[1])
@@ -852,6 +976,8 @@ class AppController:
             raise CommandError("That is too far from where EyeTrack sees your gaze. "
                                "Look right at the pointer and press again.")
         self.gaze_offset = offset
+        self._last_dot = self._dot_sequence = None
+        self.dot_presenter.reset()
         self._publish()
         return offset
 
