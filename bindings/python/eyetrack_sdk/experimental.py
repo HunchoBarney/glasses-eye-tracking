@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from . import Orientation, PixelFormat, Sdk, _ImageView, _Point
 from .samples import _integer
 
+_DETECTOR_VERSION = 9
+
 
 class _Roi(ct.Structure):
     _fields_ = [(name, ct.c_uint32) for name in ("struct_size", "x", "y", "width", "height")]
@@ -50,7 +52,7 @@ class EyeFeature:
     angle_radians: float
     edge_support: float
     fit_residual_pixels: float
-    algorithm_version: int = 9
+    algorithm_version: int = _DETECTOR_VERSION
 
     @classmethod
     def missing(cls):
@@ -94,6 +96,10 @@ class ExperimentalApi:
         sdk._bind("et_fit_calibration", [ct.POINTER(_CalibrationPoint), ct.c_uint32,
                                          ct.POINTER(_Model)], ct.c_uint32)
         sdk._bind("et_predict_calibration", [ct.POINTER(_Model), _Point, ct.POINTER(_Point)], ct.c_uint32)
+        self.detector_version = self.detect(bytes(256), 16, 16, 16, PixelFormat.GRAY8).algorithm_version
+        if self.detector_version != _DETECTOR_VERSION:
+            raise RuntimeError(f"Native pupil detector v{self.detector_version} does not match these bindings. "
+                               "Rebuild the SDK with tools/verify.py --configuration Release.")
 
     def detect(self, data: bytes, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
                orientation: Orientation = Orientation.IDENTITY,
@@ -111,9 +117,7 @@ class ExperimentalApi:
             oriented_width, oriented_height = self.sdk.dimensions(width, height, orientation)
             roi = (0, 0, oriented_width, oriented_height)
         region = _Roi(ct.sizeof(_Roi), *(_integer(value, 32) for value in roi))
-        buffer = (ct.c_uint8 * len(data)).from_buffer_copy(data)
-        view = _ImageView(ct.sizeof(_ImageView), buffer, len(data), width, height,
-                          row_stride, PixelFormat(pixel_format))
+        view = _ImageView.from_pixels(data, width, height, row_stride, PixelFormat(pixel_format))
         feature = _Feature()
         feature.struct_size = ct.sizeof(feature)
         if prior is None:
@@ -135,7 +139,9 @@ class ExperimentalApi:
     def fit(self, points) -> CalibrationModel:
         if not 9 <= len(points) <= 4096:
             raise ValueError("Calibration requires 9 to 4096 observations")
-        values = (_CalibrationPoint * len(points))(*(_CalibrationPoint(*point) for point in points))
+        values = (_CalibrationPoint * len(points))()
+        for index, (x, y, target_x, target_y) in enumerate(points):
+            values[index] = _CalibrationPoint(x, y, target_x, target_y)
         model = _Model()
         model.struct_size = ct.sizeof(model)
         self.sdk._check(self.sdk._native.et_fit_calibration(values, len(points), ct.byref(model)))

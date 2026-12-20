@@ -7,7 +7,7 @@ import weakref
 from dataclasses import dataclass
 
 from . import PixelFormat, Sdk, SdkError, _ImageBuffer
-from .samples import CameraRole, FrameMetadata, Timestamp, _FrameMetadata, _Timestamp, _integer
+from .samples import CameraRole, FrameMetadata, Timestamp, _FrameMetadata, _Timestamp, _check_sample_abi, _integer
 
 
 class _CameraInfo(ct.Structure):
@@ -96,6 +96,7 @@ class CapturedFrame:
 class CaptureApi:
     def __init__(self, sdk: Sdk):
         self.sdk = sdk
+        _check_sample_abi(sdk)
         sdk._bind("et_get_capture_abi_info", [ct.POINTER(_AbiInfo)], ct.c_uint32)
         info = _AbiInfo()
         info.struct_size = ct.sizeof(info)
@@ -203,6 +204,11 @@ class CameraCapture:
                 ct.byref(skipped), _integer(timeout_ms, 32))
             if status in (8, 17):
                 return None
+            if status:
+                stats = self.stats()
+                if stats.last_status == status and stats.platform_code:
+                    message = self._api.sdk._native.et_status_message(status).decode("utf-8")
+                    raise SdkError(status, f"{message} (platform code 0x{stats.platform_code:08x})")
             self._api.sdk._check(status)
             return CapturedFrame(bytes(self._buffer), FrameMetadata._from_native(metadata),
                                   self.info.row_stride, skipped.value)

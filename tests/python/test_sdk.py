@@ -137,6 +137,7 @@ class NativeBindingTests(unittest.TestCase):
         )
         document = json.loads(result.stdout)
         self.assertFalse(document["cameras_opened"])
+        self.assertEqual(document["detector_version"], 9)
         self.assertFalse(document["features"]["gaze_estimation"])
 
 
@@ -171,6 +172,20 @@ class CameraProfileTests(unittest.TestCase):
     def test_duplicate_device_identity_rejected(self):
         document = self.document()
         document["cameras"][1]["device_instance_id"] = "RIGHT-DEVICE"
+        with self.assertRaises(ValueError):
+            self.load(document)
+
+    def test_profile_rejects_identities_that_cannot_be_opened(self):
+        for identity in ("camera\0suffix", "é" * 512, "\ud800"):
+            document = self.document()
+            document["cameras"][0]["device_instance_id"] = identity
+            with self.assertRaises(ValueError):
+                self.load(document)
+
+    def test_intrinsics_outside_native_double_range_are_bad_configuration(self):
+        document = self.document()
+        document.update(schema_version=3, platform="windows")
+        document["cameras"][0]["intrinsics"] = dict(focal_x=10**400, focal_y=1, center_x=0, center_y=0)
         with self.assertRaises(ValueError):
             self.load(document)
 
@@ -319,6 +334,20 @@ class CameraAssignmentTests(unittest.TestCase):
         self.arrivals[self.right] = None
         self.confirm()
         self.assertFalse(self.make_settings().begin_session()[2])
+
+    def test_deferred_discovery_still_reads_fresh_arrivals_and_confirmation(self):
+        self.confirm()
+        self.settings.enumerate_cameras = lambda: self.fail("enumeration belongs to the worker")
+        profile, connections, confirmed = self.settings.begin_session(refresh=False)
+        self.assertTrue(confirmed)
+        self.assertEqual(profile, self.settings.profile)
+        self.arrivals[self.right] = "101"
+        self.assertFalse(self.settings.begin_session(refresh=False)[2])
+        with self.assertRaises(ValueError):
+            self.settings.confirm(profile, connections)
+        self.arrivals[self.right] = "100"
+        self.settings.state_path.unlink()
+        self.assertFalse(self.settings.begin_session(refresh=False)[2])
 
     def test_swap_persists_sources_keeps_mounted_rotations_and_moves_sensor_intrinsics(self):
         self.confirm()

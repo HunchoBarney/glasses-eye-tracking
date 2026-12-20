@@ -295,7 +295,7 @@ class TrayApp(QObject):
         settings = self.camera_settings
         if settings is None:
             raise RuntimeError("No camera profile yet. Run setup.")
-        current, connections, confirmed = settings.begin_session()
+        current, connections, confirmed = settings.begin_session(refresh=self.sim is not None)
         if self.sim is not None:
             from ..sim import SimRuntime
             api = None
@@ -317,6 +317,7 @@ class TrayApp(QObject):
                 path = path.with_name(f"{path.stem}-{self._feature_sessions}{path.suffix}")
             feature_log = FeatureRecorder(path)
         return TrackingRuntime(self._sdk(), current, eye_mode=settings.eye_mode, assignment_confirmed=confirmed,
+                               eye_only=True, refresh_cameras=settings.refresh,
                                camera_connections=connections,
                                connection_check=lambda: settings.connections(current) == connections,
                                feature_log=feature_log, detector=self.detector)

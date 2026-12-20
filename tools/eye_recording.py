@@ -17,7 +17,7 @@ import importlib.util
 import json
 import math
 import os
-import shutil
+import stat
 import statistics
 import sys
 import threading
@@ -52,14 +52,32 @@ def default_output():
     return base / "EyeTrack" / "recordings" / datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-def check_output_dir(path):
-    """Resolve an output folder, refusing the repo, any git checkout, Capy drives and non-empty folders."""
-    path = Path(path).expanduser().resolve()
+def _local_folder(path):
+    path = Path(path).expanduser().absolute()
+    if os.name == "nt":
+        import ctypes
+
+        if path.drive.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(path.anchor) == 4:
+            raise ValueError("Recordings must stay on a local drive")
+    path = path.resolve()
+    if path.drive.startswith("\\\\"):
+        raise ValueError("Recordings must stay on a local drive")
+    sync_roots = {Path(os.environ[key]).resolve() for key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+                  if os.environ.get(key)}
     for parent in (path, *path.parents):
         if (parent / ".git").exists() or parent == REPO.resolve():
             raise ValueError(f"Refusing {path}: recordings must stay outside the repository ({parent})")
-        if parent.name == "drive" and parent.parent.name == ".capy":
+        name = parent.name.casefold()
+        if name in ("drive", "artifacts") and parent.parent.name.casefold() == ".capy":
             raise ValueError(f"Refusing {path}: recordings must never go into a Capy drive folder")
+        if (parent in sync_roots or name in ("onedrive", "dropbox", "google drive", "iclouddrive")
+                or name.startswith("onedrive - ")):
+            raise ValueError(f"Refusing {path}: recordings must stay outside synced folders")
+    return path
+
+
+def check_output_dir(path):
+    path = _local_folder(path)
     if path.exists():
         if not path.is_dir():
             raise ValueError(f"{path} is not a folder")
@@ -68,20 +86,42 @@ def check_output_dir(path):
     return path
 
 
+def _linked(path):
+    return path.is_symlink() or (os.name == "nt" and path.exists() and
+                                 bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
 def load_manifest(folder):
-    path = Path(folder) / MANIFEST
+    folder = Path(folder)
+    path = folder / MANIFEST
+    if any(_linked(item) for item in (folder, path, folder / "frames", folder / LABELS)):
+        raise ValueError("Refusing links in recording")
     if not path.is_file():
         raise ValueError(f"{folder} has no {MANIFEST} written by this tool")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("kind") != KIND or manifest.get("version") != 1:
+    if (not isinstance(manifest, dict) or manifest.get("kind") != KIND or manifest.get("version") != 1
+            or not isinstance(manifest.get("frames"), list) or not isinstance(manifest.get("complete"), bool)):
         raise ValueError(f"{path} was not written by this tool")
+    for item in manifest["frames"]:
+        if (not isinstance(item, dict) or item.get("role") not in tuple(EYE_ROLES)
+                or type(item.get("sequence")) is not int or not 0 <= item["sequence"] < 2**64
+                or type(item.get("t_ns")) is not int
+                or item.get("file") != f"frames/{item['role']}_{item['sequence']:08d}.png"
+                or _linked(folder / item["file"])):
+            raise ValueError(f"Invalid frame in {path}")
     return manifest
 
 
 def _write_json(path, document):
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(document, indent=1), encoding="utf-8")
-    os.replace(temporary, path)
+    stream = temporary.open("x", encoding="utf-8")
+    try:
+        with stream:
+            json.dump(document, stream, indent=1)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
@@ -100,7 +140,8 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                 "detector": name, "every": every, "seconds": seconds, "features": FEATURES,
                 "complete": False, "eyes": {}, "frames": [], "stats": {}}
     manifest_path = out / MANIFEST
-    _write_json(manifest_path, manifest)
+    with manifest_path.open("x", encoding="utf-8") as stream:
+        json.dump(manifest, stream, indent=1)
     recorder = FeatureRecorder(out / FEATURES, {"detector": name})
     stop, lock, failures = threading.Event(), threading.Lock(), []
     stats = {role: {"frames": 0, "saved": 0, "errors": 0} for role in eyes}
@@ -114,6 +155,8 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                 if frame is None:
                     continue
                 metadata = frame.metadata
+                if metadata.camera_role != EYE_ROLES[role] or metadata.source_kind != source_kind:
+                    raise RuntimeError("Unexpected frame source or camera role")
                 result = tracker.process(frame, api.now())
                 recorder.record(role, sequence=metadata.sequence, timestamp=metadata.received_time,
                                 source_kind=metadata.source_kind, detector=name, feature=result.feature,
@@ -129,8 +172,8 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                 if not encoded:
                     raise RuntimeError("PNG encoding failed")
                 relative = f"frames/{role}_{metadata.sequence:08d}.png"
-                (out / "frames").mkdir(exist_ok=True)
-                (out / relative).write_bytes(png.tobytes())
+                with (out / relative).open("xb") as stream:
+                    stream.write(png)
                 with lock:
                     stats[role]["saved"] += 1
                     manifest["frames"].append({
@@ -144,6 +187,7 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
             stop.set()
 
     try:
+        (out / "frames").mkdir()
         with ExitStack() as stack:
             captures = {role: stack.enter_context(open_capture(role)) for role in EYE_ROLES}
             for role, capture in captures.items():
@@ -154,16 +198,25 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                 recorder.set_stream(role, width=width, height=height, orientation=eyes[role], camera_role=role)
             workers = [threading.Thread(target=work, args=(role, capture, eyes[role]), name=f"record-{role}")
                        for role, capture in captures.items()]
-            for worker in workers:
-                worker.start()
             try:
+                for worker in workers:
+                    worker.start()
                 stop.wait(seconds)
             finally:
                 stop.set()
                 for worker in workers:
-                    worker.join()
+                    if worker.ident is not None:
+                        worker.join()
+        for role in eyes:
+            if not stats[role]["saved"]:
+                failures.append(f"{role}: no frames saved")
+    except BaseException:
+        failures.append("Recording interrupted")
+        raise
     finally:
         recorder.close()
+        if recorder.write_errors or recorder.dropped_rows:
+            failures.append("Feature log could not be written completely")
         manifest["frames"].sort(key=lambda item: (item["t_ns"], item["role"]))
         manifest["stats"] = {**stats, "feature_write_errors": recorder.write_errors,
                              "feature_rows_dropped": recorder.dropped_rows}
@@ -365,19 +418,22 @@ def bench(folder, sdk, pure_threshold=None):
     """Run v9 and pure on the labelled frames; returns (table text, per-frame records)."""
     helpers = _load_bench_helpers()
     folder = Path(folder)
-    load_manifest(folder)
+    manifest = load_manifest(folder)
     labels = LabelStore(folder).labels
     names = ("v9", "pure")
     pure = PureDetector(threshold=0.0)
     detectors = {"v9": make_detector("v9", ExperimentalApi(sdk)), "pure": pure}
     threshold = PureDetector().threshold if pure_threshold is None else pure_threshold
     records, skipped = [], 0
-    for entry in sorted(load_manifest(folder)["frames"], key=lambda item: (item["t_ns"], item["role"])):
+    for entry in sorted(manifest["frames"], key=lambda item: (item["t_ns"], item["role"])):
         label = labels.get(entry["file"])
         if label is None or label["status"] == "skipped":
             skipped += 1
             continue
-        gray = cv2.imdecode(np.fromfile(str(folder / entry["file"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+        encoded = np.fromfile(str(folder / entry["file"]), np.uint8)
+        gray = cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE) if encoded.size else None
+        if gray is None:
+            raise ValueError(f"Cannot decode {entry['file']}")
         height, width = gray.shape
         data = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR).tobytes()
         ellipse = label.get("ellipse")
@@ -406,10 +462,30 @@ def bench(folder, sdk, pure_threshold=None):
 
 def delete_recording(folder):
     folder = Path(folder)
-    if folder.is_symlink():
+    if _linked(folder):
         raise ValueError("Refusing to delete a link")
-    load_manifest(folder)
-    shutil.rmtree(folder)
+    folder = _local_folder(folder)
+    manifest = load_manifest(folder)
+    frames = folder / "frames"
+    files = []
+    for path in folder.iterdir():
+        if path == frames and path.is_dir():
+            listed = {entry["file"] for entry in manifest["frames"]}
+            for frame in frames.iterdir():
+                if _linked(frame) or not frame.is_file() or f"frames/{frame.name}" not in listed:
+                    raise ValueError(f"Refusing to remove unexpected file: {frame}")
+                files.append(frame)
+        elif path.name in (LABELS, FEATURES, MANIFEST) and path.is_file() and not _linked(path):
+            if path.name != MANIFEST:
+                files.append(path)
+        else:
+            raise ValueError(f"Refusing to remove unexpected file: {path}")
+    for path in files:
+        path.unlink()
+    if frames.exists():
+        frames.rmdir()
+    (folder / MANIFEST).unlink()
+    folder.rmdir()
 
 
 def _hardware_opener(sdk, profile):
@@ -458,8 +534,13 @@ def main(argv=None):
             sdk = Sdk(args.library)
             opener, eyes = _hardware_opener(sdk, profile)
             print(f"Recording both eye cameras for {args.seconds:g} s into {out}", flush=True)
-            manifest = record(out, sdk=sdk, eyes=eyes, open_capture=opener, seconds=args.seconds,
-                              every=args.every, detector=args.detector)
+            try:
+                manifest = record(out, sdk=sdk, eyes=eyes, open_capture=opener, seconds=args.seconds,
+                                  every=args.every, detector=args.detector)
+            except BaseException:
+                if (out / MANIFEST).exists():
+                    print(REMINDER.format(folder=out), file=sys.stderr)
+                raise
             print(json.dumps(manifest["stats"]))
             print(f"Saved {len(manifest['frames'])} frames and {FEATURES}.")
             print(REMINDER.format(folder=out))

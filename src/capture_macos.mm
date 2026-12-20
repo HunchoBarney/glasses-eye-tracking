@@ -230,6 +230,10 @@ class MacBackend final : public Backend {
                 if (device == nil) {
                     throw NativeError{ET_DEVICE_NOT_FOUND};
                 }
+                const auto* name = device.localizedName.UTF8String;
+                if (name == nullptr || excluded_device(state_->config.device_id, name)) {
+                    throw NativeError{ET_PERMISSION_DENIED};
+                }
                 if (device.transportType != UINT32_C(0x75736220)) {
                     throw NativeError{ET_NOT_SUPPORTED};
                 }

@@ -98,7 +98,7 @@ if(BUILD_TESTING)
         replay_errors concurrent_reads)
         add_test(NAME samples.${case} COMMAND samples_tests ${case})
     endforeach()
-    foreach(case rows ownership latest buffers failure timing overflow)
+    foreach(case rows ownership latest buffers failure selection timing overflow)
         add_test(NAME capture.${case} COMMAND capture_tests ${case})
     endforeach()
 

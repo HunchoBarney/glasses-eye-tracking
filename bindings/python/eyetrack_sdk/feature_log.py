@@ -63,10 +63,13 @@ class FeatureRecorder:
         _check_metadata(metadata)
         if flush_rows < 1 or max_buffered < flush_rows:
             raise ValueError("Buffer limits must satisfy 1 <= flush_rows <= max_buffered")
+        streams = metadata.pop("streams", {})
+        if not isinstance(streams, dict):
+            raise ValueError("Feature log streams must be a dictionary")
+        self._streams = dict(streams)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("x", encoding="utf-8", newline="\n")
-        self._streams = dict(metadata.pop("streams", {}) or {})
         self._metadata = metadata
         self._detector = metadata.get("detector")
         self._lock = threading.Lock()
@@ -100,6 +103,8 @@ class FeatureRecorder:
                 "angle": _number(feature.angle_radians), "conf": _number(confidence) or 0.0,
                 "state": str(state), "reason": None if reason is None else str(reason),
             }
+            if row["valid"] and (row["x"] is None or row["y"] is None):
+                raise ValueError("Missing pupil position")
             line = json.dumps(row, separators=(",", ":"), allow_nan=False)
         except Exception:
             with self._lock:
@@ -182,6 +187,8 @@ def _validate_row(row, line_number):
             raise ValueError(f"Feature log line {line_number}: invalid {name}")
     if row["role"] not in ROLES:
         raise ValueError(f"Feature log line {line_number}: unknown role {row['role']!r}")
+    if row["valid"] and (row["x"] is None or row["y"] is None):
+        raise ValueError(f"Feature log line {line_number}: missing pupil position")
 
 
 def read_feature_log(path):
@@ -216,12 +223,17 @@ def replay_observations(path):
     """Yield (role, EyeObservation) in timestamp order with REPLAY provenance."""
     log = read_feature_log(path)
     streams = log.header.get("streams", {})
+    if not isinstance(streams, dict):
+        raise ValueError("Feature log streams must be a dictionary")
     for row in sorted(log.rows, key=lambda item: item["t_ns"]):
         point = None
         if row["valid"]:
             stream = streams.get(row["role"])
-            if not stream or stream.get("width", 0) < 2 or stream.get("height", 0) < 2:
+            if not isinstance(stream, dict) or any(
+                    type(stream.get(key)) is not int or stream[key] < 2 for key in ("width", "height")):
                 raise ValueError(f"Feature log has no image size for {row['role']}")
+            if not (0 <= row["x"] <= stream["width"] - 1 and 0 <= row["y"] <= stream["height"] - 1):
+                raise ValueError(f"Feature log pupil position is outside {row['role']}")
             point = (row["x"] / (stream["width"] - 1), row["y"] / (stream["height"] - 1))
         yield row["role"], EyeObservation(
             row["seq"], Timestamp(row["t_ns"], row["clock_id"] or 1, ClockDomain.REPLAY, True),

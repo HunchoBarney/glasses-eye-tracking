@@ -96,6 +96,11 @@ class OutputFolderTests(Base):
     def test_default_location_is_under_local_app_data(self):
         self.assertIn(str(Path("EyeTrack") / "recordings"), str(tool.default_output()))
 
+    def test_known_synced_locations_are_not_recording_destinations(self):
+        for name in ("OneDrive", "OneDrive - Company", "Dropbox", ".CaPy/DRIVE", ".capy/artifacts"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                tool.check_output_dir(self.root / name / "recording")
+
     def test_record_refuses_a_bad_folder_before_opening_any_camera(self):
         opened = []
         eyes = {"right_eye": Orientation.IDENTITY, "left_eye": Orientation.IDENTITY}
@@ -109,6 +114,20 @@ class OutputFolderTests(Base):
 
 
 class RecordTests(Base):
+    def test_open_failure_and_empty_streams_never_claim_success(self):
+        def fail(role):
+            raise RuntimeError("fixture open failure")
+
+        idle = contextlib.nullcontext(SimpleNamespace(
+            info=SimpleNamespace(width=WIDTH, height=HEIGHT), read=lambda timeout_ms: time.sleep(timeout_ms / 1000)))
+        for opener, reason in ((fail, "open failure"), (lambda role: idle, "no frames")):
+            out = self.root / "rec"
+            with self.assertRaisesRegex(RuntimeError, reason):
+                tool.record(out, sdk=self.sdk, eyes=dict.fromkeys(tool.EYE_ROLES, Orientation.IDENTITY),
+                            open_capture=opener, seconds=0.05, source_kind=SourceKind.SIMULATED)
+            self.assertFalse(tool.load_manifest(out)["complete"])
+            tool.delete_recording(out)
+
     def record(self, out, *, every=3, seconds=0.6, fail_role=None, opened=None):
         api = CaptureApi(self.sdk)
         roles = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE}
@@ -264,6 +283,34 @@ def write_recording(out, items):
 
 
 class BenchAndDeleteTests(Base):
+    def test_delete_refuses_unrelated_content_before_removing_anything(self):
+        out = self.root / "rec"
+        entries = write_recording(out, [(eye_image(), "right_eye")])
+        for relative in ("notes.txt", "frames/notes.txt", "frames/left_eye_00000002.png"):
+            extra = out / relative
+            extra.write_text("keep me")
+            with self.assertRaises(ValueError):
+                tool.delete_recording(out)
+            self.assertTrue((out / entries[0]["file"]).is_file())
+            self.assertEqual(extra.read_text(), "keep me")
+            extra.unlink()
+        manifest = tool.load_manifest(out)
+        manifest["complete"] = False
+        manifest["frames"] = []
+        tool._write_json(out / tool.MANIFEST, manifest)
+        with self.assertRaises(ValueError):
+            tool.delete_recording(out)
+        self.assertTrue((out / entries[0]["file"]).exists())
+
+    def test_manifest_frame_paths_must_match_the_eye_and_sequence(self):
+        out = self.root / "rec"
+        write_recording(out, [(eye_image(), "right_eye")])
+        manifest = tool.load_manifest(out)
+        manifest["frames"][0]["file"] = "../elsewhere.png"
+        tool._write_json(out / tool.MANIFEST, manifest)
+        with self.assertRaisesRegex(ValueError, "Invalid frame"):
+            tool.load_manifest(out)
+
     def test_bench_scores_labelled_frames_and_counts_no_pupil_detections_as_wrong_place(self):
         out = self.root / "rec"
         frames = write_recording(out, [(eye_image(), "right_eye"), (eye_image(center=None), "right_eye"),
