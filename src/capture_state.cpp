@@ -1,5 +1,6 @@
 #include "capture_internal.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -33,6 +34,20 @@ bool valid_config(const et_capture_config& config) noexcept {
            std::memchr(config.device_id, '\0', sizeof(config.device_id)) != nullptr;
 }
 
+bool excluded_device(std::string_view id, std::string_view name) noexcept {
+    constexpr std::string_view blocked = "obsbot";
+    for (const auto text : {id, name}) {
+        const auto match = std::search(text.begin(), text.end(), blocked.begin(), blocked.end(),
+            [](char c, char expected) {
+                return c == expected || c == expected - 'a' + 'A';
+            });
+        if (match != text.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 State::State(const et_capture_config& input, uint32_t kind) : config(input), source_kind(kind) {
     info.struct_size = sizeof(info);
     info.width = input.width;
@@ -52,6 +67,7 @@ void State::fail(et_status status, uint64_t code) noexcept {
         error = status;
         platform_code = code;
     }
+    stop_requested = true;
     running = false;
     changed.notify_all();
 }
@@ -66,6 +82,9 @@ void State::stop() noexcept {
 
 void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
                          et_timestamp source_time, et_timestamp received_time) {
+    if (stop_requested) {
+        return;
+    }
     if (top_row == nullptr || stride == std::numeric_limits<ptrdiff_t>::min() ||
         static_cast<uint64_t>(stride < 0 ? -stride : stride) < static_cast<uint64_t>(info.width) * 4) {
         fail(ET_INVALID_SAMPLE);
@@ -106,6 +125,7 @@ void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
     }
     if (received == std::numeric_limits<uint64_t>::max()) {
         error = ET_INVALID_SAMPLE;
+        stop_requested = true;
         running = false;
         changed.notify_all();
         return;

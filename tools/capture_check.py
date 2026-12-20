@@ -61,6 +61,8 @@ def main():
             values = received[role]
             if len(values) < 2:
                 raise RuntimeError(f"{role} did not deliver enough frames")
+            if values[-1] <= values[0] or any(b < a for a, b in zip(values, values[1:])):
+                raise RuntimeError(f"{role} did not deliver a usable host timeline")
             frame, fingerprint = retained[role]
             if hash(frame.data) != fingerprint:
                 raise RuntimeError("A retained raw frame changed")
@@ -71,7 +73,9 @@ def main():
                 "host_observed_hz": round((len(values) - 1) * 1e9 / (values[-1] - values[0]), 2),
                 "host_interval_median_ms": round(statistics.median(gaps), 2),
                 "host_interval_max_ms": round(max(gaps), 2),
-                "driver_pts_strictly_increasing": all(b > a for a, b in zip(pts, pts[1:])),
+                "driver_pts_samples": len(pts),
+                "driver_pts_strictly_increasing": (
+                    all(b > a for a, b in zip(pts, pts[1:])) if len(pts) == len(values) else None),
                 "raw_retained_frame_unchanged": True,
                 "stats": vars(capture.stats()),
             }
@@ -81,4 +85,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(f"capture_check: {error}")

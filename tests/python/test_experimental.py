@@ -4,9 +4,10 @@ import os
 import random
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, _ImageView
-from eyetrack_sdk.experimental import ExperimentalApi, _Feature, _Roi
+from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
 
 
 class ExperimentalFeatureTests(unittest.TestCase):
@@ -14,6 +15,28 @@ class ExperimentalFeatureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.sdk = Sdk(os.environ["EYETRACK_LIBRARY"])
         cls.api = ExperimentalApi(cls.sdk)
+
+    def test_old_detector_with_current_structure_sizes_is_rejected(self):
+        old = replace(EyeFeature.missing(), algorithm_version=8)
+        with patch.object(ExperimentalApi, "detect", return_value=old):
+            with self.assertRaisesRegex(RuntimeError, "v8.*Rebuild"):
+                ExperimentalApi(self.sdk)
+
+    def test_immutable_frames_are_borrowed_and_writable_views_are_snapshotted(self):
+        pixels = bytes(range(256))
+        view = _ImageView.from_pixels(pixels, 16, 16, 16, PixelFormat.GRAY8)
+        self.assertEqual(ct.cast(view.data, ct.c_void_p).value, ct.cast(pixels, ct.c_void_p).value)
+        writable = bytearray(pixels)
+        view = _ImageView.from_pixels(memoryview(writable).cast("H"), 16, 16, 16, PixelFormat.GRAY8)
+        writable[5] = 0
+        self.assertEqual(view.data_size, 256)
+        self.assertEqual(view.data[5], 5)
+
+    def test_fit_rejects_missing_target_coordinates_instead_of_inventing_zero(self):
+        points = [(x, y, x, y) for x in (0, 0.5, 1) for y in (0, 0.5, 1)]
+        points[0] = (0, 0, 0)
+        with self.assertRaises(ValueError):
+            self.api.fit(points)
 
     def test_dark_feature_centroid_and_raw_preservation(self):
         data = bytearray(200 for _ in range(120 * 80))

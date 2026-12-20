@@ -123,9 +123,20 @@ void failure() {
     State state(config(), ET_SOURCE_SIMULATED);
     publish(state);
     state.fail(ET_DEVICE_NOT_FOUND, 123);
+    expect(state.stop_requested, "Terminal failure did not stop backend work");
+    state.fail(ET_PLATFORM_ERROR, 456);
+    publish(state);
+    expect(state.stats().received_frames == 1, "A failed stream kept publishing");
     Consumer consumer;
     expect(consumer.read(state) == ET_DEVICE_NOT_FOUND, "Failed stream returned queued frame");
     expect(state.stats().platform_code == 123, "Native error code lost");
+}
+
+void selection() {
+    using eyetrack::capture::excluded_device;
+    expect(excluded_device("USB\\fixture", "OBSBOT Tiny"), "Excluded friendly name accepted");
+    expect(excluded_device("usb\\ObSbOt\\device", "Camera"), "Excluded device ID accepted");
+    expect(!excluded_device("usb\\fixture", "Eye Camera"), "Ordinary device excluded");
 }
 
 void timing() {
@@ -160,6 +171,7 @@ int main(int argc, char** argv) {
         else if (name == "latest") latest();
         else if (name == "buffers") buffers();
         else if (name == "failure") failure();
+        else if (name == "selection") selection();
         else if (name == "timing") timing();
         else if (name == "overflow") overflow();
         else return 2;

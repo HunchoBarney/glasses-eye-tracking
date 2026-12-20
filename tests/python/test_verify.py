@@ -57,6 +57,11 @@ class PortableVerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "nothing was installed"):
                 verifier.discover_cmake("Darwin")
 
+    def test_missing_dependencies_report_the_project_venv_before_building(self):
+        with patch.object(verifier.importlib, "import_module", side_effect=[object(), ImportError("missing")]):
+            with self.assertRaisesRegex(RuntimeError, r"cv2.*\.venv.*requirements-app.txt"):
+                verifier.check_dependencies("Windows")
+
 
 if __name__ == "__main__":
     unittest.main()
