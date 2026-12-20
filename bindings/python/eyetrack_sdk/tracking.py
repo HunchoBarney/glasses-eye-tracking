@@ -98,6 +98,10 @@ class CalibrationSession:
     START_NS = 2_400_000_000
     VALIDATION_START_NS = 1_800_000_000
     MIN_SUPPORT_SPAN_NS = 800_000_000
+    MIN_SAMPLES = 12
+    MAX_DISAGREEMENT = 0.08
+    CONFLICT_NS = 250_000_000
+    MAX_RMS, MAX_ERROR, MAX_SCATTER = 0.06, 0.12, 0.05
     MAX_ATTEMPTS = 3
     WAIT_LIMIT_NS = 3_000_000_000
     # Screen-normalized One-Euro settings for the live dot: fixation jitter
@@ -132,6 +136,9 @@ class CalibrationSession:
         self.hold_spreads = []
         self.probe_index = None
         self.validation_scatter = []
+        self.eye_checks = ([], [])
+        self.agreeing_samples = []
+        self._screen_checks = []
         self.metrics = None
         self.feature_mode = "pupil_center"
         self.collect_start = self.collect_end = self.next_collect_at = None
@@ -163,6 +170,8 @@ class CalibrationSession:
         self._smoother = _OneEuro(**self.SMOOTHING)
         self._smoothed_ns = None
         self.eye_estimates, self.eye_estimates_ns = {}, None
+        self._conflict_start = self._conflict_last = None
+        self._conflict = False
 
     @property
     def target(self):
@@ -188,27 +197,28 @@ class CalibrationSession:
             raise ValueError("Unknown calibration feature mode")
         if mode not in ("quick", "full"):
             raise ValueError("Choose quick or full calibration")
+        train, validation = ((QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS) if mode == "quick"
+                             else (TRAIN_TARGETS, VALIDATION_TARGETS))
+        if targets is not None:
+            train, validation = targets
+            train, validation = tuple(map(tuple, train)), tuple(map(tuple, validation))
+            lower, upper = (0, 1) if require_presentation else (-0.5, 1.5)
+            for point in (*train, *validation):
+                if (len(point) != 2 or
+                        not all(math.isfinite(value) and lower <= value <= upper for value in point)):
+                    raise ValueError("Calibration targets must be finite normalized points")
+            minimum = (5 if mode == "quick" else 9) if require_presentation else 3
+            if len(set(train)) < minimum or len(set(validation)) < 2 or set(train).intersection(validation):
+                raise ValueError(f"Calibration needs {minimum} distinct training and 2 independent check targets")
+        if (world_from_screen is None) != (world_to_screen is None):
+            raise ValueError("World calibration requires both screen transforms")
         self.reset()
         self.width, self.height = width, height
         self.stage = "calibrate"
         self.guided = guided
         self.feature_mode = feature_mode
         self.mode = mode
-        if mode == "quick":
-            self.train_targets, self.validation_targets = QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS
-        if targets is not None:
-            train, validation = targets
-            train, validation = tuple(train), tuple(validation)
-            if len(train) < 3 or len(validation) < 2:
-                raise ValueError("Calibration needs at least 3 training and 2 check targets")
-            for point in (*train, *validation):
-                if (len(point) != 2 or
-                        not all(math.isfinite(value) and -0.5 <= value <= 1.5 for value in point)):
-                    raise ValueError("Calibration targets must be finite normalized points")
-            self.train_targets, self.validation_targets = train, validation
-        # In world mode targets are display-normalized; each collected sample
-        # maps the looked-at point into the current world image, so the fitted
-        # pupil->world map is valid under head motion.
+        self.train_targets, self.validation_targets = train, validation
         self.world_mode = world_from_screen is not None
         self.world_from_screen, self.world_to_screen = world_from_screen, world_to_screen
         if not self.world_mode and len(self.train_targets) >= 5:
@@ -219,7 +229,6 @@ class CalibrationSession:
             train = list(self.train_targets)
             train.insert(self.probe_index, train[0])
             self.train_targets = tuple(train)
-        self.collected_targets = []
         self.presentation_required = require_presentation
         self.intro_kind = "start"
         self.attempt = 0
@@ -279,6 +288,8 @@ class CalibrationSession:
         self.next_collect_at = None
         self.collect_start = now_ns
         self.collect_end = self.collect_start + self.COLLECT_NS
+        self._screen_checks.clear()
+        self._world_unseen = False
         self.collected, self.last_collected = [], None
         self.collected_targets = []
         self.collected_times = []
@@ -287,9 +298,9 @@ class CalibrationSession:
         return True
 
     def collection(self, now_ns: int):
-        common = {"attempt": self.attempt, "target": self.target_number(),
+        common = {"attempt": self.attempt, "target": self.target_number(), "completed": self.completed,
                   "token": self.target_token, "samples": len(self.collected),
-                  "required_samples": 12, "mode": self.mode,
+                  "required_samples": self.MIN_SAMPLES, "mode": self.mode,
                   "guided": self.guided, "settle_ms": self.SETTLE_NS / 1e6,
                   "retry_reason": self.retry_reason}
         if self.stage not in ("calibrate", "validate"):
@@ -306,7 +317,10 @@ class CalibrationSession:
             return {**common, "phase": "countdown" if self.intro_kind == "start" else "validation_intro",
                     "remaining_ms": (self.intro_end - now_ns) / 1e6}
         if self.collect_end is not None:
-            progress = min(1.0, max(0.0, (now_ns - self.collect_start) / (self.collect_end - self.collect_start)))
+            elapsed = max(0, min(now_ns, self.collect_end) - self.collect_start)
+            support = self.collected_times[-1] - self.collected_times[0] if self.collected_times else 0
+            progress = min(elapsed / self.COLLECT_NS, len(self.collected) / self.MIN_SAMPLES,
+                           support / self.MIN_SUPPORT_SPAN_NS)
             return {**common, "phase": "capture", "progress": progress}
         if self.next_collect_at is not None:
             remaining_ms = max(0, (self.next_collect_at - now_ns) / 1e6)
@@ -379,16 +393,24 @@ class CalibrationSession:
             return
         if self.usable(pair, now):
             sequence = tuple(eye.sequence for eye in pair)
-            time_ns = min(eye.timestamp.value_ns for eye in pair)
+            times = tuple(eye.timestamp.value_ns for eye in pair)
+            time_ns = min(times)
             changed = self.last_collected is None or all(
                 current > previous for current, previous in zip(sequence, self.last_collected))
-            if changed and self.collect_start <= time_ns <= self.collect_end:
+            if (changed and self.collect_start <= time_ns and max(times) <= self.collect_end and
+                    (not self.collected_times or time_ns > self.collected_times[-1])):
                 target_now = (self.world_from_screen(self.target)
                               if self.world_mode else self.target)
-                if target_now is not None:
+                if self._finite_point(target_now):
                     # A vanished quad skips the sample; the hold gates catch a
                     # persistent loss instead of storing an invented point.
                     self.collected.append((*self._feature_point(pair[0]), *self._feature_point(pair[1])))
+                    if self.stage == "validate":
+                        points = self._predict_eyes(self.collected[-1])
+                        if points is not None and self.world_mode:
+                            points = [self.world_to_screen(p) for p in points]
+                        if points is not None and all(self._finite_point(p) for p in points):
+                            self._screen_checks.append(points)
                     self.collected_targets.append(target_now)
                     self.collected_times.append(time_ns)
                     self.last_collected = sequence
@@ -413,7 +435,7 @@ class CalibrationSession:
             self.message = f"{reason} Press Space to retry."
 
     def _stable_center(self):
-        if len(self.collected) < 12:
+        if len(self.collected) < self.MIN_SAMPLES:
             return None
         center = tuple(statistics.median(row[axis] for row in self.collected) for axis in range(4))
         deviations = tuple(
@@ -446,7 +468,7 @@ class CalibrationSession:
         self.collect_start = self.collect_end = None
         world_unseen = self._world_unseen and not self.collected
         self._world_unseen = False
-        if len(self.collected) < 12:
+        if len(self.collected) < self.MIN_SAMPLES:
             self._retry(now_ns,
                         "The screen is not locked in the world view. Keep the markers in frame."
                         if world_unseen else "Too few fresh binocular samples.",
@@ -464,6 +486,9 @@ class CalibrationSession:
                         for axis in range(2))
                   if self.world_mode else self.target)
         if self.stage == "calibrate":
+            if self.world_mode and not all(0 <= v <= 1 for v in target):
+                self._retry(now_ns, "Look back toward the original screen position and hold still.")
+                return
             if self.index == self.probe_index and self._slipped(center):
                 self.stage = "failed"
                 self.next_collect_at = None
@@ -473,19 +498,28 @@ class CalibrationSession:
             self.training.append((center, target))
             self.training_spreads.append(self._hold_spread)
         else:
-            prediction = self._predict(center)
-            if prediction is None:
+            centers = self._predict_eyes(center)
+            if centers is None:
                 self._retry(now_ns, "Validation feature is outside the calibrated range.")
                 return
-            # Per-sample predictions average both eyes' maps without the
-            # agreement gate: noisy single samples disagree by chance, and the
-            # hold median above already had to agree.
-            predictions = [self._predict(row, agree=False) for row in self.collected]
-            supported = [point for point in predictions if point is not None]
-            if len(supported) < 12 or len(supported) / len(predictions) < 0.8:
+            supported = self._screen_checks
+            if len(supported) < self.MIN_SAMPLES or len(supported) / len(self.collected) < 0.8:
                 self._retry(now_ns, "Too few consistent validation predictions.")
                 return
-            deltas = [(point[0] - prediction[0], point[1] - prediction[1]) for point in supported]
+            disagree = math.dist(*centers) > self.MAX_DISAGREEMENT
+            if self.world_mode:
+                target = self.target
+                centers = [tuple(statistics.median(row[i][axis] for row in supported) for axis in range(2))
+                           for i in (0, 1)]
+            if disagree or math.dist(*centers) > self.MAX_DISAGREEMENT:
+                self._retry(now_ns, "The eyes disagree. Check that both cameras still see the pupils.")
+                return
+            self.agreeing_samples.append(sum(math.dist(*row) <= self.MAX_DISAGREEMENT for row in supported))
+            for i, checks in enumerate(self.eye_checks):
+                checks.append((math.dist(centers[i], target),
+                               statistics.mean(math.dist(row[i], centers[i]) ** 2 for row in supported)))
+            prediction = tuple((a + b) / 2 for a, b in zip(*centers))
+            deltas = [tuple((a + b) / 2 - p for a, b, p in zip(*points, prediction)) for points in supported]
             self.validation_scatter.append((
                 sum(x * x + y * y for x, y in deltas) / len(deltas),
                 sum((x * (self.width - 1)) ** 2 + (y * (self.height - 1)) ** 2 for x, y in deltas) / len(deltas),
@@ -544,37 +578,70 @@ class CalibrationSession:
                         for x, y in self.validation]
         rms = math.sqrt(sum(error * error for error in errors) / len(errors))
         scatter_rms = math.sqrt(sum(row[0] for row in self.validation_scatter) / len(errors))
+        eye_metrics = [{
+            "normalized_rms": math.sqrt(statistics.mean(error ** 2 for error, _ in checks)),
+            "normalized_max": max(error for error, _ in checks),
+            "normalized_scatter_rms": math.sqrt(statistics.mean(scatter for _, scatter in checks)),
+        } for checks in self.eye_checks]
         self.metrics = {
             "calibration_mode": self.mode,
             "feature_mode": self.feature_mode,
             "pace": "relaxed_auto" if self.guided else "manual",
             "held_out_targets": len(errors),
             "normalized_rms": rms,
+            "normalized_max": max(errors),
+            "eyes": eye_metrics,
             "logical_pixel_rms": math.sqrt(sum(error * error for error in pixel_errors) / len(errors)),
             "logical_pixel_median": statistics.median(pixel_errors),
             "logical_pixel_max": max(pixel_errors),
             "normalized_scatter_rms": scatter_rms,
             "logical_pixel_scatter_rms": math.sqrt(sum(row[1] for row in self.validation_scatter) / len(errors)),
             "validation_samples": [row[2] for row in self.validation_scatter],
+            "agreeing_samples": self.agreeing_samples.copy(),
             "target_errors": [
                 {"target": target, "error_normalized": error, "error_pixels": pixels}
                 for target, error, pixels in zip(self.validation_targets, errors, pixel_errors)
             ],
             "hold_spread": statistics.median(self.hold_spreads),
         }
-        if rms > 0.06 or max(errors) > 0.12 or scatter_rms > 0.05:
+        if not self._passed_checks(self.metrics):
             self.stage = "failed"
             self.next_collect_at = None
             self.message = ("Screen mapping did not pass the independent check. "
-                            "Review eye tracking and try the detailed calibration."
-                            if self.mode == "quick" else
-                            "Screen mapping did not pass. Check camera fit and try again.")
+                            "Check both pupil outlines before retrying." +
+                            (" A more detailed fit may help." if self.mode == "quick" else ""))
             return
         self.stage = "live"
         self.calibration_id = secrets.randbits(64) or 1
-        self.message = ("Screen mapping passed. You can move your head freely."
+        self.message = ("Screen mapping passed. Keep all four screen markers in the world camera view."
                         if self.world_mode else
                         "Screen mapping passed. Keep your head in the same position.")
+
+    @classmethod
+    def _passed_checks(cls, metrics):
+        count = metrics["held_out_targets"]
+        samples = metrics["validation_samples"]
+        errors = metrics["target_errors"]
+        if (type(count) is not int or count < 2 or len(samples) != count or len(errors) != count or
+                not all(type(n) is int and n >= cls.MIN_SAMPLES for n in samples) or
+                not all(0 <= row["error_normalized"] <= cls.MAX_ERROR for row in errors)):
+            return False
+        if "agreeing_samples" in metrics:
+            agreeing = metrics["agreeing_samples"]
+            if len(agreeing) != count or not all(
+                    type(n) is int and max(cls.MIN_SAMPLES, total / 2) <= n <= total
+                    for n, total in zip(agreeing, samples)):
+                return False
+        eyes = metrics.get("eyes", [])
+        if "eyes" in metrics and (not isinstance(eyes, list) or len(eyes) != 2):
+            return False
+        for result in (metrics, *eyes):
+            maximum = (result["normalized_max"] if "normalized_max" in result else
+                       max(row["error_normalized"] for row in errors))
+            if not (0 <= result["normalized_rms"] <= cls.MAX_RMS and 0 <= maximum <= cls.MAX_ERROR
+                    and 0 <= result["normalized_scatter_rms"] <= cls.MAX_SCATTER):
+                return False
+        return True
 
     def export(self):
         """The fitted mapping's inputs as plain numbers, for saving per wearer."""
@@ -589,21 +656,29 @@ class CalibrationSession:
         """Refit a saved mapping. Returns False, leaving the session unchanged,
         when the record is malformed or no longer fits."""
         try:
-            training = [((*row[:4],), (*row[4:6],)) for row in mapping["training"]]
+            metrics = mapping.get("metrics") if isinstance(mapping, dict) else None
+            if metrics is not None and (not isinstance(metrics, dict) or not self._passed_checks(metrics)):
+                return False
+            if self.source_kind == SourceKind.LIVE and metrics is None:
+                return False
+            width, height = mapping["width"], mapping["height"]
             if (mapping["mode"] not in ("quick", "full") or mapping["feature_mode"] != "pupil_center" or
-                    bool(mapping["world_mode"]) != (world_to_screen is not None) or
+                    mapping["world_mode"] is not (world_to_screen is not None) or
+                    type(width) is not int or type(height) is not int or min(width, height) < 100 or
                     any(len(row) != 6 for row in mapping["training"]) or
-                    not all(isinstance(value, (int, float)) and math.isfinite(value)
+                    not all(type(value) in (int, float) and 0 <= value <= 1
                             for row in mapping["training"] for value in row) or
                     type(mapping["calibration_id"]) is not int or not 0 < mapping["calibration_id"] < (1 << 64)):
+                return False
+            training = [(tuple(row[:4]), tuple(row[4:])) for row in mapping["training"]]
+            if mapping["mode"] == "full" and self.api is None:
                 return False
             fit = _AffineMap if mapping["mode"] == "quick" else self.api.fit
             models = tuple(fit([(*center[axis:axis + 2], *target) for center, target in training])
                            for axis in (0, 2))
-            width, height = int(mapping["width"]), int(mapping["height"])
-        except (KeyError, TypeError, ValueError, SdkError):
+        except (KeyError, TypeError, ValueError, OverflowError, SdkError):
             return False
-        if max(model.training_rms for model in models) > 0.05 or width < 100 or height < 100:
+        if not all(0 <= model.training_rms <= 0.05 for model in models):
             return False
         self.reset("Restored your saved screen mapping.")
         self.stage, self.mode, self.models, self.training = "live", mapping["mode"], models, training
@@ -614,15 +689,17 @@ class CalibrationSession:
         self.world_from_screen, self.world_to_screen = world_from_screen, world_to_screen
         return True
 
-    def _predict(self, feature, *, agree=True):
+    def _predict_eyes(self, feature):
         if self.models is None:
             return None
         points = [model.predict(*feature[axis:axis + 2]) for model, axis in zip(self.models, (0, 2))]
         if any(point is None for point in points):
             return None
-        if agree and math.dist(points[0], points[1]) > 0.08:
-            return None
-        return tuple((first + second) / 2 for first, second in zip(*points))
+        return points
+
+    @staticmethod
+    def _finite_point(point):
+        return point is not None and len(point) == 2 and all(math.isfinite(v) for v in point)
 
     def estimate(self, pair, now: Timestamp) -> GazeSample:
         self.sequence += 1
@@ -652,7 +729,7 @@ class CalibrationSession:
             screen = point
             if self.world_mode:
                 screen = self.world_to_screen(point) if self.world_to_screen is not None else None
-            if screen is not None:
+            if self._finite_point(screen):
                 self.eye_estimates[index] = (tuple(screen), quality, stamp.value_ns)
         if not predictions:
             reason = (InvalidReason.LOW_CONFIDENCE if any(self._eye_usable(eye, now) for eye in eyes)
@@ -664,9 +741,25 @@ class CalibrationSession:
                 # Not the same moment: use only the newer eye.
                 newer = 0 if right_time.value_ns > left_time.value_ns else 1
                 predictions = {newer: predictions[newer]}
-            elif math.dist(right, left) > 0.08:
-                # The maps disagree and nothing says which eye is wrong.
-                return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
+            else:
+                points = [item[0] for item in self.eye_estimates.values()]
+                if len(points) != 2:
+                    self.eye_estimates.clear()
+                    return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
+                if (math.dist(right, left) > self.MAX_DISAGREEMENT or
+                        math.dist(*points) > self.MAX_DISAGREEMENT):
+                    stamp = min(right_time.value_ns, left_time.value_ns)
+                    if self._conflict_last is None or stamp - self._conflict_last > 100_000_000:
+                        self._conflict_start = stamp
+                    self._conflict_last = stamp
+                    if stamp - self._conflict_start >= self.CONFLICT_NS:
+                        self._conflict = True
+                    return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
+                self._conflict_start = self._conflict_last = None
+                self._conflict = False
+        if self._conflict:
+            self.eye_estimates.clear()
+            return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
         eye_mask = sum(1 << index for index in predictions)
         point = tuple(sum(item[0][axis] for item in predictions.values()) / len(predictions)
                       for axis in range(2))
@@ -674,11 +767,11 @@ class CalibrationSession:
                                   key=lambda stamp: stamp.value_ns)
         if self.world_mode:
             mapped = self.world_to_screen(point) if self.world_to_screen is not None else None
-            if mapped is None:
+            if not self._finite_point(mapped):
                 # The screen quad/homography is lost right now — hide, never guess.
                 return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
             point = mapped
-        time_ns = base["sample_time"].value_ns
+        time_ns = sum(item[1].value_ns for item in predictions.values()) // len(predictions)
         if self._smoothed_ns is not None and not 0 < time_ns - self._smoothed_ns <= self.SMOOTHING_GAP_NS:
             self._smoother = _OneEuro(**self.SMOOTHING)
         dt = None if self._smoothed_ns is None else (time_ns - self._smoothed_ns) / 1e9

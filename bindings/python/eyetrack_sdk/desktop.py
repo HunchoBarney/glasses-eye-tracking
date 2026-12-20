@@ -72,8 +72,8 @@ def desktop_targets(displays, local_targets, *, minimum=3):
         (d.left + point[0] * (d.width - 1) - left) / width,
         (d.top + point[1] * (d.height - 1) - top) / height) for display in displays]
     result = []
-    for index in indices:
-        for forward in forwards:
+    for forward in forwards:
+        for index in indices:
             target = forward(local_targets[index])
             if desktop_point(displays, target) is not None:
                 result.append(target)
@@ -142,24 +142,21 @@ def clamp_to_displays(displays, point, *, inset=0):
     edges, and the outward direction (radians, y down) when the point lies
     off every display, plus its distance from the nearest display: off-screen
     gaze and monitor gaps keep a visible dot."""
-    if not displays or point is None:
+    if not displays or point is None or not all(math.isfinite(value) for value in point):
         return None
     x, y = point
-    best, outside = None, None
-    for display in displays:
-        away = math.hypot(x - min(max(x, display.left), display.left + display.width - 1),
+
+    def distance(display):
+        return math.hypot(x - min(max(x, display.left), display.left + display.width - 1),
                           y - min(max(y, display.top), display.top + display.height - 1))
-        outside = away if outside is None else min(outside, away)
-        margin_x = min(inset, (display.width - 1) // 2)
-        margin_y = min(inset, (display.height - 1) // 2)
-        cx = min(max(x, display.left + margin_x), display.left + display.width - 1 - margin_x)
-        cy = min(max(y, display.top + margin_y), display.top + display.height - 1 - margin_y)
-        distance = math.hypot(x - cx, y - cy)
-        if best is None or distance < best[0]:
-            best = (distance, cx, cy)
-    distance, cx, cy = best
-    off = not any(display.contains(point) for display in displays)
-    edge = math.atan2(y - cy, x - cx) if off and distance > 0 else None
+
+    display = min(displays, key=lambda d: (not d.contains(point), distance(d)))
+    outside = distance(display)
+    margin_x = min(inset, (display.width - 1) // 2)
+    margin_y = min(inset, (display.height - 1) // 2)
+    cx = min(max(x, display.left + margin_x), display.left + display.width - 1 - margin_x)
+    cy = min(max(y, display.top + margin_y), display.top + display.height - 1 - margin_y)
+    edge = None if display.contains(point) else math.atan2(y - cy, x - cx)
     return (round(cx), round(cy)), edge, outside
 
 
