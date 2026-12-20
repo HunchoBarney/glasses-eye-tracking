@@ -63,7 +63,7 @@ class GlobalHotkeys:
     """Registers each action's shortcut on one window and maps WM_HOTKEY ids
     back to actions. A shortcut another app already owns is reported, not
     fatal: the rest still work."""
-    FIRST_ID = 0xE710
+    FIRST_ID = 0x4710
 
     def __init__(self, user32=None):
         self.user32 = user32 or (_User32() if sys.platform == "win32" else None)

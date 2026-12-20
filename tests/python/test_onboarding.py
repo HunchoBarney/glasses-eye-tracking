@@ -18,6 +18,14 @@ MS = 1_000_000
 
 
 class CameraPlanTests(unittest.TestCase):
+    def test_a_disconnected_profile_cannot_be_replaced_by_an_unrelated_pair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cameras.json"
+            write_profile(path, CameraPlan((EYE_A, EYE_B), SCENE))
+            others = [CameraInfo(fr"USB\VID_1234&PID_ABCD\{index}", "Camera", 1) for index in range(2)]
+            self.assertFalse(plan_cameras(others, load_camera_profile(path)).found)
+            self.assertEqual(plan_cameras([*others, EYE_A, EYE_B, EYE_A]).problem, TOO_MANY_PAIRS)
+
     def test_eye_pair_is_the_matching_usb_pair_and_the_obsbot_is_never_chosen(self):
         plan = plan_cameras((OBSBOT, EYE_B, SCENE, EYE_A))
         self.assertTrue(plan.found)
@@ -74,6 +82,18 @@ def feed(matcher, start_ms, end_ms, right, left):
 
 
 class WinkMatcherTests(unittest.TestCase):
+    def test_a_frozen_picture_or_single_spurious_pupil_is_not_a_wink(self):
+        matcher = WinkMatcher()
+        t = feed(matcher, 0, 1200, True, True)
+        matcher.observe("left_eye", False, t * MS)
+        for n in range(25):
+            matcher.observe("right_eye", True, (t + n * 33) * MS)
+        self.assertIsNone(matcher.closed_eye((t + 825) * MS))
+        matcher.reset()
+        t = feed(matcher, 0, 33, True, True)
+        t = feed(matcher, t, t + 700, True, False)
+        self.assertIsNone(matcher.closed_eye(t * MS))
+
     def test_the_eye_that_closes_while_the_other_tracks_is_the_left_eye(self):
         matcher = WinkMatcher()
         t = feed(matcher, 0, 1500, True, True)
@@ -244,6 +264,23 @@ class SetupFlowTests(unittest.TestCase):
 
 
 class FitCheckTests(unittest.TestCase):
+    def test_stable_pupils_can_start_screen_fit_but_stale_samples_cannot(self):
+        env = FakeEnv()
+        flow = SetupFlow(env)
+        flow.step = "fit"
+        for step in range(100):
+            flow.tick(step * 33 * MS)
+        self.assertFalse(flow.can_continue)
+        self.assertTrue(flow.fit_status["steady"])
+        flow.fit_status = flow.fit.status(3800 * MS)
+        flow.proceed(steady=True)
+        self.assertEqual(flow.step, "fit")
+        for step in range(120, 220):
+            flow.tick(step * 33 * MS)
+        flow.proceed(steady=True)
+        self.assertEqual(flow.step, "screen")
+        self.assertFalse(env.calls)
+
     def test_lower_lid_and_lost_pupil_have_their_own_guidance(self):
         check = FitCheck()
         for step in range(60):

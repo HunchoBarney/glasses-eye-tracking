@@ -133,7 +133,7 @@ class Flyout(_Surface):
         text.setSpacing(4)
         title = QHBoxLayout()
         title.setSpacing(10)
-        self.title = Label("", size=15, weight=QFont.Weight.DemiBold)
+        self.title = Label("", size=15, weight=QFont.Weight.DemiBold, wrap=True)
         self.badge = Badge("", "neutral")
         title.addWidget(self.title)
         title.addWidget(self.badge)
@@ -176,27 +176,36 @@ class Flyout(_Surface):
     def update_view(self, model):
         status = model["status"]
         self.title.setText(status["title"])
-        self.badge.set(model["wearer_first"] or "No wearer", status["color"])
+        first = self.badge.fontMetrics().elidedText(model["wearer_first"] or "", Qt.TextElideMode.ElideRight, 80)
+        self.badge.set(first, status["color"])
+        self.badge.setVisible(bool(first))
         self.detail.setText(status["detail"])
         self.mark.color = status["color"]
         self.mark.update()
         for (name, bar, value), (label, fraction, color, text) in zip(self.meters, model["meters"]):
-            name.setText(label)
+            for widget in (name, bar, value):
+                widget.setVisible(fraction is not None)
+            name.setText(f"{label} detection")
             bar.set(fraction, color)
             value.setText(text)
-        signature = (status["action"], status["action_label"], model["paused"], model["wearers_open"],
-                     tuple(model["wearers"]), model["wearer_name"], model["setup_needed"])
+        signature = (status["action"], status["action_label"], model["paused"], model["has_mapping"],
+                     model["wearer_name"], model["setup_needed"])
         if signature != self._signature:
             self._signature = signature
             self._rebuild(model)
         if self.dot_switch is not None:
             self.dot_switch.setChecked(model["show_dot"])
+            self.fix.setEnabled(model["can_point"])
+        bottom = self.y() + self.height()
         self.adjustSize()
+        if self.isVisible():
+            self.move(self.x(), max(self.screen().availableGeometry().top(), bottom - self.height()))
 
     def _rebuild(self, model):
         while self.menu.count():
             item = self.menu.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         status = model["status"]
         if status["action"]:
@@ -205,28 +214,24 @@ class Flyout(_Surface):
             self._row(icons.get(status["action"], "info"), status["action_label"], action=status["action"],
                       accent=True)
             self.menu.addSpacing(4)
-        self.dot_switch = Switch(model["show_dot"], "Show gaze dot")
-        self.dot_switch.toggled.connect(lambda _: self.action.emit("toggle_dot"))
-        self._row("eye", "Show gaze dot", "Ctrl+Alt+G", "toggle_dot", trailing=self.dot_switch)
-        self._row("target", "Fix offset", "Ctrl+Alt+Space", "fix_offset")
-        if status["action"] != "check_fit":
+        self.dot_switch = None
+        if model["has_mapping"]:
+            self.dot_switch = Switch(model["show_dot"], "Show gaze dot")
+            self.dot_switch.toggled.connect(lambda _: self.action.emit("toggle_dot"))
+            self._row("eye", "Show gaze dot", "Ctrl+Alt+G", "toggle_dot", trailing=self.dot_switch)
+            self.fix = self._row("target", "Fix offset", "Ctrl+Alt+Space", "fix_offset")
+        if status["action"] == "reconnect":
+            self._row("camera", "Check connection", action="setup")
+        elif not model["setup_needed"] and status["action"] not in ("check_fit", "resume", "match"):
             self._row("glasses", "Check fit", action="check_fit")
-        if status["action"] != "resume":
+        if not model["setup_needed"] and status["action"] != "resume":
             self._row("play" if model["paused"] else "pause",
                       "Resume tracking" if model["paused"] else "Pause tracking", "Ctrl+Alt+P", "pause")
         self.menu.addSpacing(4)
         self.menu.addWidget(_divider())
         self.menu.addSpacing(4)
-        name = model["wearer_name"] or "Nobody yet"
-        self._row("person", f"Wearer: {name}", action="wearers",
-                  trailing=Icon("chevron_down" if model["wearers_open"] else "chevron", 16))
-        if model["wearers_open"]:
-            for wearer_id, wearer_name in model["wearers"]:
-                row = self._row("check" if wearer_name == model["wearer_name"] else "person", wearer_name,
-                                action=f"wearer:{wearer_id}")
-                row.layout().setContentsMargins(36, 0, 12, 0)
-            row = self._row("plus", "Add wearer", action="add_wearer")
-            row.layout().setContentsMargins(36, 0, 12, 0)
+        if model["wearer_name"]:
+            self._row("person", "Switch or add wearer", action="wearers", trailing=Icon("chevron", 16))
         self._row("gear", "Settings", action="settings")
         self._row("power", "Quit EyeTrack", action="quit")
 

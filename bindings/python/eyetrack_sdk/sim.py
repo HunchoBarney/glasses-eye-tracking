@@ -128,6 +128,20 @@ class _EyeArt:
         return 0 <= y < H and spans[y] is not None and spans[y][0] <= x < spans[y][1]
 
 
+class SimPointer:
+    """A position private to one simulated session, never the OS cursor."""
+
+    def __init__(self):
+        self.position = (0, 0)
+
+    def get(self):
+        return self.position
+
+    def set(self, point):
+        self.position = tuple(point)
+        return True
+
+
 class SimWorld:
     """The simulated wearer and glasses. Fields are plain so a script or the
     autopilot can change them while the runtime runs."""

@@ -144,6 +144,8 @@ class Icon(QWidget):
         self.setFixedSize(size, size)
 
     def set(self, name=None, color=None):
+        if (name or self.name, color) == (self.name, self.color):
+            return
         self.name = name or self.name
         self.color = color
         self.update()
@@ -157,6 +159,7 @@ class Label(QLabel):
     def __init__(self, text="", *, size=14, weight=QFont.Weight.Normal, role=None, wrap=False,
                  display=False, parent=None):
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setFont(theme.font(size, weight, display))
         if role:
             self.setProperty("role", role)
@@ -234,6 +237,7 @@ class Segmented(QWidget):
     def __init__(self, options, value, parent=None):
         super().__init__(parent)
         self.options, self.value = list(options), value
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFont(theme.font(13))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         metrics = self.fontMetrics()
@@ -242,15 +246,25 @@ class Segmented(QWidget):
 
     def set_value(self, value):
         self.value = value
+        self.setAccessibleName(dict(self.options)[value])
         self.update()
 
+    def keyPressEvent(self, event):
+        if event.key() not in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            return super().keyPressEvent(event)
+        keys = [key for key, _ in self.options]
+        step = 1 if event.key() == Qt.Key.Key_Right else -1
+        self.set_value(keys[(keys.index(self.value) + step) % len(keys)])
+        self.changed.emit(self.value)
+
     def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         x = 2
         for (key, _), width in zip(self.options, self.widths):
             if x <= event.position().x() < x + width:
                 if key != self.value:
-                    self.value = key
-                    self.update()
+                    self.set_value(key)
                     self.changed.emit(key)
                 return
             x += width
@@ -259,7 +273,7 @@ class Segmented(QWidget):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(p.border), 1))
+        painter.setPen(QPen(QColor(p.accent if self.hasFocus() else p.border), 1))
         painter.setBrush(QColor(p.bg))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
         x = 2
@@ -341,11 +355,11 @@ def paint_coverage(painter, centre, radius, filled, total=8, *, done_color=None,
     rect = QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
     for index in range(total):
         start = 90 - index * 360 / total - 5
-        pen.setColor(QColor(done_color or p.success) if index < filled else QColor(track or p.border))
+        pen.setColor(QColor(done_color or p.success) if filled[index] else QColor(track or p.border))
         painter.setPen(pen)
         painter.drawArc(rect, int(start * 16), int(-(360 / total - 10) * 16))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(done_color or p.success) if filled >= total else QColor(p.faint))
+    painter.setBrush(QColor(done_color or p.success) if all(filled) else QColor(p.faint))
     painter.drawEllipse(centre, radius * 0.24, radius * 0.24)
 
 
@@ -376,7 +390,7 @@ def setting_row(title, detail=None, control=None, first=False):
     layout.setSpacing(16)
     text = QVBoxLayout()
     text.setSpacing(2)
-    text.addWidget(Label(title, size=14))
+    text.addWidget(Label(title, size=14, wrap=True))
     if detail:
         text.addWidget(Label(detail, size=13, role="muted", wrap=True))
     layout.addLayout(text, 1)

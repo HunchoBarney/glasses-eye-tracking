@@ -14,7 +14,7 @@ from .widgets import (Badge, Icon, Kbd, Label, Segmented, Switch, button, card, 
 
 PAGES = (("general", "General", "gear"), ("dot", "Gaze dot", "eye"), ("shortcuts", "Shortcuts", "keyboard"),
          ("wearers", "Wearers", "person"), ("cameras", "Cameras", "camera"),
-         ("privacy", "Privacy and diagnostics", "shield"))
+         ("privacy", "Diagnostics", "shield"))
 
 
 class NavItem(QWidget):
@@ -42,7 +42,8 @@ class NavItem(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event):
-        self.clicked.emit(self.key)
+        if _event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.key)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space):
@@ -51,12 +52,12 @@ class NavItem(QWidget):
             super().keyPressEvent(event)
 
     def paintEvent(self, _event):
-        if not (self.selected or self._hover):
+        if not (self.selected or self._hover or self.hasFocus()):
             return
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setPen(QColor(p.accent) if self.hasFocus() else Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.hover if not self.selected else p.surface))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(4, 2, -4, -2), 6, 6)
         if self.selected:
@@ -123,8 +124,9 @@ class SettingsWindow(QWidget):
         self.setObjectName("window")
         self.app = app
         self.setWindowTitle("EyeTrack settings")
-        self.resize(940, 660)
-        self.setMinimumSize(780, 520)
+        self.setMinimumSize(700, 430)
+        area = self.screen().availableGeometry()
+        self.resize(min(900, area.width() - 32), min(640, area.height() - 60))
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -142,7 +144,7 @@ class SettingsWindow(QWidget):
             self.nav[key] = item
         nav.addStretch(1)
         side = QWidget()
-        side.setFixedWidth(260)
+        side.setFixedWidth(200)
         side.setLayout(nav)
         root.addWidget(side)
         self.scroll = QScrollArea()
@@ -171,9 +173,12 @@ class SettingsWindow(QWidget):
         getattr(self, f"_page_{key}")(layout)
         layout.addStretch(1)
         self.scroll.setWidget(body)
+        self.scroll.verticalScrollBar().setValue(0)
         self.refresh()
 
     def refresh(self):
+        for key, switch in self.dynamic.get("switches", {}).items():
+            switch.setChecked(self.app.settings[key])
         if self.page == "privacy":
             self._fill_diagnostics()
         elif self.page in ("general", "cameras") and self.dynamic:
@@ -183,6 +188,7 @@ class SettingsWindow(QWidget):
 
     def _switch(self, key, label):
         widget = Switch(self.app.settings[key], label)
+        self.dynamic.setdefault("switches", {})[key] = widget
         widget.toggled.connect(lambda value: self.app.set_setting(**{key: value}))
         return widget
 
@@ -198,7 +204,8 @@ class SettingsWindow(QWidget):
 
     def _page_general(self, layout):
         login = Switch(self.app.start_at_login(), "Start with Windows")
-        login.toggled.connect(self.app.set_start_at_login)
+        login.toggled.connect(lambda value: (self.app.set_start_at_login(value),
+                                             login.setChecked(self.app.start_at_login())))
         if not self.app.login_available():
             login.setEnabled(False)
         setup = button("Run setup")
@@ -211,9 +218,9 @@ class SettingsWindow(QWidget):
         ]))
         accuracy = Badge("", "neutral")
         self.dynamic["accuracy"] = accuracy
-        layout.addWidget(section("Accuracy", [
-            setting_row("Accuracy estimate", "From how well the last Fit to screen matched the dots. "
-                        "Ctrl+Alt+Space corrects an offset at any time", accuracy),
+        layout.addWidget(section("Screen fit", [
+            setting_row("Error at check points", "RMS distance from the check dots at setup, not live accuracy.",
+                        accuracy),
             setting_row("Fit to screen again", "Redo the dots for this wearer, for example after a new "
                         "monitor or seating position", fit),
         ]))
@@ -244,7 +251,7 @@ class SettingsWindow(QWidget):
             setting_row("Show the gaze dot", "Ctrl+Alt+G does the same from anywhere",
                         self._switch("show_dot", "Show the gaze dot")),
             setting_row("Hide from screenshots and screen sharing",
-                        "Other people on a call do not see the dot", self._switch("hide_from_capture",
+                        "Only in apps that respect Windows capture protection", self._switch("hide_from_capture",
                                                                                    "Hide from screenshots")),
         ]))
 
@@ -265,7 +272,8 @@ class SettingsWindow(QWidget):
     def _page_wearers(self, layout):
         frame = card()
         wearers = self.app.wearer_list()
-        current = self.app.settings["wearer"]
+        active = self.app.current_wearer()
+        current = active.id if active else None
         if not wearers:
             empty = QVBoxLayout()
             empty.setContentsMargins(16, 24, 16, 24)
@@ -340,13 +348,20 @@ class SettingsWindow(QWidget):
         mode.addItem("Wide · 640 × 480 · 30 Hz", "detail")
         mode.addItem("Fast · 320 × 240 · up to 120 Hz", "fast")
         mode.setCurrentIndex(0 if self.app.eye_mode() == "detail" else 1)
-        mode.currentIndexChanged.connect(lambda index: self.app.set_eye_mode(mode.itemData(index)))
+        mode.setEnabled(self.app.camera_settings is not None)
+
+        def select_mode(index):
+            self.app.set_eye_mode(mode.itemData(index))
+            mode.blockSignals(True)
+            mode.setCurrentIndex(mode.findData(self.app.eye_mode()))
+            mode.blockSignals(False)
+
+        mode.currentIndexChanged.connect(select_mode)
         layout.addWidget(section("Adjust", [
             setting_row("Check fit", "Shows both eye views with their boxes. Use it after adjusting a camera arm",
                         fit),
             setting_row("Match eyes again", "Only if you swapped the cameras between arms", match),
-            setting_row("Eye camera mode", "Wide sees the whole eye. Fast is quicker but crops the view on "
-                        "these cameras", mode),
+            setting_row("Eye camera mode", "Fast crops the view. Changing mode may require a new screen fit.", mode),
         ]))
 
     def _page_privacy(self, layout):
@@ -387,9 +402,9 @@ class SettingsWindow(QWidget):
 
     def _fill_status(self):
         if "accuracy" in self.dynamic:
-            accuracy = self.app.accuracy_deg()
-            self.dynamic["accuracy"].set(f"About {accuracy:.1f}°" if accuracy else "Not fitted yet",
-                                         "success" if accuracy else "neutral")
+            error = self.app.fit_error()
+            self.dynamic["accuracy"].set(f"{error:.1f} px" if error is not None else "Unavailable",
+                                         "info" if error is not None else "neutral")
         for role, (device, badge) in self.dynamic.get("cameras", {}).items():
             text, status, color = self.app.camera_row(role)
             device.setText(text)
@@ -404,7 +419,7 @@ class SettingsWindow(QWidget):
             for column, text in enumerate((name, left, right)):
                 item = grid.itemAtPosition(row, column)
                 if item is None:
-                    label = Label(text, size=13, role=None if column else "muted", wrap=column == 0)
+                    label = Label(text, size=13, role=None if column else "muted", wrap=True)
                     grid.addWidget(label, row, column)
                 elif item.widget().text() != text:
                     item.widget().setText(text)

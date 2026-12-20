@@ -26,28 +26,31 @@ class EyeViewWidget(QWidget):
         self.lid = False
         self.tag_check = False
         self.message = "Waiting for the camera"
-        self.setMinimumSize(280, 190)
+        self.setMinimumSize(235, 140)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setAccessibleName(f"{label} camera view")
 
     def set_view(self, view, *, box=None, sectors=None, lid=False, label=None, tag_check=False):
-        if view is not None and (self.view is None or (view.generation, view.sequence) !=
-                                 (self.view.generation, self.view.sequence)):
+        if (view is self.view and self.box == box and self.sectors == sectors and self.lid == lid and
+                self.label == (label or self.label) and self.tag_check == tag_check):
+            return
+        if view is not None and view is not self.view:
             image = QImage(view.rgb, view.width, view.height, view.width * 3, QImage.Format.Format_RGB888)
-            self.image = image.mirrored(True, False)
+            self.image = image.flipped(Qt.Orientation.Horizontal)
         if view is None:
             self.image = None
         self.view, self.box, self.sectors, self.lid = view, box, sectors, lid
         self.label = label or self.label
+        self.setAccessibleName(f"{self.label} camera view")
         self.tag_check = tag_check
         self.update()
 
     def _frame(self):
-        """Target rect of the image (cover-fit) and its scale."""
+        """Show the whole image, including pupils near the edge."""
         if self.image is None:
             return QRectF(self.rect()), 1.0
-        scale = max(self.width() / self.image.width(), self.height() / self.image.height())
+        scale = min(self.width() / self.image.width(), self.height() / self.image.height())
         width, height = self.image.width() * scale, self.image.height() * scale
         return QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height), scale
 
@@ -59,8 +62,8 @@ class EyeViewWidget(QWidget):
         vy = (event.position().y() - rect.y()) / scale
         if not (0 <= vx < self.view.width and 0 <= vy < self.view.height):
             return
-        x = (self.view.width - 1 - vx) * self.view.factor
-        y = vy * self.view.factor
+        x = max(0.0, self.view.width - 0.5 - vx) * self.view.factor
+        y = max(0.0, vy - 0.5) * self.view.factor
         self.clicked.emit(self.view, min(x, self.view.view_width - 1), min(y, self.view.view_height - 1))
 
     def paintEvent(self, _event):
@@ -79,7 +82,7 @@ class EyeViewWidget(QWidget):
 
             def to_widget(x, y):
                 vx, vy = x / view.factor, y / view.factor
-                return QPointF(rect.x() + (view.width - 1 - vx) * scale, rect.y() + vy * scale)
+                return QPointF(rect.x() + (view.width - 0.5 - vx) * scale, rect.y() + (vy + 0.5) * scale)
 
             if self.box:
                 corner_a = to_widget(BOX[0] * (view.view_width - 1), BOX[1] * (view.view_height - 1))

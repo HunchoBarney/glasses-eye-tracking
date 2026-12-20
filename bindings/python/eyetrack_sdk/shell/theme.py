@@ -3,6 +3,7 @@ and dark following the system. Every widget reads colours from current()."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPalette
@@ -82,10 +83,15 @@ def refresh():
 FAMILIES = ("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI")
 
 
-def font(pixels=14, weight=QFont.Weight.Normal, display=False):
+@lru_cache(maxsize=2)
+def _family(display):
     families = set(QFontDatabase.families())
     names = (("Segoe UI Variable Display",) if display else ()) + FAMILIES
-    family = next((name for name in names if name in families), None)
+    return next((name for name in names if name in families), None)
+
+
+def font(pixels=14, weight=QFont.Weight.Normal, display=False):
+    family = _family(display)
     value = QFont(family) if family else QFont()
     value.setPixelSize(pixels)
     value.setWeight(weight)
@@ -99,6 +105,7 @@ def stylesheet(p=None):
     QWidget#window {{ background: {p.bg}; }}
     QWidget {{ color: {p.text}; }}
     QLabel {{ background: transparent; }}
+    QLabel:disabled {{ color: {p.faint}; }}
     QLabel[role="muted"] {{ color: {p.muted}; }}
     QLabel[role="faint"] {{ color: {p.faint}; }}
     QLabel[role="error"] {{ color: {p.danger}; }}

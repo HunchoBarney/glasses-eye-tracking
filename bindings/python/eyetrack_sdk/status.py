@@ -19,7 +19,7 @@ def tray_status(ctx):
                 "action": action[0] if action else None, "action_label": action[1] if action else None}
 
     if ctx.get("setup_needed"):
-        return result("Not set up", "info", "Set up once and EyeTrack starts with Windows",
+        return result("Not set up", "info", "Connect the glasses to set up your dot",
                       ("setup", "Set up EyeTrack"))
     if ctx.get("paused"):
         return result("Paused", "neutral", "Resume from here or press Ctrl+Alt+P", ("resume", "Resume tracking"))
@@ -38,13 +38,15 @@ def tray_status(ctx):
     if connection in ("starting", "stopping", "stopped"):
         return result("Connecting", "neutral", "Opening the eye cameras")
     if not ctx.get("confirmed", True):
-        return result("Match your eyes", "info", "The eye cameras were replugged. Close your left eye for a second",
+        return result("Match your eyes", "info", "Open Match eyes to check the cameras with a wink",
                       ("match", "Match eyes"))
     if ctx.get("calibrating"):
         return result("Fitting to screen", "info", "Look at each dot until it fills. Esc stops")
     if not ctx.get("has_mapping"):
-        return result("Fit to screen to see the dot", "info", "About 30 seconds, once for this wearer",
+        return result("Fit to screen to see the dot", "info", "One saved fit for this wearer and display layout",
                       ("fit_screen", "Fit to screen"))
+    if ctx.get("overlay_error"):
+        return result("Dot unavailable", "danger", "Check your displays, then reconnect", ("reconnect", "Reconnect now"))
     dot = ctx.get("dot_state")
     if dot == "error":
         return result("Eye cameras disconnected", "danger", "Reconnecting on its own", ("reconnect", "Reconnect now"))
@@ -53,6 +55,17 @@ def tray_status(ctx):
     if dot == "lost" and ctx.get("lost_for_s", 0) >= LOST_AMBER_S:
         return result("Can't see your eyes", "warning", "The dot is holding its last position",
                       ("check_fit", "Check fit"))
+    unavailable = ctx.get("can_point") is False
+    if dot == "lost":
+        return result("Gaze on hold" if unavailable else "Tracking", "warning",
+                      "No current gaze · holding the last position")
+    if dot == "blink":
+        return result("Blink", "neutral" if unavailable else "success", "Holding the last position")
+    if dot == "uncertain":
+        return result("Eyes disagree", "warning" if unavailable else "success",
+                      "The dot is an estimate, not a reliable pointer target")
+    if unavailable:
+        return result("Waiting for gaze", "neutral", "Pointer actions need a fresh gaze estimate")
     weak = ctx.get("weak_eye")
     if weak:
         return result(f"{SIDE[weak]} eye hard to see", "warning", "Tracking continues on the other eye",
@@ -67,7 +80,9 @@ def tray_status(ctx):
         seen = ctx["one_eye"]
         other = "right" if seen == "left_eye" else "left"
         return result("Tracking", "success", f"{SIDE[seen]} eye only, {other} eye hidden{suffix}")
-    if dot in ("tracking", "one_eye", "uncertain", "blink", "lost"):
+    if dot == "one_eye":
+        return result("Tracking", "success", "One eye only")
+    if dot == "tracking":
         return result("Tracking", "success", f"Both eyes{suffix}")
     return result("Starting", "neutral", "Waiting for the first gaze estimate")
 

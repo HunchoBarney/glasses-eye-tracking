@@ -189,6 +189,14 @@ class TrayStatusTests(unittest.TestCase):
     def status(self, **changes):
         return tray_status({**self.TRACKING, **changes})
 
+    def test_unavailable_gaze_takes_priority_over_hidden_dot_or_previous_support(self):
+        for state in ("lost", "blink", "uncertain", "tracking"):
+            with self.subTest(state=state):
+                result = self.status(dot_state=state, can_point=False, weak_eye="left_eye", dot_hidden=True)
+                self.assertNotEqual(result["color"], "success")
+                self.assertNotIn("Both eyes", result["detail"])
+                self.assertNotEqual(result["title"], "Tracking")
+
     def test_tracking_lines_and_their_detail(self):
         self.assertEqual(self.status()["title"], "Tracking")
         self.assertEqual(self.status()["detail"], "Both eyes · accuracy about 1.2°")
