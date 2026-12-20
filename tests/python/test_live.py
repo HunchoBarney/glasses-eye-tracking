@@ -85,6 +85,54 @@ class LiveWorkerTests(unittest.TestCase):
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
 
+    def test_eye_only_refreshes_off_owner_and_verifies_connections_before_ready(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def refresh():
+            calls.append(("refresh", threading.get_ident()))
+            entered.set()
+            release.wait(3)
+
+        def check():
+            calls.append(("check", len(self.captures), runtime.ready))
+            return False
+
+        profile = (*self.runtime.profile, CameraConfig("world", "test-world", Orientation.IDENTITY))
+        runtime = TrackingRuntime(self.sdk, profile, eye_only=True, refresh_cameras=refresh,
+                                  connection_check=check)
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture), \
+                patch.object(runtime.capture_api, "cameras", side_effect=AssertionError("duplicate discovery")):
+            runtime.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(runtime.ready)
+                self.assertNotEqual(calls[0][1], threading.get_ident())
+                release.set()
+                runtime.thread.join(3)
+                self.assertFalse(runtime.thread.is_alive())
+                self.assertEqual(calls[1:], [("check", 2, False)])
+                self.assertFalse(runtime.assignment_confirmed)
+                self.assertFalse(any(event.is_set() for event in self.started.values()))
+                self.assertEqual(runtime.profile, profile)
+                self.assertEqual([camera.role for camera in self.captures],
+                                 [CameraRole.RIGHT_EYE, CameraRole.LEFT_EYE])
+            finally:
+                release.set()
+                runtime.close()
+
+    def test_total_stall_becomes_a_reconnectable_error_even_without_a_read_failure(self):
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture), \
+                patch("eyetrack_sdk.runtime.RECONNECT_NS", 1):
+            self.runtime.start()
+            try:
+                self.runtime.thread.join(3)
+                self.assertFalse(self.runtime.thread.is_alive())
+                self.assertIn("stopped sending images", self.runtime.error)
+                self.assertTrue(all(capture.closed_safely for capture in self.captures))
+            finally:
+                self.runtime.close()
+
     def test_gaze_pair_keeps_eye_roles_when_one_eye_is_missing(self):
         left = EyeObservation(4, Timestamp(1, 1, ClockDomain.HOST_MONOTONIC, True),
                               SourceKind.LIVE, (0.5, 0.5), 0.8)
@@ -365,6 +413,15 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertIs(calls[0][1]["intrinsics"], intrinsics)
         self.assertLessEqual(self.runtime.model_states["right_eye"].observations, 1)
 
+    def test_head_still_tray_skips_the_unused_model_but_publishes_pupil(self):
+        self.runtime = TrackingRuntime(self.sdk, self.runtime.profile, eye_only=True)
+        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=AssertionError("unused model")):
+            self.run_eye_frames()
+        observation = self.runtime.observations["right_eye"]
+        self.assertEqual(observation.point, (200 / 319, 120 / 239))
+        self.assertEqual(observation.model_state, "disabled")
+        self.assertIsNone(observation.gaze_vector)
+
     def test_stalled_input_is_reported_stale_without_refreshing_processing_age(self):
         self.run_eye_frames()
         stamp = self.runtime.performance["right_eye"]["last_input_time"]
@@ -395,6 +452,17 @@ class LiveWorkerTests(unittest.TestCase):
             row = self.runtime.performance_snapshot()["right_eye"]
         self.assertIsNone(row["recent_pupil_support"])
         self.assertEqual(row["recent_processed_frames"], 0)
+
+    def test_unselected_stalled_camera_does_not_report_an_old_capture_rate(self):
+        self.run_eye_frames()
+        row = self.runtime.performance["right_eye"]
+        row.update(tracking_state="unselected", capture_hz=30, last_stats_at=time.monotonic() - 2)
+        stamp = row["last_input_time"]
+        with patch.object(self.runtime.capture_api, "now", return_value=replace(
+                stamp, value_ns=stamp.value_ns + 2_000_000_000)):
+            result = self.runtime.performance_snapshot()["right_eye"]
+        self.assertEqual(result["tracking_state"], "stale")
+        self.assertIsNone(result["capture_hz"])
 
     def test_post_processing_age_check_fails_closed_using_one_identified_timestamp(self):
         cases = (
@@ -455,6 +523,16 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertIsNone(views.get("right_eye"), "Wait for a new-generation frame after reset")
         with self.assertRaises(ValueError):
             views.select_pupil("right_eye", sequence=1, generation=first.generation, x=1, y=1)
+
+    def test_old_view_cannot_select_the_same_sequence_in_a_new_session(self):
+        _, views = self.preview_fixture()
+        old = views.get("right_eye")
+        self.runtime = TrackingRuntime(self.sdk, self.runtime.profile)
+        self.runtime.ready = True
+        _, views = self.preview_fixture()
+        self.assertEqual(old.sequence, views.get("right_eye").sequence)
+        with self.assertRaises(ValueError):
+            views.select_pupil("right_eye", sequence=old.sequence, generation=old.generation, x=1, y=1)
 
 
 class DesktopGeometryTests(unittest.TestCase):
@@ -868,6 +946,104 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def dot(self):
         return self.published()["output"]["dot"]
+
+    def assert_no_gaze_action(self):
+        self.assertIsNone(self.controller.gaze_pixel())
+        offset = self.controller.gaze_offset
+        with self.assertRaises(CommandError):
+            self.controller.fix_offset((-600, 350))
+        self.assertEqual(self.controller.gaze_offset, offset)
+
+    def test_held_blink_disagreement_and_stale_input_are_never_actionable(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        self.time += 80_000_000
+        self.controller.tick()
+        self.assertEqual(self.dot()["state"], "blink")
+        self.assert_no_gaze_action()
+        self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.assertEqual(self.dot()["state"], "uncertain")
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.time += 101_000_000
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.runtime.dot.submit(self.runtime.session.estimate((None, None), self.now()))
+        self.controller.tick()
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assert_no_gaze_action()
+
+    def test_actions_expire_immediately_when_switching_wearer_or_stopping(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        self.controller.use_calibration_store(None)
+        self.assert_no_gaze_action()
+        self.assertFalse(self.published()["output"]["visible"])
+        self.feed(self.time + 33_000_000)
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        self.controller.stop()
+        self.assert_no_gaze_action()
+
+    def test_camera_retry_holds_only_the_error_dot_not_an_actionable_position(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        point = self.controller.gaze_pixel()
+        self.assertIsNotNone(point)
+        self.runtime.error = "camera unplugged"
+        self.controller.tick()
+        replacement = TrackingRuntime(self.sdk, self.runtime.profile)
+        replacement.start = Mock()
+        self.controller.runtime_factory = lambda: replacement
+        self.dot_marker.hide.reset_mock()
+        self.controller.stop(restart=True)
+        self.assert_no_gaze_action()
+        self.controller._closing_worker.join(2)
+        self.controller.tick()
+        self.assertIs(self.controller.runtime, replacement)
+        self.assert_no_gaze_action()
+        self.dot_marker.hide.assert_not_called()
+        self.assertEqual(self.dot_marker.present.call_args[0][0], point)
+        self.assertEqual(self.dot()["state"], "error")
+        self.controller.stop()
+        self.dot_marker.hide.assert_called()
+
+    def test_correcting_a_pupil_keeps_the_mapping_but_requires_new_input(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        frame = SimpleNamespace(data=bytes(18), row_stride=9, metadata=SimpleNamespace(
+            sequence=1, width=3, height=2, pixel_format=PixelFormat.BGR24, received_time=self.now()))
+        self.runtime.previews["right_eye"] = (
+            frame, EyeFeature.missing(), Orientation.IDENTITY, (0, 0, 3, 2), "lost", None)
+        view = self.controller.eye_views.get("right_eye")
+        self.command("select_pupil", role=view.role, generation=view.generation, sequence=view.sequence,
+                     x=1, y=1)
+        self.assertTrue(self.controller.has_mapping)
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+
+    def test_one_stalled_camera_is_not_evidence_that_the_glasses_are_off(self):
+        runtime = TrackingRuntime(self.sdk, self.runtime.profile)
+        runtime.ready = True
+        runtime._streams_since_ns = self.time - 5_000_000_000
+        runtime.performance = {"right_eye": {"last_input_time": self.now()}}
+        self.assertFalse(runtime.glasses_off(self.time))
+        self.assertIsNone(runtime.stream_fault(self.time))
+
+    def test_stale_world_transform_cannot_supply_live_or_calibration_points(self):
+        self.runtime.world_homography = self.runtime.world_inverse = Mock()
+        self.runtime._world_ref = (0, 0, 1, 1)
+        for stamp in (self.time - 500_000_001, self.time + 1):
+            with self.subTest(stamp=stamp):
+                self.runtime.world_status["last_detect_ns"] = stamp
+                self.assertFalse(self.runtime.world_tracking())
+                self.assertIsNone(self.runtime._world_to_screen((0.5, 0.5)))
+                self.assertIsNone(self.runtime._world_from_screen((0.5, 0.5)))
 
     def test_dot_holds_through_a_blink_then_shows_lost_and_never_hides(self):
         self.complete_calibration()

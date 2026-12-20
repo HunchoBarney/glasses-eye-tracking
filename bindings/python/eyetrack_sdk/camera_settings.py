@@ -104,16 +104,19 @@ class CameraSettings:
         self.enumerate_cameras, self.read_connection = enumerate_cameras, read_connection
         self.profile = load_camera_profile(self.path)
         self.available = ()
+        self.saved = self._load_state()
+        self.eye_mode = eye_mode or self.saved.get("eye_mode", "detail")
+        if self.eye_mode not in ("detail", "fast"):
+            self.eye_mode = "detail"
+
+    def _load_state(self):
         try:
             with self.state_path.open("rb") as source:
                 payload = source.read(65537)
             saved = json.loads(payload) if len(payload) <= 65536 else {}
-            self.saved = saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
+            return saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
         except (OSError, ValueError):
-            self.saved = {}
-        self.eye_mode = eye_mode or self.saved.get("eye_mode", "detail")
-        if self.eye_mode not in ("detail", "fast"):
-            self.eye_mode = "detail"
+            return {}
 
     def connections(self, profile):
         return {config.role: self.read_connection(config)
@@ -122,10 +125,14 @@ class CameraSettings:
     def refresh(self):
         self.available = tuple(self.enumerate_cameras())
 
-    def begin_session(self):
+    def begin_session(self, *, refresh=True):
         # Reconnect must read saved changes, not a profile captured by an old lambda.
         self.profile = load_camera_profile(self.path)
-        self.refresh()
+        self.saved = self._load_state()
+        if refresh:
+            self.refresh()
+        else:
+            self.available = ()
         connections = self.connections(self.profile)
         confirmation = self.saved.get("confirmation")
         confirmed = (all(connections.values()) and confirmation == {

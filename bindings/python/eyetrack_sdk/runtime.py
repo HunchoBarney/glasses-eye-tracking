@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import math
+import secrets
 import threading
 import time
 
 from . import SdkError, orient_intrinsics
 from .capture import CameraCapture, CaptureApi
 from .experimental import ExperimentalApi, EyeFeature
-from .eye_model import EyeModel3D
+from .eye_model import EyeModel3D, EyeModelEstimate
 from .dot_presenter import PARK_NS, EyePresence
 from .gaze_dot import DotState, GazeDotModel
 from .performance import RateMeter
@@ -25,6 +26,8 @@ from .world_gaze import (
 
 EYE_MODES = {"detail": (640, 480, 30), "fast": (320, 240, 120)}
 STALE_STREAM_NS = 500_000_000
+RECONNECT_NS = 2_000_000_000
+DISABLED_MODEL = EyeModelEstimate(False, "disabled", "Pupil-center tracking")
 
 
 def eye_region_size(width, height):
@@ -43,7 +46,7 @@ class TrackingRuntime:
     def __init__(self, sdk, profile, *, eye_mode="detail", model_only=False,
                  uncalibrated_dot=False, assignment_confirmed=True,
                  connection_check=None, camera_connections=None, feature_log=None,
-                 detector=DEFAULT_DETECTOR):
+                 detector=DEFAULT_DETECTOR, eye_only=False, refresh_cameras=None):
         if eye_mode not in EYE_MODES:
             raise ValueError("Unknown eye mode; choose detail or fast")
         if model_only and uncalibrated_dot:
@@ -52,6 +55,8 @@ class TrackingRuntime:
         self.uncalibrated_dot = uncalibrated_dot
         self.assignment_confirmed = assignment_confirmed
         self.connection_check = connection_check
+        self.refresh_cameras = refresh_cameras
+        self.eye_only = eye_only
         self.camera_connections = camera_connections
         self.feature_log = feature_log
         self.sdk, self.profile = sdk, profile
@@ -69,7 +74,7 @@ class TrackingRuntime:
         self.previews, self.observations, self.regions = {}, {}, {}
         self.model_states = {}
         self.selected_regions = set()
-        self.generation, self.ready, self.error = 0, False, None
+        self.generation, self.ready, self.error = secrets.randbits(52), False, None
         self._last_usable_ns = None
         # Last time each eye camera showed an eye (EyePresence); kept across
         # resets because it describes the camera view, not the mapping.
@@ -78,7 +83,7 @@ class TrackingRuntime:
         self.thread = None
         self.performance = {}
         self.intrinsics = {}
-        self.world_camera = next((config for config in profile if config.role == "world"), None)
+        self.world_camera = None if eye_only else next((config for config in profile if config.role == "world"), None)
         self.world_homography = self.world_inverse = self.world_quad = None
         self._world_pending = self._world_ref = None
         self.fiducials_active = False
@@ -109,6 +114,8 @@ class TrackingRuntime:
             with ExitStack() as stack:
                 captures = {}
                 configs = {config.role: config for config in self.profile}
+                if self.refresh_cameras is not None:
+                    self.refresh_cameras()
                 if self.world_camera is not None:
                     try:
                         configured = self.world_camera.device_instance_id
@@ -143,6 +150,7 @@ class TrackingRuntime:
                     if self.feature_log is not None:
                         self.feature_log.set_stream(role, width=width, height=height,
                                                     orientation=config.orientation, camera_role=role)
+                    received = capture.stats().received_frames
                     with self.lock:
                         self.regions[role] = (0, 0, width, height)
                         self.intrinsics[role] = intrinsics
@@ -153,7 +161,7 @@ class TrackingRuntime:
                                               getattr(capture.info, "fps_denominator", 1)),
                             "processed": RateMeter(), "supported": RateMeter(),
                             "last_stats_at": time.monotonic(),
-                            "last_received": capture.stats().received_frames,
+                            "last_received": received,
                             "capture_hz": 0, "detection_ms": 0, "input_age_ms": 0,
                             "valid_total": 0, "sdk_skips": 0, "reasons": {},
                         }
@@ -161,7 +169,7 @@ class TrackingRuntime:
                     target=self._eye_loop,
                     args=(role, capture, configs[role].orientation, self.intrinsics.get(role)),
                     name=f"eyetrack-{role}", daemon=True) for role, capture in captures.items()]
-                if self.world_camera is not None:
+                if self.world_camera is not None and not self.stop_event.is_set():
                     try:
                         world_capture = stack.enter_context(CameraCapture(
                             self.capture_api, self.world_camera.device_instance_id,
@@ -175,18 +183,23 @@ class TrackingRuntime:
                         with self.lock:
                             self.world_status["open_error"] = str(error)
                 try:
+                    if self.stop_event.is_set():
+                        return
+                    self.check_camera_connections()
                     for worker in workers:
                         worker.start()
                     with self.lock:
                         self.ready = not self.stop_event.is_set()
                         self._streams_since_ns = self.capture_api.now().value_ns
-                    last_signature, next_auto_seed, next_connection_check = None, 0, 0
+                    last_signature, next_auto_seed, next_connection_check = None, 0, time.monotonic() + 0.5
                     while not self.stop_event.is_set():
                         self.input_event.wait(0.05)
                         if self.stop_event.is_set():
                             continue
                         if time.monotonic() >= next_connection_check:
                             self.check_camera_connections()
+                            if self._streams_stalled(None, RECONNECT_NS):
+                                raise RuntimeError("The eye cameras stopped sending images. Check the cables.")
                             next_connection_check = time.monotonic() + 0.5
                         if time.monotonic() >= next_auto_seed:
                             self.auto_seed_once()
@@ -226,6 +239,7 @@ class TrackingRuntime:
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role,
                                    detector=make_detector(self.detector, self.experimental))
             tracker_generation, eye_model, next_model_fit = None, None, 0
+            next_stats = time.monotonic() + 0.5
             presence = EyePresence()
             while not self.stop_event.is_set():
                 frame = capture.read(timeout_ms=20)
@@ -254,13 +268,15 @@ class TrackingRuntime:
                                      metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
                 except (AttributeError, TypeError, ValueError):
                     pass  # Presence is optional evidence; never stop the eye pipeline for it.
-                if eye_model is None:
-                    eye_model = EyeModel3D(image_width=width, image_height=height, intrinsics=intrinsics)
-                wall_now = time.monotonic()
-                update_model = wall_now >= next_model_fit
-                model_estimate = eye_model.process(feature, update_model=update_model)
-                if update_model:
-                    next_model_fit = wall_now + 1 / 6
+                model_estimate = DISABLED_MODEL
+                if not self.eye_only or self.model_only:
+                    if eye_model is None:
+                        eye_model = EyeModel3D(image_width=width, image_height=height, intrinsics=intrinsics)
+                    wall_now = time.monotonic()
+                    update_model = wall_now >= next_model_fit
+                    model_estimate = eye_model.process(feature, update_model=update_model)
+                    if update_model:
+                        next_model_fit = wall_now + 1 / 6
                 point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
                 observation = EyeObservation(
                     metadata.sequence, metadata.received_time, metadata.source_kind,
@@ -274,8 +290,9 @@ class TrackingRuntime:
                         detector=getattr(getattr(tracker, "detector", None), "name", "v9"),
                         feature=feature, confidence=result.confidence, state=result.state,
                         reason=result.reason)
+                stats = capture.stats() if time.monotonic() >= next_stats else None
                 with self.lock:
-                    if generation != self.generation:
+                    if generation != self.generation or self.stop_event.is_set():
                         continue
                     self.model_states[role] = model_estimate
                     performance = self.performance[role]
@@ -301,13 +318,12 @@ class TrackingRuntime:
                     performance["model_sphere_radius"] = model_estimate.sphere_radius
                     performance["model_radial_distance"] = model_estimate.radial_distance
                     performance.update(tracker.statistics)
-                    wall_now = time.monotonic()
-                    if wall_now - performance["last_stats_at"] >= 0.5:
-                        stats = capture.stats()
+                    if stats is not None:
+                        next_stats = measured_at + 0.5
                         performance["capture_hz"] = (
                             (stats.received_frames - performance["last_received"]) /
-                            (wall_now - performance["last_stats_at"]))
-                        performance["last_received"], performance["last_stats_at"] = stats.received_frames, wall_now
+                            (measured_at - performance["last_stats_at"]))
+                        performance["last_received"], performance["last_stats_at"] = stats.received_frames, measured_at
                         performance["sdk_skips"] = stats.sdk_skipped_frames
                     if generation == self.generation and result.configuration_changed:
                         self.regions[role] = (0, 0, width, height)
@@ -332,6 +348,7 @@ class TrackingRuntime:
             except Exception as error:
                 with self.lock:
                     self.world_status["read_error"] = str(error)
+                self.stop_event.wait(0.05)
                 continue
             if frame is None:
                 continue
@@ -519,7 +536,7 @@ class TrackingRuntime:
             stamp = self.world_status.get("last_detect_ns")
             if self.world_homography is None or stamp is None:
                 return False
-        return self.capture_api.now().value_ns - stamp <= 500_000_000
+            return 0 <= self.capture_api.now().value_ns - stamp <= STALE_STREAM_NS
 
     def _world_from_screen(self, point):
         """Display-normalized -> fixed-reference-normalized world coordinates.
@@ -529,40 +546,50 @@ class TrackingRuntime:
         start, so the learned feature->world map stays head-fixed."""
         with self.lock:
             homography, reference = self.world_inverse, self._world_ref
-        if homography is None or reference is None:
-            return None
+            if homography is None or reference is None or not self.world_tracking():
+                return None
         return normalize_in_bbox(homography.apply(point), reference)
 
     def _world_to_screen(self, point):
         """Reference-normalized world -> display-normalized via the latest quad."""
         with self.lock:
             homography, reference = self.world_homography, self._world_ref
-        if homography is None or reference is None:
-            return None
+            if homography is None or reference is None or not self.world_tracking():
+                return None
         return homography.apply(denormalize_in_bbox(point, reference))
+
+    def _streams_stalled(self, now_ns, timeout_ns):
+        with self.lock:
+            if not self.ready or self._streams_since_ns is None:
+                return False
+            if now_ns is None:
+                now_ns = self.capture_api.now().value_ns
+            for role in ("right_eye", "left_eye"):
+                stamp = self.performance.get(role, {}).get("last_input_time")
+                last = stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
+                if 0 <= now_ns - last < timeout_ns:
+                    return False
+            return True
 
     def stream_fault(self, now_ns):
         """A message when neither eye camera has delivered an image for
         STALE_STREAM_NS, else None. One quiet camera is one-eye tracking."""
-        with self.lock:
-            if not self.ready or self._streams_since_ns is None:
-                return None
-            for role in ("right_eye", "left_eye"):
-                stamp = self.performance.get(role, {}).get("last_input_time")
-                last = stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
-                if now_ns - last < STALE_STREAM_NS:
-                    return None
+        if self._streams_stalled(now_ns, STALE_STREAM_NS):
             return "The eye cameras stopped sending images. Check the cables, then choose Reconnect."
+        return None
 
     def glasses_off(self, now_ns):
         """True once neither eye camera has shown an eye for PARK_NS while
         both still stream: the only state in which the dot may hide."""
         with self.lock:
-            if (not self.ready or self._streams_since_ns is None or
-                    self.stream_fault(now_ns) is not None):
+            if not self.ready or self._streams_since_ns is None:
                 return False
-            return all(now_ns - (self.presence.get(role) or self._streams_since_ns) >= PARK_NS
-                       for role in ("right_eye", "left_eye"))
+            for role in ("right_eye", "left_eye"):
+                stamp = self.performance.get(role, {}).get("last_input_time")
+                if (stamp is None or not stamp.valid or not 0 <= now_ns - stamp.value_ns < STALE_STREAM_NS or
+                        now_ns - (self.presence.get(role) or self._streams_since_ns) < PARK_NS):
+                    return False
+            return True
 
     def gaze_pair(self):
         """(right, left) observations; a missing eye is None so the session
@@ -621,6 +648,8 @@ class TrackingRuntime:
                 self.observations.clear()
                 self.model_states.clear()
                 self.previews.clear()
+                self.session.eye_estimates = {}
+                self.session.eye_estimates_ns = None
                 self.dot.clear()
                 return
             self.reset("Pupil lock updated. Check both outlines before setting up screen gaze.")
@@ -836,7 +865,9 @@ class TrackingRuntime:
             for role, row in self.performance.items():
                 age = _input_age_ms(row.get("last_input_time"), host_now)
                 state = row.get("tracking_state", "opening")
-                if state not in ("opening", "unselected") and (age is None or age > 100):
+                opening_timeout = (self._streams_since_ns is not None and
+                                   host_now.value_ns - self._streams_since_ns >= STALE_STREAM_NS)
+                if (state != "opening" or opening_timeout) and (age is None or age > 100):
                     state = "stale"
                 processed, supported = row["processed"], row["supported"]
                 processing_hz = processed.rate(now)
@@ -847,7 +878,8 @@ class TrackingRuntime:
                                     len(processed.times)) if processed.times else None
                 result[role] = {
                     **{key: row.get(key) for key in ("width", "height", "requested_hz", "negotiated_hz")},
-                    "capture_hz": row["capture_hz"], "processing_hz": processing_hz,
+                    "capture_hz": row["capture_hz"] if now - row["last_stats_at"] < 1 else None,
+                    "processing_hz": processing_hz,
                     "recent_pupil_support": support_fraction,
                     "recent_processed_frames": len(processed.times),
                     "processed_frames": row["processed"].total, "supported_pupil_frames": row["valid_total"],

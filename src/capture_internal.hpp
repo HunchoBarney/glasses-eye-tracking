@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace eyetrack::capture {
@@ -21,6 +22,7 @@ struct Frame {
 et_timestamp host_time();
 uint64_t clock_id();
 bool valid_config(const et_capture_config& config) noexcept;
+bool excluded_device(std::string_view id, std::string_view name) noexcept;
 
 struct State {
     explicit State(const et_capture_config& input, uint32_t source_kind = ET_SOURCE_LIVE);

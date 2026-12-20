@@ -279,22 +279,25 @@ class _SampleAbiInfo(ct.Structure):
     )]
 
 
+def _check_sample_abi(sdk: Sdk):
+    if not sdk.features & Feature.SAMPLE_CONTRACTS:
+        raise RuntimeError("This library does not implement sample contracts")
+    sdk._bind("et_get_sample_abi_info", [ct.POINTER(_SampleAbiInfo)], ct.c_uint32)
+    info = _SampleAbiInfo()
+    info.struct_size = ct.sizeof(info)
+    sdk._check(sdk._native.et_get_sample_abi_info(ct.byref(info)))
+    expected = (1, ct.sizeof(_Timestamp), ct.sizeof(_FrameMetadata), ct.sizeof(_GazeSample),
+                ct.sizeof(_Evaluation), ct.sizeof(_ReplayEvent))
+    actual = (info.contract_version, info.timestamp_size, info.frame_metadata_size,
+              info.gaze_sample_size, info.evaluation_size, info.replay_event_size)
+    if actual != expected:
+        raise RuntimeError("Unsupported sample contract ABI or native layout")
+
+
 class SampleApi:
     def __init__(self, sdk: Sdk):
-        if not sdk.features & Feature.SAMPLE_CONTRACTS:
-            raise RuntimeError("This library does not implement sample contracts")
+        _check_sample_abi(sdk)
         self.sdk = sdk
-        native = sdk._native
-        sdk._bind("et_get_sample_abi_info", [ct.POINTER(_SampleAbiInfo)], ct.c_uint32)
-        info = _SampleAbiInfo()
-        info.struct_size = ct.sizeof(info)
-        sdk._check(native.et_get_sample_abi_info(ct.byref(info)))
-        expected = (1, ct.sizeof(_Timestamp), ct.sizeof(_FrameMetadata), ct.sizeof(_GazeSample),
-                    ct.sizeof(_Evaluation), ct.sizeof(_ReplayEvent))
-        actual = (info.contract_version, info.timestamp_size, info.frame_metadata_size,
-                  info.gaze_sample_size, info.evaluation_size, info.replay_event_size)
-        if actual != expected:
-            raise RuntimeError("Unsupported sample contract ABI or native layout")
         functions = {
             "et_validate_timestamp": [ct.POINTER(_Timestamp)],
             "et_validate_frame_metadata": [ct.POINTER(_FrameMetadata)],
@@ -383,10 +386,11 @@ class VirtualSource:
                 self._handle, _integer(position_ns, 64, signed=True), _boolean(latest),
                 ct.byref(result), ct.byref(skipped)
             )
+            if status not in (8, 9):
+                self._api.sdk._check(status)
             self.skipped, self.exhausted = skipped.value, status == 9
             if status in (8, 9):
                 return None
-            self._api.sdk._check(status)
             return GazeSample._from_native(result)
 
     def reset(self, clock_id: int) -> None:

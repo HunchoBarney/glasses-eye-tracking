@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import platform
 import shutil
@@ -55,6 +56,18 @@ def discover_cmake(system: str) -> Path:
     raise RuntimeError("CMake was not found. Provide an existing CMake installation; nothing was installed.")
 
 
+def check_dependencies(system: str) -> None:
+    try:
+        for module in ("numpy", "cv2"):
+            importlib.import_module(module)
+    except (ImportError, OSError) as error:
+        command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"
+                   else ".venv/bin/python -m pip install -r requirements.txt")
+        raise RuntimeError(f"{sys.executable} could not import {module}: {error}. "
+                           f"Create a Python 3.13 project venv, run {command}, "
+                           "then run verification with that venv's Python.") from error
+
+
 def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
     ctest = cmake.with_name("ctest.exe" if system == "Windows" else "ctest")
     if not ctest.is_file():
@@ -81,12 +94,13 @@ def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build, test, install, and consume the SDK without installing tools.")
-    parser.add_argument("--configuration", choices=("Debug", "Release"), default="Debug")
+    parser.add_argument("--configuration", choices=("Debug", "Release"), default="Release")
     parser.add_argument("--compiler", choices=("auto", "msvc", "clangcl"), default="auto")
     args = parser.parse_args()
     system = platform.system()
     try:
         plan = build_plan(system, args.configuration, args.compiler)
+        check_dependencies(system)
         cmake = discover_cmake(system)
         print(f"Verification host: {system} {platform.machine()}, Python {platform.python_version()}", flush=True)
         verify(Path(__file__).resolve().parents[1], plan, cmake, system)
