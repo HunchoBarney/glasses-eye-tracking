@@ -300,6 +300,13 @@ class StageWindow(QWidget):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.stage.cancelled()
+        elif event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return) and not event.isAutoRepeat():
+            self.stage.resume()
+
+    def closeEvent(self, event):
+        if self in self.stage.windows:
+            self.stage.cancelled()
+        event.accept()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -337,7 +344,19 @@ class StageWindow(QWidget):
                     ring = radius + 5
                     painter.drawArc(QRectF(local.x() - ring, local.y() - ring, 2 * ring, 2 * ring),
                                     90 * 16, int(-360 * 16 * progress))
-        if self.primary:
+        if self.stage.paused:
+            painter.setPen(QColor("#ffffff"))
+            painter.setFont(theme.font(26, QFont.Weight.DemiBold))
+            painter.drawText(self.rect().adjusted(16, -180, -16, 0), Qt.AlignmentFlag.AlignCenter,
+                             self.stage.caption)
+            painter.setFont(theme.font(16))
+            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+            width = min(540, self.width() - 40)
+            painter.drawText(QRectF((self.width() - width) / 2, self.height() / 2 - 60, width, 120), flags,
+                             self.stage.reason)
+            painter.setFont(theme.font(16, QFont.Weight.DemiBold))
+            painter.drawText(self.rect().adjusted(16, 180, -16, 0), Qt.AlignmentFlag.AlignCenter, self.stage.detail)
+        elif self.primary:
             caption = theme.font(16, QFont.Weight.DemiBold)
             painter.setFont(caption)
             painter.setPen(QColor(255, 255, 255, 235))
@@ -362,11 +381,13 @@ class ScreenFitStage:
     reference marker the ReferencePresenter moves. Esc cancels."""
     CAPTION = "Keep your head still and look at each dot until it fills"
 
-    def __init__(self, on_cancel):
-        self.on_cancel = on_cancel
+    def __init__(self, on_cancel, on_resume):
+        self.on_cancel, self.on_resume = on_cancel, on_resume
         self.windows = []
         self.target = None
         self.caption, self.detail, self.progress = self.CAPTION, "Esc stops", 0.0
+        self.paused, self.reason = False, ""
+        self._progress_state = None
 
     @property
     def active(self):
@@ -376,30 +397,51 @@ class ScreenFitStage:
         if self.windows:
             return
         primary = QGuiApplication.primaryScreen()
+        self.set_progress(0, 0, "countdown")
         self.windows = [StageWindow(self, screen, screen is primary) for screen in QGuiApplication.screens()]
         for window in self.windows:
             window.show()
+        self.focus()
+
+    def focus(self):
         main = next(window for window in self.windows if window.primary)
         main.raise_()
         main.activateWindow()
         main.setFocus()
 
-    def set_progress(self, done, total, phase):
+    def set_progress(self, done, total, phase, message=None, retry=None):
+        state = done, total, phase, message, retry
+        if state == self._progress_state:
+            return
+        self._progress_state = state
         self.progress = done / total if total else 0.0
-        self.detail = ("Starting" if phase == "countdown" else "Checking the fit"
-                       if phase == "validation_intro" else "Esc stops")
+        self.paused = phase == "paused"
+        self.reason = message or ""
+        self.caption = ("Screen fit paused" if self.paused else "Waiting for both pupils" if phase == "waiting"
+                        else "Try this dot again" if retry else "Checking the fit" if phase == "validation_intro"
+                        else self.CAPTION)
+        counter = f"Dot {done + 1} of {total}   ·   " if total else ""
+        self.detail = counter + ("Space resumes   ·   Esc stops" if self.paused else "Esc stops")
         for window in self.windows:
-            if window.primary:
-                window.update()
+            window.update()
+
+    def resume(self):
+        if self.active and self.paused:
+            self.on_resume()
 
     def cancelled(self):
         self.on_cancel()
 
     def show(self, point, *, kind="target", radius=14, progress=0.0, label=""):
         screen = screen_at(point)
-        self.target = (screen, to_logical(screen, point), kind, radius, progress) if screen else None
+        target = (screen, to_logical(screen, point), kind, radius, progress) if screen else None
+        if self.target == target:
+            return
+        previous = self.target[0] if self.target else None
+        self.target = target
         for window in self.windows:
-            window.repaint()
+            if window.screen_ref is screen or window.screen_ref is previous:
+                window.repaint()
 
     def hide(self):
         if self.target is not None:
@@ -408,6 +450,7 @@ class ScreenFitStage:
                 window.update()
 
     def close(self):
-        for window in self.windows:
+        windows, self.windows = self.windows, []
+        for window in windows:
             window.close()
-        self.windows, self.target = [], None
+        self.target = None

@@ -71,6 +71,11 @@ def _observed(gaze):
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class OverlayTests(unittest.TestCase):
+    def test_launcher_prefers_both_release_builds_before_debug_postfix(self):
+        from eyetrack_sdk.shell.app import LIBRARY_CANDIDATES
+        self.assertEqual([(item.parent.name, item.name) for item in LIBRARY_CANDIDATES],
+                         [("Release", "eyetrack_sdk.dll")] * 2 + [("Debug", "eyetrack_sdkd.dll")] * 2)
+
     def test_controller_states_map_to_the_dot_look(self):
         from eyetrack_sdk.shell.overlay import OPACITIES, SIZES, DotOverlay
         overlay = DotOverlay(size="large", opacity="low")
@@ -211,6 +216,127 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(flow.plan.found)
         self.assertTrue(all("OBSBOT" not in camera.name for camera in flow.plan.eyes + (flow.plan.world,)))
         self.assertEqual(shell.status()["title"], "Not set up")
+
+    def test_corrupt_profile_opens_recovery_and_a_slow_scan_does_not_block_the_ui(self):
+        from threading import Event
+        from eyetrack_sdk.shell.app import TrayApp
+
+        (self.data / "cameras.json").write_text("{")
+        entered, release = Event(), Event()
+        shell = TrayApp(APP, data_dir=self.data, start=False, tray=False)
+        self.addCleanup(shell.quit)
+        self.addCleanup(release.set)
+
+        def discover():
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return self.world.cameras()
+
+        shell.enumerate_cameras = discover
+        shell.startup()
+        window = shell.setup_window
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(window.isVisible())
+        self.assertFalse(window.next.isEnabled())
+        window.pages["connect"]["name"].setText("New wearer")
+        self.assertIsNone(window.flow.plan)
+        release.set()
+        self.assertTrue(pump(window.next.isEnabled, 3))
+        self.assertIsNone(shell.controller.runtime)
+
+    def test_interrupted_setup_resumes_and_a_replug_mid_swap_requires_new_evidence(self):
+        from eyetrack_sdk.onboarding import plan_cameras
+
+        self.wearer.store.delete()
+        WearerStore(self.data / "wearers").create(self.wearer.name)
+        write_profile(self.data / "cameras.json", plan_cameras(self.world.cameras()))
+        self.world.autopilot = lambda *_: None
+        epoch = 1
+        self.world.connection = lambda config: str(epoch) + config.device_instance_id[-4:]
+        shell = self.shell()
+        self.addCleanup(shell.quit)
+        window = shell.setup_window
+        self.assertTrue(pump(lambda: window.flow.match_phase == "waiting", 5))
+        window.flow.match_left("right_eye", time.monotonic_ns())
+        self.assertEqual(window.flow.match_phase, "swapping")
+        epoch = 2
+        self.assertTrue(pump(lambda: window.flow.match_phase == "waiting", 5))
+        self.assertFalse(shell.assignment_confirmed())
+        self.assertIsNone(window.flow.pending_swap)
+        window.flow.match_left("left_eye", time.monotonic_ns())
+        self.assertTrue(shell.assignment_confirmed())
+        self.assertTrue(pump(lambda: window.flow.step == "fit", 4))
+
+    def test_stage_pause_resume_escape_and_cancelled_refit_restores_the_checked_fit(self):
+        from PySide6.QtTest import QTest
+
+        shell = self.everyday()
+        self.world.detection = {"left": 1, "right": 1}
+        window = shell.open_setup("screen")
+        self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
+        window.next.click()
+        self.assertTrue(shell.stage.active)
+        self.assertFalse(window.isVisible())
+        shell.controller.run("pause")
+        self.assertTrue(pump(lambda: shell.stage.paused, 2))
+        self.assertIn("Space", shell.stage.detail)
+        QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Space)
+        self.assertTrue(pump(lambda: not shell.stage.paused, 2))
+        QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Escape)
+        self.assertTrue(pump(window.isVisible, 2))
+        self.assertEqual(window.next.text(), "Try again")
+        self.assertFalse(shell.stage.active)
+        self.assertTrue(pump(lambda: shell.has_mapping() and shell.overlay.visible, 3))
+
+    def test_done_page_is_visible_after_running_hidden_and_hotkey_updates_settings(self):
+        shell = self.everyday()
+        window = shell.open_setup()
+        window.flow.step = "screen"
+        window.flow.screen_phase = "running"
+        window.hide()
+        self.assertTrue(pump(lambda: window.flow.step == "done", 2))
+        self.assertTrue(window.isVisible())
+        window.next.click()
+        self.assertTrue(pump(lambda: shell.setup_window is None, 2))
+        settings = shell.open_settings("dot")
+        switch = settings.dynamic["switches"]["show_dot"]
+        self.assertTrue(switch.isChecked())
+        shell.hotkey("toggle_dot")
+        self.assertFalse(switch.isChecked())
+        shell.hotkey("toggle_dot")
+        self.assertTrue(switch.isChecked())
+
+    def test_loss_disables_pointer_actions_even_with_a_previous_good_tray_snapshot(self):
+        shell = self.everyday()
+        self.assertTrue(pump(shell.can_point, 3))
+        shell.open_flyout()
+        self.assertTrue(shell.flyout.fix.isEnabled())
+        self.world.closed = {"left", "right"}
+        self.assertTrue(pump(lambda: (shell.controller.dot_status or {}).get("state") == "lost", 4))
+        shell._refresh_status(time.monotonic_ns())
+        self.assertFalse(shell.flyout.fix.isEnabled())
+        self.assertEqual(shell.status()["title"], "Gaze on hold")
+        self.assertIsNone(shell.jump_pointer())
+        self.assertIsNone(shell.fix_offset())
+        self.assertFalse(self.pointer.moves)
+        self.world.closed.clear()
+        self.assertTrue(pump(shell.can_point, 4))
+
+    def test_closing_incomplete_setup_releases_cameras_until_explicit_open(self):
+        self.wearer.store.delete()
+        shell = self.shell()
+        self.addCleanup(shell.quit)
+        window = shell.setup_window
+        window.pages["connect"]["name"].setText("Test")
+        self.assertTrue(pump(window.next.isEnabled, 3))
+        window.next.click()
+        self.assertTrue(pump(shell.views_ready, 5))
+        window.close()
+        self.assertTrue(pump(lambda: shell.controller.runtime is None, 3))
+        self.assertTrue(shell.setup_needed)
+        shell.reveal()
+        self.assertTrue(shell.setup_window.isVisible())
+        self.assertIsNone(shell.controller.runtime)
 
 
 if __name__ == "__main__":

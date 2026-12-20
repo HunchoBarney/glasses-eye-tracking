@@ -9,13 +9,12 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLineEdit, QStackedWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 
-from ..onboarding import NO_EYE_CAMERAS, STEP_NAMES, SetupFlow
+from ..onboarding import EYE_ROLES, STEP_NAMES, TOO_MANY_PAIRS, SetupFlow
 from . import theme
 from .eye_view import EyeViewWidget
-from .widgets import Badge, Icon, Kbd, Label, Meter, button, card, draw_icon, setting_row
+from .widgets import Badge, Icon, Kbd, Label, Meter, Switch, button, card, draw_icon, setting_row
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 
@@ -38,18 +37,17 @@ class StepBar(QFrame):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        x = 24
-        metrics = self.fontMetrics()
+        x = 28
+        width = (self.width() - 44) / len(self.steps)
         for index, step in enumerate(self.steps):
             name = STEP_NAMES[step]
-            width = 28 + metrics.horizontalAdvance(name) + 16
             current, done = index == self.current, index < self.current
             if current:
                 tint = QColor(p.accent)
                 tint.setAlphaF(0.12)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(tint)
-                painter.drawRoundedRect(QRectF(x - 6, 12, width + 4, 32), 6, 6)
+                painter.drawRoundedRect(QRectF(x - 8, 12, width - 6, 32), 6, 6)
             centre = QPointF(x + 9, 28)
             painter.setPen(Qt.PenStyle.NoPen)
             if done:
@@ -66,7 +64,7 @@ class StepBar(QFrame):
             painter.setFont(theme.font(14, QFont.Weight.DemiBold if current else QFont.Weight.Normal))
             painter.setPen(QColor(p.text if current or done else p.muted))
             painter.drawText(QRectF(x + 26, 12, width, 32), Qt.AlignmentFlag.AlignVCenter, name)
-            x += width + 14
+            x += width
         painter.end()
 
 
@@ -90,13 +88,13 @@ class DoneMark(QWidget):
 def _page():
     page = QWidget()
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(36, 28, 36, 20)
+    layout.setContentsMargins(28, 20, 28, 18)
     layout.setSpacing(6)
-    heading = Label("", size=20, weight=QFont.Weight.DemiBold, display=True)
+    heading = Label("", size=23, weight=QFont.Weight.DemiBold, display=True, wrap=True)
     lead = Label("", size=14, role="muted", wrap=True)
     layout.addWidget(heading)
     layout.addWidget(lead)
-    layout.addSpacing(14)
+    layout.addSpacing(10)
     return page, layout, heading, lead
 
 
@@ -144,8 +142,11 @@ class SetupWindow(QWidget):
         self.flow = SetupFlow(env, mode=mode, name=name)
         self.setWindowTitle({"setup": "EyeTrack setup", "fit": "EyeTrack · Check fit",
                              "match": "EyeTrack · Match eyes", "screen": "EyeTrack · Fit to screen"}[mode])
-        self.resize(900, 680)
-        self.setMinimumSize(760, 600)
+        self.setMinimumSize(700, 360)
+        area = self.screen().availableGeometry()
+        self.resize(min(820, area.width() - 32), min(580, area.height() - 60))
+        self._session = None
+        self._recovery = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -153,7 +154,11 @@ class SetupWindow(QWidget):
         if self.steps:
             root.addWidget(self.steps)
         self.stack = QStackedWidget()
-        root.addWidget(self.stack, 1)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.stack)
+        root.addWidget(self.scroll, 1)
         self.pages = {}
         for step in self.flow.steps:
             builder = getattr(self, f"_build_{step}")
@@ -164,17 +169,15 @@ class SetupWindow(QWidget):
         bar = QHBoxLayout(footer)
         bar.setContentsMargins(24, 14, 24, 14)
         bar.setSpacing(8)
-        self.note = Label("", size=13, role="muted")
+        self.note = Label("", size=13, role="muted", wrap=True)
         self.back = button("Back", "ghost")
-        self.later = button("Later", "ghost")
         self.next = button("Continue", "accent")
         self.next.setMinimumWidth(110)
         bar.addWidget(self.note, 1)
-        for widget in (self.back, self.later, self.next):
+        for widget in (self.back, self.next):
             bar.addWidget(widget)
         root.addWidget(footer)
         self.back.clicked.connect(self._back)
-        self.later.clicked.connect(self._later)
         self.next.clicked.connect(self._next)
         self._shown_step = None
         self.tick(time.monotonic_ns())
@@ -183,66 +186,49 @@ class SetupWindow(QWidget):
 
     def _build_connect(self):
         page, layout, heading, lead = _page()
-        heading.setText("Put on your glasses and plug them in")
-        lead.setText("This takes about a minute, once. EyeTrack remembers you on this PC "
-                     "and starts with Windows after that.")
+        heading.setText("Connect your glasses")
+        lead.setText("Set up once on this PC. Next time, EyeTrack will use your saved screen fit.")
         found = card()
-        rows = {}
-        for key, icon_name, title in (("eyes", "camera", "Left and right eye cameras"),
-                                      ("scene", "camera", "Scene camera"), ("displays", "display", "Displays")):
-            row = QFrame()
-            row.setProperty("role", "row")
-            row.setProperty("first", "true" if key == "eyes" else "false")
-            line = QHBoxLayout(row)
-            line.setContentsMargins(16, 11, 16, 11)
-            line.setSpacing(12)
-            line.addWidget(Icon(icon_name, 16))
-            line.addWidget(Label(title, size=14), 1)
-            meta = Label("", size=13, role="muted")
-            mark = Icon("check", 16)
-            line.addWidget(meta)
-            line.addWidget(mark)
-            rows[key] = (meta, mark)
-            found.layout().addWidget(row)
-        searching = Label("Looking for your glasses…", size=14, role="muted")
-        error = card()
-        error_body = QVBoxLayout()
-        error_body.setContentsMargins(16, 14, 16, 14)
-        error_body.setSpacing(6)
-        error_title = QHBoxLayout()
-        error_title.addWidget(Icon("warn", 16, theme.current().danger))
-        error_heading = Label(NO_EYE_CAMERAS, size=14, weight=QFont.Weight.DemiBold)
-        error_title.addWidget(error_heading, 1)
-        error_body.addLayout(error_title)
-        for text in ("Plug the glasses straight into the PC, not through a hub or a monitor's USB port",
-                     "Close other apps that use cameras, such as Zoom or Teams",
-                     "EyeTrack keeps looking while this window is open"):
-            error_body.addWidget(Label("•  " + text, size=13, role="muted", wrap=True))
-        retry = button("Try again", "ghost", "refresh")
-        retry.clicked.connect(lambda: setattr(self.flow, "_polled_ns", None))
-        error_body.addWidget(retry, 0, Qt.AlignmentFlag.AlignLeft)
-        error.layout().addLayout(error_body)
-        layout.addWidget(searching)
+        line = QHBoxLayout()
+        line.setContentsMargins(20, 20, 20, 20)
+        line.setSpacing(16)
+        mark = Icon("camera", 24)
+        line.addWidget(mark)
+        text = QVBoxLayout()
+        text.setSpacing(5)
+        status = Label("", size=16, weight=QFont.Weight.DemiBold, wrap=True)
+        hint = Label("", size=14, role="muted", wrap=True)
+        text.addWidget(status)
+        text.addWidget(hint)
+        line.addLayout(text, 1)
+        retry = button("Scan again", None, "refresh")
+        retry.clicked.connect(self._rescan)
+        line.addWidget(retry)
+        found.layout().addLayout(line)
         layout.addWidget(found)
-        layout.addWidget(error)
-        layout.addSpacing(18)
-        layout.addWidget(Label("Who is wearing them", size=14, weight=QFont.Weight.DemiBold))
+        layout.addSpacing(16)
+        layout.addWidget(Label("Wearer name", size=15, weight=QFont.Weight.DemiBold))
         name = QLineEdit(self.flow.name)
-        name.setPlaceholderText("Your name")
+        name.setPlaceholderText("Name or nickname")
+        name.setAccessibleName("Wearer name")
         name.setFont(theme.font(14))
         name.setMaxLength(40)
         name.setFixedWidth(360)
         name.textChanged.connect(self.flow.set_name)
         name.returnPressed.connect(self._next)
         layout.addWidget(name)
-        help_text = Label("EyeTrack saves the setup under this name. Nothing else about you is stored",
-                          size=13, role="muted")
-        name_error = Label("", size=13, role="error")
+        help_text = Label("Your name, fit and offset stay on this PC. Camera images are not saved.",
+                          size=13, role="muted", wrap=True)
+        name_error = Label("", size=13, role="error", wrap=True)
         layout.addWidget(help_text)
         layout.addWidget(name_error)
         layout.addStretch(1)
-        return {"page": page, "rows": rows, "found": found, "searching": searching, "error": error,
-                "error_heading": error_heading, "name": name, "name_error": name_error}
+        return {"page": page, "status": status, "mark": mark, "retry": retry, "hint": hint,
+                "name": name, "name_error": name_error}
+
+    def _rescan(self):
+        self.flow.plan = self.flow._polled_ns = None
+        self.tick(time.monotonic_ns())
 
     def _eye_pair(self, layout, meta):
         grid = QHBoxLayout()
@@ -258,6 +244,10 @@ class SetupWindow(QWidget):
     def _build_match(self):
         page, layout, heading, lead = _page()
         cards = self._eye_pair(layout, meta=False)
+        for role, panel in cards.items():
+            panel.choose = button("This is my left eye")
+            panel.choose.clicked.connect(lambda _=False, selected=role: self._choose(selected))
+            panel.layout().addWidget(panel.choose)
         message = Label("", size=13, role="error", wrap=True)
         layout.addWidget(message)
         return {"page": page, "heading": heading, "lead": lead, "cards": cards, "message": message}
@@ -270,8 +260,7 @@ class SetupWindow(QWidget):
     def _build_screen(self):
         page, layout, heading, lead = _page()
         heading.setText("Fit the dot to your screen")
-        lead.setText("Dots appear one at a time on a dimmed screen. Keep your head still and look at each "
-                     "dot until it fills. It takes about 35 seconds, once for this wearer. Esc stops.")
+        lead.setText("Keep your head still. Follow each dot until it fills. Esc stops the screen fit.")
         tips = card()
         for index, (icon_name, text) in enumerate((
                 ("person", "Sit the way you usually sit, about an arm's length from the screen"),
@@ -297,15 +286,17 @@ class SetupWindow(QWidget):
         page, layout, heading, lead = _page()
         layout.insertWidget(0, DoneMark())
         layout.insertSpacing(1, 10)
-        lead.setText("Saved on this PC. EyeTrack starts with Windows and lives in the tray. "
-                     "Three shortcuts work everywhere:")
         shortcuts = card()
         for index, (keys, title, detail) in enumerate((
                 ("Ctrl+Alt+Space", "Fix offset", "Look at the mouse pointer and press. The dot lines up with it"),
                 ("Ctrl+Alt+G", "Show or hide the dot", None),
-                ("Ctrl+Alt+J", "Jump pointer to gaze", "Moves the mouse pointer to where you look"))):
+                ("Ctrl+Alt+P", "Pause or resume tracking", None))):
             shortcuts.layout().addWidget(setting_row(title, detail, Kbd(keys), first=index == 0))
         layout.addWidget(shortcuts)
+        if self.env.login_available() and not self.env.settings["login_applied"]:
+            login = Switch(self.env.settings["start_at_login"], "Start with Windows")
+            login.toggled.connect(lambda enabled: self.env.set_setting(start_at_login=enabled))
+            layout.addWidget(setting_row("Start with Windows", "Open the cameras when you sign in", login, first=True))
         layout.addStretch(1)
         return {"page": page, "heading": heading, "lead": lead}
 
@@ -313,9 +304,19 @@ class SetupWindow(QWidget):
 
     def tick(self, now_ns):
         flow = self.flow
+        controller = self.env.controller
+        session = controller.runtime_id
+        interrupted = controller.connection_state == "error" or self.env.paused
+        if self._session != session or (interrupted and self._recovery not in ("resume", "reconnect")):
+            flow.reset_camera_evidence(restarting_swap=self._session != session and not interrupted)
+            self._session = session
+        if (flow.step == "fit" and flow.mode == "setup" and controller.connection_state == "connected"
+                and not self.env.assignment_confirmed()):
+            flow.proceed_from_profile()
         try:
             flow.tick(now_ns)
         except (ValueError, RuntimeError, OSError) as error:
+            flow.matcher.reset()
             flow.error = str(error)
         if flow.finished:
             self.close()
@@ -323,40 +324,65 @@ class SetupWindow(QWidget):
         if flow.step != self._shown_step:
             self._shown_step = flow.step
             self.stack.setCurrentWidget(self.pages[flow.step]["page"])
+            self.scroll.verticalScrollBar().setValue(0)
             if flow.step == "connect":
                 self.pages["connect"]["name"].setFocus()
         if self.steps:
             self.steps.set_current(flow.index)
+        self._recovery = None
         getattr(self, f"_show_{flow.step}")(now_ns)
+        if flow.step in ("match", "fit", "screen") and flow.screen_phase != "running":
+            if self.env.paused:
+                self._recovery = "resume"
+                self._footer("Tracking is paused", next_text="Resume tracking")
+            elif controller.connection_state == "error":
+                self._recovery = "reconnect"
+                self._footer("Camera disconnected. Check the cable and close other camera apps.",
+                             next_text="Reconnect now")
+            elif (flow.step != "match" and controller.connection_state == "connected"
+                  and not self.env.assignment_confirmed()):
+                self._recovery = "match"
+                self._footer("Confirm the eye cameras first", next_text="Match eyes")
+        if self._recovery and flow.step in ("fit", "match"):
+            page = self.pages[flow.step]
+            page["heading"].setText("Tracking paused" if self.env.paused else "Check the eye cameras")
+            page["lead"].setText(self.note.text())
 
-    def _footer(self, note, *, back=True, later=False, next_text="Continue", enabled=True):
+    def _footer(self, note, *, back=True, next_text="Continue", enabled=True):
         self.note.setText(note)
         first = self.flow.index == 0
         self.back.setVisible(back and not first)
-        self.later.setVisible(later)
         self.next.setText(next_text)
         self.next.setEnabled(enabled)
 
     def _show_connect(self, _now):
         page, plan = self.pages["connect"], self.flow.plan
-        searching = plan is None
-        failed = plan is not None and not plan.found
-        page["searching"].setVisible(searching)
-        page["found"].setVisible(plan is not None and plan.found)
-        page["error"].setVisible(failed)
-        if failed:
-            page["error_heading"].setText(plan.problem)
-        if plan is not None and plan.found:
-            p = theme.current()
-            displays = self.env.display_count()
-            values = {"eyes": ("2 found", True), "scene": ("Found" if plan.world else "Not found", bool(plan.world)),
-                      "displays": (f"{displays} found", displays > 0)}
-            for key, (meta, mark) in page["rows"].items():
-                meta.setText(values[key][0])
-                mark.set("check" if values[key][1] else "info", p.success if values[key][1] else p.faint)
-        page["name_error"].setText(self.flow.name_error or "")
-        self._footer("About 60 to 90 seconds in total", back=False,
-                     enabled=bool(plan and plan.found and self.flow.name.strip()))
+        p = theme.current()
+        count = self.env.display_count()
+        page["retry"].setVisible(plan is not None and not plan.found)
+        if plan is None:
+            title, hint = "Looking for glasses…", "Plug the glasses into a USB port on this PC."
+            page["mark"].set("camera", p.muted)
+        elif not plan.found:
+            title = plan.problem
+            hint = (self.env.scan_problem or ("Unplug the extra cameras so only the glasses remain."
+                    if plan.problem == TOO_MANY_PAIRS else
+                    "Plug the glasses directly into a USB port on this PC. We’ll keep checking."))
+            page["mark"].set("camera", p.warning)
+        else:
+            title = "Both eye cameras found" if plan.from_profile else "Two matching cameras found"
+            screens = "1 display" if count == 1 else f"{count} displays"
+            pair = ", ".join(dict.fromkeys(camera.name for camera in plan.eyes))
+            hint = (f"{screens} · Put on your glasses and sit the way you normally do." if plan.from_profile
+                    else f"{pair} · {screens}. Open only if these are your glasses.")
+            page["mark"].set("check", p.success)
+        page["status"].setText(title)
+        page["hint"].setText(hint)
+        page["name_error"].setText(self.flow.name_error or self.flow.error or self.env.profile_problem or "")
+        note = ("Waiting for both eye cameras" if not plan or not plan.found else
+                "No display found" if not count else
+                "Enter a name to continue" if not self.flow.name.strip() else "Next: match your eyes")
+        self._footer(note, back=False, next_text="Open cameras", enabled=self.flow.can_continue and count > 0)
 
     def _views(self, cards, *, fit=None, match_done=False):
         for role, card_widget in cards.items():
@@ -372,26 +398,35 @@ class SetupWindow(QWidget):
             card_widget.badge.set(status["label"], status["color"])
             card_widget.meter.set(status["meter"], status["color"])
             card_widget.arrow.set(status["guide"][0], theme.current().muted)
-            card_widget.guide.setText(status["guide"][1])
+            guide = status["guide"][1]
+            if fit["steady"] and not status["covered"]:
+                guide = f"Steady view · {sum(status['sectors'])} of 8 directions checked"
+            card_widget.guide.setText(guide)
 
     def _show_match(self, now):
         page, flow = self.pages["match"], self.flow
         done = flow.match_phase == "matched"
         if done:
-            page["heading"].setText("Matched. That was your left eye")
-            page["lead"].setText("EyeTrack recognises each eye from now on, even after you replug the glasses.")
+            page["heading"].setText("Eyes matched")
+            page["lead"].setText("Open both eyes. Check the labels below.")
         elif flow.match_phase in ("starting", "swapping"):
-            page["heading"].setText("Close your left eye for a second")
+            page["heading"].setText("Keep both eyes open")
             page["lead"].setText("Opening the eye cameras…" if flow.match_phase == "starting" else
                                  "Got it. Switching the two cameras round…")
+        elif not all(flow.matcher.seen(role, now) for role in EYE_ROLES):
+            page["heading"].setText("Look straight ahead with both eyes open")
+            page["lead"].setText("Wait for a green outline on both pupils. Click a pupil to correct its outline.")
         else:
             page["heading"].setText("Close your left eye for a second")
-            page["lead"].setText("Close only your left eye, for about a second. Keep the right one open."
-                                 if flow.hint_due(now) else
-                                 "The camera that loses the pupil is your left eye. No clicking needed.")
-        page["message"].setText(flow.error or "")
+            page["lead"].setText("Keep your right eye open. No clicking needed.")
         self._views(page["cards"], match_done=done)
-        self._footer("Moving on" if done else "Waiting for a wink", enabled=done,
+        manual = flow.hint_due(now) and all(panel.view.view is not None for panel in page["cards"].values())
+        for panel in page["cards"].values():
+            panel.choose.setVisible(manual)
+        page["message"].setText(flow.error or ("Can’t wink? Cover your left eye and choose its picture."
+                                               if manual else ""))
+        self._footer("Matched" if done else "Waiting for a wink" if flow.match_phase == "waiting"
+                     else "Connecting to the glasses", enabled=done,
                      back=flow.mode == "setup", next_text="Continue" if flow.mode == "setup" else "Done")
 
     def _show_fit(self, _now):
@@ -402,9 +437,20 @@ class SetupWindow(QWidget):
         page["heading"].setText(status["heading"])
         page["lead"].setText(status["lead"])
         self._views(page["cards"], fit=status)
-        ready = status["ready"]
-        self._footer("Fit looks good" if ready else "Fit is checked continuously, nothing to press",
-                     enabled=ready, next_text="Continue" if flow.mode == "setup" else "Done")
+        ready = status["ready"] or status["steady"]
+        if flow.mode == "setup" and not self.env.has_mapping():
+            if ready:
+                page["heading"].setText("Ready for screen fit")
+                page["lead"].setText("Keep your head still. Follow each dot until it fills. Esc stops the screen fit.")
+            self._footer(self._duration() if ready else "Waiting for two steady pupils",
+                         enabled=ready, next_text="Start screen fit")
+        else:
+            self._footer("Fit checked" if ready else "Waiting for two steady pupils",
+                         enabled=ready, next_text="Done")
+
+    def _duration(self):
+        count = self.env.display_count()
+        return "About 40 seconds" if count == 1 else f"{count} displays · about {count * 35 + 8} seconds"
 
     def _show_screen(self, _now):
         page, flow = self.pages["screen"], self.flow
@@ -416,7 +462,7 @@ class SetupWindow(QWidget):
             self.raise_()
             self.activateWindow()
         if flow.screen_phase == "failed":
-            page["heading"].setText("That did not work")
+            page["heading"].setText("Screen fit stopped")
             page["message"].setText(flow.screen_message or "The fit did not pass. Try again.")
         elif flow.screen_phase == "passed":
             page["heading"].setText("The dot is fitted to your screen")
@@ -425,48 +471,81 @@ class SetupWindow(QWidget):
             page["heading"].setText("Fit the dot to your screen")
             page["message"].setText("")
         passed = flow.screen_phase == "passed"
-        self._footer("Saved for this wearer" if passed else "Optional now. The dot needs it before it can show",
-                     later=not passed and flow.mode == "setup",
+        self._footer("Screen fit complete" if passed else self._duration(),
                      next_text="Done" if passed else "Try again" if flow.screen_phase == "failed" else "Start",
                      back=flow.mode == "setup")
 
     def _show_done(self, _now):
         page = self.pages["done"]
-        first = self.flow.name.split()[0] if self.flow.name.split() else ""
-        page["heading"].setText(f"You are set, {first}" if first else "You are set")
-        if not self.env.has_mapping():
-            page["lead"].setText("Saved on this PC. EyeTrack starts with Windows and lives in the tray. "
-                                 "Choose Fit to screen in the tray when you are ready to see the dot. "
-                                 "Three shortcuts work everywhere:")
-        self._footer("Starts with Windows", next_text="Finish")
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        page["heading"].setText("Screen fit complete")
+        saved = self.env.controller.notice or ""
+        page["lead"].setText("Look around to try the dot. Reopen EyeTrack or click the eye icon near the clock "
+                             "for controls. Check Settings for available shortcuts.")
+        self._footer("Fit not saved. Check folder permissions." if "could not be saved" in saved else
+                     "EyeTrack stays in the tray", back=False, next_text="Finish")
 
     # Actions -------------------------------------------------------------
 
     def _next(self):
         flow = self.flow
-        if flow.step == "screen" and flow.screen_phase in ("intro", "failed"):
-            flow.start_screen_fit()
-        else:
-            flow.proceed()
+        if self._recovery:
+            self.env.do(self._recovery)
+            return
+        if flow.step == "connect" and not self.env.display_count():
+            return
+        if flow.step != "connect" and not self.next.isEnabled():
+            return
+        flow.error = None
+        try:
+            if flow.step == "screen" and flow.screen_phase in ("intro", "failed"):
+                flow.start_screen_fit()
+            elif flow.step == "fit" and flow.mode == "setup":
+                flow.proceed(steady=True)
+                if flow.step == "screen":
+                    if self.env.has_mapping():
+                        self.env.finish()
+                        return
+                    flow.start_screen_fit()
+            else:
+                flow.proceed(steady=True)
+        except (ValueError, RuntimeError, OSError) as error:
+            flow.error = str(error)
         self.tick(time.monotonic_ns())
 
     def _back(self):
+        self.flow.error = None
         self.flow.back()
         self.tick(time.monotonic_ns())
 
-    def _later(self):
-        self.flow.skip_screen_fit()
+    def _choose(self, role):
+        panel = self.pages["match"]["cards"][role]
+        if self._session != self.env.controller.runtime_id or not panel.choose.isVisible() or panel.view.view is None:
+            return
+        try:
+            self.flow.match_left(role, time.monotonic_ns())
+        except (ValueError, RuntimeError, OSError) as error:
+            self.flow.error = str(error)
         self.tick(time.monotonic_ns())
 
     def _pupil_clicked(self, view, x, y):
+        if self._session != self.env.controller.runtime_id:
+            return
         try:
             self.env.select_pupil(view, x, y)
+            self.flow.reset_camera_evidence()
+            self.flow.error = None
         except (ValueError, RuntimeError) as error:
-            self.flow.error = str(error)
+            self.env.notify("Pupil not changed", str(error), kind="warning")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.close()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.isAutoRepeat():
+            self._next()
         else:
             super().keyPressEvent(event)
 

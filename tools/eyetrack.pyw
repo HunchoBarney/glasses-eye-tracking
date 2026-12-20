@@ -8,6 +8,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
 
-from eyetrack_sdk.shell.app import main
+try:
+    from eyetrack_sdk.shell.app import main
+except ImportError:
+    if sys.platform != "win32" or sys.stderr is not None:
+        raise
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(
+        None, "EyeTrack could not load its desktop components. Run this in the project folder:\n\n"
+        r".venv\Scripts\python -m pip install -r requirements-app.txt", "EyeTrack", 0x10)
+    raise SystemExit(1)
 
 raise SystemExit(main())
