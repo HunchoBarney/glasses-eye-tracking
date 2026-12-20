@@ -340,6 +340,15 @@ class SettingsWindow(QWidget):
         holder = QWidget()
         holder.setLayout(box)
         layout.addWidget(holder)
+        motion = self.dynamic["motion"] = button("Align screen")
+        motion.clicked.connect(lambda: self.app.stop_motion() if self.app.head_motion() else self.app.start_motion())
+        align = self.dynamic["realign"] = button("Align again")
+        align.clicked.connect(self.app.realign_motion)
+        layout.addWidget(section("Head movement · Preview", [
+            setting_row("Small turns and nods", "Uses the scene camera for this session only. "
+                        "Sit as you did for screen fit. Keep all four edges of the main display visible. "
+                        "Follow the dot to check alignment. Pointer actions are off.", [align, motion]),
+        ]))
         fit, match = button("Check fit"), button("Match eyes")
         fit.clicked.connect(lambda: self.app.open_setup("fit"))
         match.clicked.connect(lambda: self.app.open_setup("match"))
@@ -401,6 +410,10 @@ class SettingsWindow(QWidget):
     # Live values -------------------------------------------------------------
 
     def _fill_status(self):
+        if "motion" in self.dynamic:
+            motion = self.app.head_motion()
+            self.dynamic["motion"].setText("Turn off" if motion else "Align screen")
+            self.dynamic["realign"].setVisible(bool(motion and not motion.registering and not motion.error))
         if "accuracy" in self.dynamic:
             error = self.app.fit_error()
             self.dynamic["accuracy"].set(f"{error:.1f} px" if error is not None else "Unavailable",

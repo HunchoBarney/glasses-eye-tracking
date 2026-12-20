@@ -57,6 +57,7 @@ class TrackingRuntime:
         self.connection_check = connection_check
         self.refresh_cameras = refresh_cameras
         self.eye_only = eye_only
+        self.scene_worker = None
         self.camera_connections = camera_connections
         self.feature_log = feature_log
         self.sdk, self.profile = sdk, profile
@@ -216,12 +217,15 @@ class TrackingRuntime:
                                 self._last_usable_ns = now.value_ns
                             self.session.tick(pair, now)
                             signature = (self.generation, self.session.stage,
+                                         id(self.session.motion),
                                          tuple(None if eye is None else eye.sequence for eye in pair))
                             if signature != last_signature:
                                 self.dot.submit(self.session.estimate(pair, now))
                                 last_signature = signature
                 finally:
                     self.stop_event.set()
+                    if self.scene_worker is not None:
+                        self.scene_worker.close()
                     for worker in workers:
                         if worker.ident is not None:
                             worker.join()

@@ -31,9 +31,49 @@ steps), `status.py` (tray copy), `wearers.py` (wearers and preferences) and
 `hotkeys.py` (RegisterHotKey and the HKCU Run value). `sim.py` is a simulated rig
 used by tests, renders and timings; it never opens a camera.
 
-Fit to screen runs head-still only in the tray app. The world-camera path needs
-blinking on-screen fiducials, which GLAS-11 removes; head-free returns with
-markerless screen locating.
+Fit to screen and startup stay head-still. The optional Windows head movement
+preview does not use the older blinking-fiducial world pipeline.
+
+### Head movement preview
+
+The wearer explicitly enables a separate 720p60 scene worker for the current
+confirmed rig. Four temporary ArUco codes identify the primary screen and the
+active-area inset inside its physical rim. The first alignment checks the saved
+fit at three non-collinear points and the center; it does not learn gaze from
+those points. Only the reference quadrilateral and its key (fit, offset, mounted
+scene camera) are saved beside the fit. Re-enabling or recovering needs one
+center check. There is no desktop capture or recording. Stop, changing wearer,
+layout invalidation and new fits retire the worker.
+
+At the original seat, the checked eye models approximate where each head-relative
+ray intersects the reference monitor plane. Apply the saved offset there, convert
+from virtual desktop to primary-local coordinates, then apply
+`inverse(H_now) @ H_reference`, where each H maps that screen's unit square
+to the upright camera image. Return to virtual coordinates before binocular
+fusion, smoothing, sample publication and dot rendering. This assumes nearly
+coincident eye/camera centers, a rigid mount and a roughly pinhole lens.
+Parallax, lens distortion, changes in seating and errors in the original fit
+remain. This is not a metric 3D head or eye model. A common shift of both eye
+cameras can still look like eye movement. Pointer actions are therefore off
+throughout the preview.
+
+During normal use, fit four lines to outward dark-to-light transitions near the
+last physical bezel. No screen-content feature matching, global search or
+guessed missing corners. Require consensus on each edge, plausible shape and
+bounded inter-frame changes. The previous velocity only proposes where to
+search, never a gaze transform. Brief occlusion requires another supporting
+frame; after 250 ms without a fix, ask for explicit re-identification. Thin,
+low-contrast, touching, partially visible or curved displays can lose lock.
+
+Match each eye by host receipt time, not publication or paint time. Interpolate
+bracketing corners across at most 48 ms, otherwise allow a neighbor within
+24 ms. Only poses up to 55 ms old participate. Receipt is not exposure time;
+camera latency differences are unmeasured. Require both fresh eyes, agreement
+before and after correction, and points on the registered screen. Invalid
+samples never fall back to the uncorrected estimate. The dot holds visibly;
+it is not proof of current gaze. See `tools/head_motion_bench.py` for the
+synthetic camera, head pivot, independent eye features, held-out targets,
+error tails and rejection counts. No worn validation yet.
 
 ## Audit and decisions
 

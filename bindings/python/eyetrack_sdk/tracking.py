@@ -124,9 +124,19 @@ class CalibrationSession:
             raise ValueError("This experimental session requires live input or explicitly simulated test input")
         self.width, self.height = 1, 1
         self.sequence = 0
+        self.motion = None
         self.reset()
 
+    def set_motion(self, motion):
+        if self.motion is not None:
+            self.motion.stop.set()
+        self.motion = motion
+        self.eye_estimates, self.eye_estimates_ns = {}, None
+        self.unfiltered_point = self._smoothed_ns = None
+        self._smoother = _OneEuro(**self.SMOOTHING)
+
     def reset(self, message="Check both eye views, then choose Calibrate screen when ready."):
+        self.set_motion(None)
         self.stage, self.message = "align", message
         self.index = 0
         self.models = None
@@ -169,9 +179,6 @@ class CalibrationSession:
         self.intro_end = None
         self.feedback_pending = False
         self.feedback_until = None
-        self._smoother = _OneEuro(**self.SMOOTHING)
-        self._smoothed_ns = None
-        self.eye_estimates, self.eye_estimates_ns = {}, None
         self._conflict_start = self._conflict_last = None
         self._conflict = False
 
@@ -719,6 +726,8 @@ class CalibrationSession:
         )
         self.eye_estimates, self.eye_estimates_ns = {}, now.value_ns
         self.unfiltered_point = None
+        if self.motion is not None:
+            self.motion.fresh = False
         if self.stage != "live":
             return GazeSample(**base, invalid_reason=InvalidReason.NO_CALIBRATION)
         # pair is (right eye, left eye); either may be None, stale or
@@ -756,6 +765,9 @@ class CalibrationSession:
                     return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
                 if (math.dist(right, left) > self.MAX_DISAGREEMENT or
                         math.dist(*points) > self.MAX_DISAGREEMENT):
+                    if self.motion is not None:
+                        self.eye_estimates.clear()
+                        self.motion.problem = "Eyes disagree. Check the glasses and camera arms."
                     stamp = min(right_time.value_ns, left_time.value_ns)
                     if self._conflict_last is None or stamp - self._conflict_last > 100_000_000:
                         self._conflict_start = stamp
@@ -768,11 +780,20 @@ class CalibrationSession:
         if self._conflict:
             self.eye_estimates.clear()
             return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
+        if self.motion is not None:
+            self.eye_estimates.clear()
+            predictions = self.motion.correct(predictions, now)
+            if not predictions:
+                return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
+            self.eye_estimates = {i: (point, quality, stamp.value_ns)
+                                  for i, (point, stamp, quality) in predictions.items()}
         eye_mask = sum(1 << index for index in predictions)
         point = tuple(sum(item[0][axis] for item in predictions.values()) / len(predictions)
                       for axis in range(2))
         base["sample_time"] = min((item[1] for item in predictions.values()),
                                   key=lambda stamp: stamp.value_ns)
+        if self.motion is not None and self.motion.sample_pose.value_ns < base["sample_time"].value_ns:
+            base["sample_time"] = self.motion.sample_pose
         if self.world_mode:
             mapped = self.world_to_screen(point) if self.world_to_screen is not None else None
             if not self._finite_point(mapped):

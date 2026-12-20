@@ -72,6 +72,16 @@ class CalibrationStore:
         """A new mapping is a new baseline, so its offset starts at zero."""
         self._write(fingerprint=fingerprint, mapping=mapping, offset=[0.0, 0.0])
 
+    def scene_reference(self, key):
+        scene = self._document().get("scene")
+        if isinstance(scene, dict) and scene.get("key") == key:
+            return scene.get("corners")
+
+    def save_scene_reference(self, key, corners):
+        saved = self.load()
+        if saved and saved[1].get("calibration_id") == key["fit"]:
+            self._write(scene={"key": key, "corners": corners})
+
     def offset(self):
         """The saved "look at the pointer" correction, in the mapping's normalized frame."""
         value = self._document().get("offset")
