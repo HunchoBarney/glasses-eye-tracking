@@ -52,6 +52,12 @@ def tray_status(ctx):
         return result("Eye cameras disconnected", "danger", "Reconnecting on its own", ("reconnect", "Reconnect now"))
     if dot == "parked":
         return result("Glasses off", "neutral", "Tracking resumes when you put them on")
+    if ctx.get("motion"):
+        if ctx.get("motion_problem"):
+            return result("Gaze on hold", "warning", ctx["motion_problem"], ("motion", "Cameras"))
+        if dot == "tracking":
+            return result("Head movement on", "info", "Main display only · Pointer actions off",
+                          ("motion", "Cameras"))
     if dot == "lost" and ctx.get("lost_for_s", 0) >= LOST_AMBER_S:
         return result("Can't see your eyes", "warning", "The dot is holding its last position",
                       ("check_fit", "Check fit"))

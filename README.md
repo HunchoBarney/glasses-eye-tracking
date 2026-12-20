@@ -21,3 +21,11 @@ $env:PYTHONPATH = "$PWD\bindings\python"
 ```
 
 The tray app uses a saved wearer profile. A visible dot is not proof of valid gaze or accuracy. See [DESIGN.md](DESIGN.md) for tracking limitations. Camera diagnostics require an explicit profile; keep camera IDs and recordings private. The separate labelled recording tool is for approved sessions only, outside repositories and synced folders.
+
+### Try small turns and nods (Windows preview)
+
+With a working dot and the confirmed three-camera glasses, open **Settings → Cameras → Align screen**. Sit as you did for the screen fit. The scene camera needs all four dark edges of your main monitor against a lighter background. Follow the dot on the temporary panel. This checks your existing fit; it does not replace it. Later activations check just the center.
+
+The scene camera is off at startup. This preview is for one session, the main monitor and the visual dot only. Jump and Fix offset are disabled. A dashed dot with a large halo is a hold, not current gaze. After losing sight of the display use **Align again**; **Turn off** restores normal head-still tracking. Check fit separately if the glasses slip or a camera arm moves.
+
+Run `.\.venv\Scripts\python tools\head_motion_bench.py` for a repeatable software-only test (no cameras or screenshots).

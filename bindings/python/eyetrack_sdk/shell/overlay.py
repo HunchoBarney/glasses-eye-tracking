@@ -13,7 +13,7 @@ import math
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from .. import dot_style
@@ -282,6 +282,66 @@ class DotOverlay:
             window.close()
         self.windows.clear()
         self.visible = False
+
+
+class AlignScreen(QWidget):
+    """An intentional, temporary screen identity and saved-fit check."""
+
+    def __init__(self, runtime, motion, cancel):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                         Qt.WindowType.Tool)
+        self.runtime, self.motion, self.cancel = runtime, motion, cancel
+        self.setWindowTitle("EyeTrack · Align main display")
+        screen = QGuiApplication.primaryScreen()
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.last = None
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+
+    def closeEvent(self, event):
+        if self.cancel:
+            self.cancel()
+        event.accept()
+
+    def refresh(self):
+        state = self.motion.index, self.motion.problem, self.motion.tags is not None
+        if state != self.last:
+            self.last = state
+            self.update()
+
+    def paintEvent(self, _event):
+        with self.runtime.lock:
+            motion = self.motion
+            index, target, text, tags = motion.index, motion.target, motion.problem, motion.tags
+        w, h = self.width(), self.height()
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#20242b"))
+        if tags:
+            side = round(.13 * min(w, h))
+            for (x, y), data in zip(((.1, .1), (.9, .1), (.9, .9), (.1, .9)), tags):
+                rect = QRectF(x*w - side/2, y*h - side/2, side, side)
+                p.fillRect(rect.adjusted(-side/5, -side/5, side/5, side/5), QColor("white"))
+                p.drawImage(rect, QImage(data, 120, 120, 120, QImage.Format.Format_Grayscale8))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        centre = QPointF(target[0]*w, target[1]*h)
+        p.setPen(QPen(QColor("white"), 2))
+        p.drawEllipse(centre, 14, 14)
+        p.setBrush(QColor("white"))
+        p.drawEllipse(centre, 2, 2)
+        p.setFont(theme.font(16, QFont.Weight.DemiBold))
+        p.drawText(QRectF(0, h*.14, w, 28), Qt.AlignmentFlag.AlignCenter, "Look at the dot · Keep your head still")
+        p.setFont(theme.font(14))
+        p.drawText(QRectF(w*.2, h*.82, w*.6, h*.11), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                   text or "Keep the monitor edges in view.")
+        p.drawText(QRectF(0, h*.93, w, 23), Qt.AlignmentFlag.AlignCenter, "Esc returns to head-still tracking")
+        p.end()
+        with self.runtime.lock:
+            if tags and index == motion.index and motion.presented is None:
+                motion.presented = self.runtime.capture_api.now().value_ns
 
 
 class StageWindow(QWidget):

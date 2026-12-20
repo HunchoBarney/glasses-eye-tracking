@@ -237,7 +237,7 @@ class DotPresenter:
         self._halo_ns = now_ns
         return self._halo
 
-    def render(self, now_ns, *, glasses_off=False, fault=None):
+    def render(self, now_ns, *, glasses_off=False, fault=None, hold=None):
         """What the dot shows now."""
         if self._anchor is None:
             return DotView("error" if fault else "waiting", None,
@@ -252,6 +252,8 @@ class DotPresenter:
             point = self._shown if fade > 0 else None
             return DotView("parked", point, self._halo or self.MIN_HALO_PX, max(0.0, fade),
                            MESSAGES["parked"])
+        if hold:
+            return DotView("lost", self._shown or self._anchor, self.MAX_HALO_PX, 1.0, hold)
         if self._parked_ns is not None:
             # Evidence cleared but no pupil yet: stay hidden, never a stale dot.
             return DotView("parked", None, message=MESSAGES["parked"])

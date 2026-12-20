@@ -126,6 +126,7 @@ class AppController:
         self._owner = threading.get_ident()
         self._dot_visible = False
         self.dot_presenter = DotPresenter()
+        self._presented_motion = None
         self._dot_sequence = None
         self._dot_frame = (False, False)
         self._offscreen_since = None
@@ -680,6 +681,9 @@ class AppController:
         with runtime.lock:
             now = runtime.capture_api.now()
             session = runtime.session
+            motion = getattr(session, "motion", None)
+            hold = motion and not motion.current(now)
+            reason = (motion.error or motion.problem or "Waiting for synchronized gaze.") if hold else ""
             generation = runtime.generation
             if simulated:
                 sample_ns = min((item[2] for item in session.eye_estimates.values()), default=None)
@@ -695,10 +699,13 @@ class AppController:
                 self.dot_presenter.DEFAULT_ERROR_PX)
             if session.sequence != self._dot_sequence:
                 self._dot_sequence = session.sequence
-                dx, dy = self.gaze_offset
+                if session.eye_estimates and not hold and self._presented_motion is not motion:
+                    self.dot_presenter.reset()
+                    self._presented_motion = motion
+                dx, dy = (0, 0) if motion else self.gaze_offset
                 self.dot_presenter.update(session.eye_estimates_ns, {
                     eye: ((point[0] + dx, point[1] + dy), *rest)
-                    for eye, (point, *rest) in session.eye_estimates.items()})
+                    for eye, (point, *rest) in session.eye_estimates.items() if not hold})
             glasses_off = getattr(runtime, "glasses_off", None)
             stream_fault = getattr(runtime, "stream_fault", None)
             glasses_off = bool(glasses_off and glasses_off(now.value_ns))
@@ -708,8 +715,8 @@ class AppController:
             self.dot_marker.hide()
             return
         self._dot_frame = (world_mode, simulated)
-        self._show_dot(self.dot_presenter.render(now.value_ns, glasses_off=glasses_off, fault=fault),
-                       now.value_ns, sample_ns=sample_ns, generation=generation)
+        view = self.dot_presenter.render(now.value_ns, glasses_off=glasses_off, fault=fault, hold=reason)
+        self._show_dot(view, now.value_ns, sample_ns=sample_ns, generation=generation)
 
     def _present(self):
         self._dot_visible = False
@@ -916,6 +923,44 @@ class AppController:
     TRACKED_LOOKS = ("tracking", "one_eye")
     GAZE_POINT_MAX_AGE_NS = DotPresenter.HOLD_NS
 
+    def start_motion(self):
+        from .head_motion import HeadMotion
+        self._check_owner()
+        runtime = self.runtime
+        if (not runtime or self.connection_state != "connected" or self.gaze_pixel() is None or
+                self.calibration_store is None or sum(d.primary for d in self.displays) != 1):
+            raise CommandError("Confirm the eyes and check your saved fit first.")
+        config = next((item for item in runtime.profile if item.role == "world"), None)
+        if config is None or (runtime.session.source_kind == SourceKind.SIMULATED and
+                              getattr(runtime.world, "scene", None) is None):
+            raise CommandError("Use the glasses profile with all three cameras.")
+        if runtime.scene_worker and runtime.scene_worker.thread.is_alive():
+            raise CommandError("Scene camera is closing. Try again in a moment.")
+        with runtime.lock:
+            key = {"fit": runtime.session.calibration_id, "offset": list(self.gaze_offset),
+                   "camera": _device_key(config.device_instance_id, config.platform),
+                   "orientation": int(config.orientation)}
+        motion = HeadMotion(self.displays, self.gaze_offset, self.calibration_store.scene_reference(key))
+        with runtime.lock:
+            if (not runtime.ready or runtime.stop_event.is_set() or not runtime.assignment_confirmed or
+                    runtime.session.stage != "live" or runtime.session.world_mode or
+                    runtime.session.mapping_suspect or runtime.session.calibration_id != key["fit"]):
+                raise CommandError("Check both eyes and your saved screen fit first.")
+            runtime.dot.clear()
+            runtime.session.set_motion(motion)
+            runtime.scene_worker = motion
+            motion.start(runtime, config)
+        return motion, key
+
+    def stop_motion(self):
+        self._check_owner()
+        if self.runtime is not None:
+            with self.runtime.lock:
+                if self.runtime.session.motion is not None:
+                    self.runtime.session.set_motion(None)
+                    self.runtime.dot.clear()
+                    self._last_dot = None
+
     def gaze_pixel(self):
         """Unclamped gaze pixel, only while both the estimate and dot are on the same screen."""
         runtime = self.runtime
@@ -927,6 +972,7 @@ class AppController:
             return None
         with runtime.lock:
             if (not runtime.ready or runtime.error or runtime.stop_event.is_set() or
+                    getattr(runtime.session, "motion", None) is not None or
                     not getattr(runtime, "assignment_confirmed", True) or generation != runtime.generation or
                     runtime.session.stage != "live" or not runtime.session.eye_estimates):
                 return None

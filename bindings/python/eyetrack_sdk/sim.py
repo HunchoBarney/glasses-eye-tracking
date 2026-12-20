@@ -233,6 +233,7 @@ class SimRuntime:
         self.session = CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED)
         self.capture_api = SimpleNamespace(now=now_ts, cameras=world.cameras)
         self.world_camera = None
+        self.scene_worker = None
         self.world_status = {"configured": False, "opened": False}
         self.fiducials_active = False
         self.dot = SimpleNamespace(clear=lambda: None)
@@ -316,6 +317,8 @@ class SimRuntime:
 
     def close(self):
         self.stop_event.set()
+        if self.scene_worker is not None:
+            self.scene_worker.close()
         if self.thread is not None and self.thread is not threading.current_thread():
             self.thread.join(2)
         with self.lock:

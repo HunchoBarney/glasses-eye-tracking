@@ -170,6 +170,100 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.status()["title"] == "Tracking", 3), shell.status())
         self.assertTrue(shell.overlay.visible)
 
+    def test_head_movement_uses_only_opt_in_scene_and_holds_when_hidden(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        import cv2
+        import numpy as np
+        from eyetrack_sdk import Orientation, PixelFormat
+        from eyetrack_sdk.capture import CapturedFrame
+        from eyetrack_sdk.samples import CameraRole, FrameMetadata
+        from eyetrack_sdk.sim import now_ts
+
+        self.world.detection = {"left": 1., "right": 1.}
+        self.world.gaze_override = (.5, .5)
+        self.world.scene = Mock()
+        pixels = None
+        sequence = 0
+
+        def read(timeout_ms):
+            nonlocal sequence
+            time.sleep(.014)
+            if pixels is None:
+                return None
+            sequence += 1
+            metadata = FrameMetadata(3, sequence, 4, 1280, 720, PixelFormat.BGR24, Orientation.IDENTITY,
+                                     CameraRole.WORLD, now_ts())
+            return CapturedFrame(pixels, metadata, 3840, 0)
+
+        def frame(content, shift=0):
+            image = np.full((720, 1280), 150, np.uint8)
+            image[180:540, 320+shift:960+shift] = 15
+            image[190:525, 330+shift:950+shift] = cv2.resize(content, (620, 335))
+            return cv2.cvtColor(cv2.flip(image, -1), cv2.COLOR_GRAY2BGR).tobytes()
+
+        self.world.scene.read.side_effect = read
+        shell = self.everyday()
+        self.world.scene.read.assert_not_called()
+        initial = self.wearer.store.load()
+        shell.open_settings("cameras")
+        controls = shell.settings_window.dynamic
+        with patch("eyetrack_sdk.head_motion.CameraCapture", side_effect=AssertionError("Real camera")) as camera:
+            controls["motion"].click()
+            motion = shell.head_motion()
+            self.assertIsNotNone(motion)
+            self.assertTrue(pump(lambda: motion.tags is not None, 5))
+            panel = shell.alignment
+            panel.resize(960, 540)
+            image = QImage(960, 540, QImage.Format.Format_Grayscale8)
+            panel.render(image)
+            tagged = frame(np.frombuffer(image.bits(), np.uint8).reshape(540, 960))
+            pixels = tagged
+
+            def aligned():
+                self.world.gaze_override = motion.target
+                return shell.alignment is None
+
+            self.assertTrue(pump(aligned, 12), motion.problem)
+            self.assertFalse(motion.registering)
+            page = np.full((540, 960), 240, np.uint8)
+            pixels = frame(page)
+            self.assertTrue(pump(lambda: shell.status()["title"] == "Head movement on", 3), motion.problem)
+            for shift in range(-6, -61, -6):
+                self.world.gaze_override = (.5 + shift/620, .5)
+                pixels = frame(page, shift)
+                previous = sequence
+                self.assertTrue(pump(lambda: sequence >= previous+3, 1))
+            self.assertTrue(pump(lambda: motion.fresh and
+                                 abs(shell.controller._last_dot[0].point[0] - .5) < .035, 3), motion.problem)
+            self.world.gaze_override = (.65 - 60/620, .5)
+            self.assertTrue(pump(lambda: motion.fresh and
+                                 abs(shell.controller._last_dot[0].point[0] - .65) < .035, 3), motion.problem)
+            self.assertFalse(shell.can_point())
+            self.assertIsNone(shell.jump_pointer())
+            self.assertIsNone(shell.fix_offset())
+            self.assertEqual(self.pointer.moves, [])
+            pixels = bytes(len(pixels))
+            self.assertTrue(pump(lambda: shell.status()["title"] == "Gaze on hold", 3))
+            self.assertTrue(shell.overlay.visible)
+            self.assertFalse(shell.can_point())
+            self.assertEqual(shell.controller.dot_status["state"], "lost")
+            self.world.gaze_override = (.5, .5)
+            shell.realign_motion()
+            pixels = tagged
+            self.assertTrue(pump(lambda: shell.alignment is None and motion.fresh, 5), motion.problem)
+            shell.stop_motion()
+            self.assertTrue(pump(lambda: not motion.thread.is_alive() and shell.can_point(), 4))
+            self.assertEqual(self.wearer.store.load(), initial)
+            shell.start_motion()
+            again = shell.head_motion()
+            self.assertTrue(pump(lambda: again.tags is not None, 3))
+            self.assertEqual(again.target, (.5, .5))
+            shell.alignment.close()
+            self.assertIsNone(shell.head_motion())
+            self.assertTrue(pump(lambda: not again.thread.is_alive(), 3))
+            camera.assert_not_called()
+
     def test_fix_offset_moves_the_dot_onto_the_pointer_and_survives_a_restart(self):
         shell = self.everyday()
         self.world.gaze_override = (0.5, 0.5)

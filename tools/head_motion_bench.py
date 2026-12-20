@@ -1,0 +1,229 @@
+"""Software-only head-motion check. No capture, files, system input or desktop."""
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+import sys
+import time
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
+
+from eyetrack_sdk import Orientation, PixelFormat
+from eyetrack_sdk.capture import CapturedFrame
+from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.dot_presenter import DotPresenter
+from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
+from eyetrack_sdk.screen_pose import ScreenTracker, scene_image, tags
+from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
+
+
+DISPLAY = Display("main", 0, 0, 2560, 1440, True)
+FRAME = 33_333_333
+CASES = ("still", "eyes", "turn", "nod", "both", "translate", "scroll", "video", "border", "cover",
+         "loss", "arm", "slip", "dark", "fast", "late", "lens")
+
+
+def timestamp(ns):
+    return Timestamp(int(ns), 1, ClockDomain.HOST_MONOTONIC, True)
+
+
+def pose(case, t):
+    a = math.sin(2 * math.pi * .55 * t)
+    b = math.sin(2 * math.pi * .43 * t)
+    yaw = 8*a if case in ("turn", "both", "cover", "loss", "late", "lens") else 0
+    if case == "fast":
+        yaw = 18 * math.sin(2 * math.pi * 1.4 * t)
+    pitch = 5*b if case in ("nod", "both") else 0
+    shift = np.array([65*a, 30*b, 80*b]) if case == "translate" else np.zeros(3)
+    rot = cv2.Rodrigues(np.radians([pitch, yaw, 0.]))[0]
+    pivot = np.array([0, 75, -100])
+    origin = pivot - rot @ pivot + shift
+    return rot, origin
+
+
+def target(case, t):
+    if case in ("eyes", "both"):
+        return (.5 + .14 * math.sin(3*t), .5 + .125 * math.sin(2*t))
+    return (.538, .454)
+
+
+def eyes(case, t, point, ns, rng):
+    rot, origin = pose(case, t)
+    fixation = np.array([(point[0]-.5)*600, (point[1]-.5)*337.5, 680])
+    result = []
+    for index, x in enumerate((32, -32)):
+        direction = rot.T @ (fixation - origin) - [x, 0, 0]
+        pupil = 12 * direction / np.linalg.norm(direction)
+        image = .5 + .022 * pupil[:2] + rng.normal(0, .00055, 2)
+        if case == "slip" or (case == "arm" and index == 0):
+            image[0] += .035
+        result.append(EyeObservation(ns, timestamp(ns), SourceKind.SIMULATED, tuple(image), .9))
+    return result
+
+
+def fit():
+    session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
+    session.start(2560, 1440, guided=True, mode="quick")
+    rng = np.random.default_rng(810)
+    for n in range(1800):
+        if session.stage == "live":
+            return session
+        if not session.target or session.paused:
+            break
+        ns = (n+1)*FRAME
+        session.present_target(session.target_token, ns)
+        session.tick(eyes("still", 0, session.target, ns, rng), timestamp(ns))
+    raise RuntimeError(session.message)
+
+
+class Scene:
+    def __init__(self, seed=33, *, distortion=0):
+        self.rng = np.random.default_rng(seed)
+        self.remap = None
+        if distortion:
+            grid = np.indices((720, 1280), np.float32)[::-1].transpose(1, 2, 0) - np.float32([640, 360])
+            self.remap = grid * (1 + distortion * (grid**2).sum(axis=2, keepdims=True) / 640**2)
+            self.remap += np.float32([640, 360])
+        self.panel = np.full((540, 960), 36, np.uint8)
+        for (x, y), tag in zip(((96, 54), (864, 54), (864, 486), (96, 486)), tags()):
+            self.panel[y-49:y+49, x-49:x+49] = 255
+            self.panel[y-35:y+35, x-35:x+35] = cv2.resize(tag, (70, 70), interpolation=cv2.INTER_NEAREST)
+        self.page = np.full((540, 960), 224, np.uint8)
+        for y in range(25, 540, 27):
+            cv2.putText(self.page, "Stationary text   word   |   reading a line on the monitor",
+                        (20, y), cv2.FONT_HERSHEY_SIMPLEX, .8, 20, 2)
+
+    def render(self, case, t, ns, aligning=False):
+        rot, origin = pose(case, t)
+        outer = np.array([[-308, -177, 680], [308, -177, 680], [308, 185, 680], [-308, 185, 680]])
+        camera = (outer - origin) @ rot - [0, -27, 31]
+        corners = np.float32(camera[:, :2] / camera[:, 2:] * 640 + [640, 360])
+        panel = np.full((579, 986), 14, np.uint8)
+        content = self.panel if aligning else self.page
+        if case == "scroll":
+            content = np.roll(content, int(t*1050), axis=0)
+        if case == "video":
+            content = cv2.resize(self.rng.integers(10, 245, (12, 16), np.uint8), (960, 540))
+        if case == "border":
+            content = self.page.copy()
+            margin = 6 + int(t*150) % 20
+            cv2.rectangle(content, (margin, margin), (945, 520), 0, 9)
+        panel[13:553, 13:973] = content
+        matrix = cv2.getPerspectiveTransform(np.float32([[0, 0], [986, 0], [986, 579], [0, 579]]), corners)
+        gray = cv2.warpPerspective(panel, matrix, (1280, 720), borderValue=22 if case == "dark" else 135)
+        if self.remap is not None:
+            gray = cv2.remap(gray, self.remap, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if (case == "cover" and .8 < t < .94) or (case == "loss" and .8 < t < 1.6):
+            gray[0:365, 150:1130] = 110
+        gray = cv2.GaussianBlur(gray, (5, 5), 1.1)
+        cv2.add(gray, self.rng.integers(-5, 6, gray.shape, np.int16), dst=gray, dtype=cv2.CV_8U)
+        data = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        m = FrameMetadata(3, ns, 4, 1280, 720, PixelFormat.BGR24, Orientation.IDENTITY,
+                          CameraRole.WORLD, timestamp(ns))
+        return CapturedFrame(data.tobytes(), m, 1280*3, 0)
+
+
+def observe(tracker, motion, frame, now):
+    stamp = frame.metadata.received_time
+    gray = scene_image(frame, Orientation.IDENTITY)
+    quad = tracker.read(gray, stamp.value_ns, registering=motion.registering)
+    motion.observe(quad, stamp, now, tracker.problem)
+
+
+def register(scene, session):
+    motion = HeadMotion([DISPLAY], (0., 0.))
+    tracker = ScreenTracker()
+    session.set_motion(motion)
+    rng = np.random.default_rng(2)
+    for n in range(250):
+        ns = 60_000_000_000 + n*FRAME
+        if motion.presented is None:
+            motion.presented = ns
+        now = timestamp(ns + 4_000_000)
+        observe(tracker, motion, scene.render("still", 0, ns, True), now)
+        session.estimate(eyes("still", 0, motion.target, ns, rng), now)
+        if not motion.registering:
+            return tracker, motion, ns
+    raise RuntimeError(f"Alignment failed: {motion.problem} ({tracker.problem})")
+
+
+def trial(case, count, seed, *, scene_hz=30):
+    scene = Scene(seed, distortion=.06 if case == "lens" else 0)
+    baseline, session = fit(), fit()
+    tracker, motion, start = register(scene, session)
+    rng = np.random.default_rng(seed)
+    dots = [DotPresenter(), DotPresenter()]
+    times, scores, held, visible = [], [[], []], [], 0
+    positions = []
+    for n in range(count+1):
+        t = n/30
+        ns = start + (n+1)*FRAME
+        point = target(case, t)
+        current = case if n else "still"
+        pair = eyes(current, t, point, ns, rng)
+        delay = .035 if case == "late" else .002
+        if scene_hz == 60:
+            prior = scene.render(current, t-.013-delay, ns-13_000_000)
+            observe(tracker, motion, prior, timestamp(ns-9_000_000))
+            frame = scene.render(current, t+.004-delay, ns+4_000_000)
+        else:
+            frame = scene.render(current, t-.007-delay, ns-7_000_000)
+        now = timestamp(ns+8_000_000)
+        then = time.perf_counter()
+        observe(tracker, motion, frame, now)
+        for i, estimator in ((1, session), (0, baseline)):
+            sample = estimator.estimate(pair, now)
+            dots[i].update(now.value_ns, estimator.eye_estimates)
+            view = dots[i].render(now.value_ns)
+            if not n:
+                continue
+            if i:
+                times.append((time.perf_counter()-then)*1000)
+                visible += int(view.point is not None)
+            error = (math.hypot((view.point[0]-point[0])*2559, (view.point[1]-point[1])*1439)
+                     if view.point else math.nan)
+            scores[i].append(error if sample.valid else math.nan)
+            if i:
+                held.append(error)
+                if sample.valid:
+                    positions.append((t, view.point))
+    lag = None
+    if case in ("eyes", "both") and positions:
+        lag = min(range(-100, 201), key=lambda ms: sum(
+            math.dist(p, target(case, t-ms/1000))**2 for t, p in positions))
+    return scores, times, held, visible, lag
+
+
+def summary(errors):
+    values = np.array(errors)
+    accepted = values[np.isfinite(values)]
+    correct = int(np.sum(accepted <= 48))
+    percentiles = np.percentile(accepted, (50, 95, 100)) if len(accepted) else [math.nan]*3
+    return (f"{correct}/{len(accepted)-correct}/{len(values)-len(accepted)} "
+            f"{100*len(accepted)/len(values):.0f}% " + "/".join(f"{v:.1f}" for v in percentiles))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frames", type=int, default=120)
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    parser.add_argument("--seed", type=int, default=33)
+    parser.add_argument("--scene-hz", type=int, choices=(30, 60), default=30)
+    args = parser.parse_args()
+    cv2.setNumThreads(1)
+    print("SIMULATED 2560x1440 | correct <=48 px/wrong/rejected coverage p50/p95/max px")
+    for case in args.cases:
+        scores, times, held, visible, lag = trial(case, args.frames, args.seed, scene_hz=args.scene_hz)
+        p50, p95 = np.percentile(times, [50, 95])
+        print(f"{case:10} {summary(scores[0]):35} -> {summary(scores[1]):35} "
+              f"incl holds {summary(held)} visible {visible} compute {p50:.2f}/{p95:.2f} ms"
+              + (f" pursuit lag {lag} ms" if lag is not None else ""), flush=True)
+
+
+if __name__ == "__main__":
+    main()
