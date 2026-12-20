@@ -50,6 +50,19 @@ class Base(unittest.TestCase):
 
 
 class RecorderTests(Base):
+    def test_invalid_position_is_not_written_as_a_valid_pupil(self):
+        with FeatureRecorder(self.path) as recorder:
+            self.assertFalse(recorder.record(
+                "right_eye", sequence=1, timestamp=stamp(5), source_kind=SourceKind.SIMULATED,
+                detector="v9", feature=feature(x=float("nan")), confidence=0.7, state="tracking"))
+        self.assertEqual(recorder.write_errors, 1)
+        self.assertEqual(read_feature_log(self.path).rows, [])
+
+    def test_invalid_stream_metadata_does_not_create_an_unusable_log(self):
+        with self.assertRaises(ValueError):
+            FeatureRecorder(self.path, {"streams": 42})
+        self.assertFalse(self.path.exists())
+
     def test_rows_carry_numbers_only_and_metadata_rejects_image_data(self):
         pixels = SimpleNamespace(**feature().__dict__, pixels=b"\x01\x02\x03" * 100)
         with FeatureRecorder(self.path, {"detector": "v9"}) as recorder:
@@ -122,6 +135,31 @@ class RecorderTests(Base):
 
 
 class ReplayTests(Base):
+    def test_missing_valid_pupil_is_rejected_before_summary_or_replay(self):
+        self.write([("right_eye", 1, 10, True, 0.9, None)])
+        header, row = self.path.read_text(encoding="utf-8").splitlines()
+        for coordinate in ("x", "y"):
+            with self.subTest(coordinate=coordinate):
+                self.path.write_text(header + "\n" + json.dumps({**json.loads(row), coordinate: None}) + "\n",
+                                     encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "line 2: missing pupil position"):
+                    read_feature_log(self.path)
+                with self.assertRaisesRegex(ValueError, "line 2: missing pupil position"):
+                    summarize(self.path)
+                with self.assertRaisesRegex(ValueError, "line 2: missing pupil position"):
+                    list(replay_observations(self.path))
+
+    def test_replay_rejects_malformed_streams_and_outside_pupils(self):
+        self.write([("right_eye", 1, 10, True, 0.9, None)])
+        header, row = map(json.loads, self.path.read_text(encoding="utf-8").splitlines())
+        for streams, x in ((None, 100), ({"right_eye": {"width": "640"}}, 100),
+                           (header["streams"], 641)):
+            with self.subTest(streams=streams, x=x):
+                self.path.write_text(json.dumps({**header, "streams": streams}) + "\n" +
+                                     json.dumps({**row, "x": x}) + "\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    list(replay_observations(self.path))
+
     def test_round_trip_preserves_timestamps_order_values_and_replay_provenance(self):
         self.write([("left_eye", 4, 3_000_000_050, True, 0.8, None),
                     ("right_eye", 9, 1_000_000_007, True, 0.9, None),

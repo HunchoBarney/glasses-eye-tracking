@@ -74,16 +74,15 @@ class EyeViews:
             if cached is not None and cached[0] == key:
                 return cached[1]
             factor = max(1, math.ceil(max(meta.width / self.MAX_EDGE, meta.height / self.MAX_EDGE)))
-            ppm, factor, view_width, view_height = preview_ppm_raw(
+            rgb, factor, view_width, view_height = preview_ppm_raw(
                 frame.data, meta.width, meta.height, frame.row_stride, meta.pixel_format,
-                orientation, factor=factor)
-            _, dimensions, _, rgb = ppm.split(b"\n", 3)
-            width, height = (int(value) for value in dimensions.split())
+                orientation, factor=factor, rgb_only=True)
+            width, height = (view_width + factor - 1) // factor, (view_height + factor - 1) // factor
             pupil = None
             values = (feature.x, feature.y, feature.radius_x, feature.radius_y, feature.angle_radians)
             if feature.valid and all(math.isfinite(value) for value in values):
                 pupil = dict(zip(("x", "y", "radius_x", "radius_y", "angle"), values))
-            view = EyeView(role, generation, meta.sequence, bytes(rgb), width, height,
+            view = EyeView(role, generation, meta.sequence, rgb, width, height,
                            view_width, view_height, factor, pupil, tuple(roi), state, reason,
                            meta.received_time)
             with self.runtime.lock:

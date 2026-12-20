@@ -335,6 +335,20 @@ class CameraAssignmentTests(unittest.TestCase):
         self.confirm()
         self.assertFalse(self.make_settings().begin_session()[2])
 
+    def test_deferred_discovery_still_reads_fresh_arrivals_and_confirmation(self):
+        self.confirm()
+        self.settings.enumerate_cameras = lambda: self.fail("enumeration belongs to the worker")
+        profile, connections, confirmed = self.settings.begin_session(refresh=False)
+        self.assertTrue(confirmed)
+        self.assertEqual(profile, self.settings.profile)
+        self.arrivals[self.right] = "101"
+        self.assertFalse(self.settings.begin_session(refresh=False)[2])
+        with self.assertRaises(ValueError):
+            self.settings.confirm(profile, connections)
+        self.arrivals[self.right] = "100"
+        self.settings.state_path.unlink()
+        self.assertFalse(self.settings.begin_session(refresh=False)[2])
+
     def test_swap_persists_sources_keeps_mounted_rotations_and_moves_sensor_intrinsics(self):
         self.confirm()
         self.settings.swap_eyes()

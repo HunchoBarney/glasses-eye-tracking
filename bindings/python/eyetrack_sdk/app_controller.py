@@ -124,6 +124,7 @@ class AppController:
         # mapping's normalized frame; saved per wearer by the shell.
         self.gaze_offset = (0.0, 0.0)
         self._last_dot = None
+        self._retry_dot = None
         self._publish()
 
     def _check_owner(self):
@@ -153,6 +154,9 @@ class AppController:
             raise CommandError("The cameras are already running or still stopping.")
         self.runtime_id = secrets.token_hex(12)
         self._closing_error = None
+        self._last_dot = self._offscreen_since = None
+        self._saved_calibration_id = self._restore_key = None
+        self.gaze_offset = (0.0, 0.0)
         try:
             self.runtime = self.runtime_factory()
         except (OSError, RuntimeError, ValueError) as error:
@@ -170,6 +174,8 @@ class AppController:
         self._publish()
 
     def _hide_markers(self, *, dot=True):
+        self._last_dot = None
+        self.dot_status = None
         if self.reference is not None:
             self.reference.clear()
         if dot and self.dot_marker is not None:
@@ -183,8 +189,13 @@ class AppController:
     def stop(self, *, restart=False):
         self._check_owner()
         self._restart = restart
+        if not restart:
+            self._retry_dot = None
+        elif (self.connection_state == "error" and self._dot_visible and self._last_dot and
+              self._last_dot[1] is not None):
+            self._retry_dot = (self._last_dot[1], self._dot_frame[1])
         self.output_enabled = False
-        self._hide_markers()
+        self._hide_markers(dot=self._retry_dot is None)
         self.dot_presenter.reset()
         self.calibration_display = None
         self.calibration_surface = None
@@ -226,6 +237,7 @@ class AppController:
         self._publish()
 
     def _invalidate_mapping(self, message):
+        self._retry_dot = None
         if self.runtime is not None:
             self.runtime.cancel_calibration(message)
         self.calibration_display = None
@@ -320,6 +332,7 @@ class AppController:
             if enabled and self.runtime is not None and not getattr(self.runtime, "assignment_confirmed", True):
                 raise CommandError("Confirm the eye camera sides before enabling the desktop dot.")
             self.output_mode, self.output_enabled = mode, enabled
+            self._last_dot = self._retry_dot = None
         elif action in ("calibrate", "pause", "resume", "cancel", "collect", "select_pupil"):
             if self.runtime is None or self.connection_state != "connected":
                 raise CommandError("Start the eye cameras before using this control.")
@@ -400,9 +413,10 @@ class AppController:
                 self.eye_views.select_pupil(
                     command.get("role"), sequence=command.get("sequence"),
                     generation=command.get("generation"), x=command.get("x"), y=command.get("y"))
-                self.calibration_display = None
-                self.calibration_surface = None
-                self._hide_markers()
+                self._last_dot = None
+                if not self.has_mapping:
+                    self.calibration_display = self.calibration_surface = None
+                    self._hide_markers()
         else:
             raise CommandError("Unknown control action")
         self._publish()
@@ -515,7 +529,7 @@ class AppController:
     OFFSCREEN_NS = 300_000_000
     OFFSCREEN_OPACITY = 0.55
 
-    def _show_dot(self, view, now_ns=None):
+    def _show_dot(self, view, now_ns=None, *, sample_ns=None, generation=None):
         """Place the dot for a presenter view. Off-screen and monitor-gap
         points clamp to the nearest display edge."""
         world_mode, simulated = self._dot_frame
@@ -532,13 +546,25 @@ class AppController:
                 edge, opacity = placed[1], opacity * self.OFFSCREEN_OPACITY
         self.dot_status = {"state": view.state, "message": view.message, "opacity": round(opacity, 2),
                            "halo_px": round(view.halo_px, 1), "edge": edge is not None}
-        self._last_dot = (view, placed[0] if placed else None, now_ns)
+        self._last_dot = (view, placed[0] if placed else None, sample_ns, generation)
         if placed is None:
+            if self._retry_dot is not None:
+                self._show_retry_dot()
+                return
             self.dot_marker.hide()
             return
+        self._retry_dot = None
         self.dot_marker.present(placed[0], state=view.state, halo_px=view.halo_px,
                                 opacity=opacity, edge=edge, test=simulated)
         self._dot_visible = opacity > 0
+
+    def _show_retry_dot(self):
+        point, simulated = self._retry_dot
+        self.dot_marker.present(point, state="error", halo_px=DotPresenter.MIN_HALO_PX,
+                                opacity=1.0, edge=None, test=simulated)
+        self._dot_visible = True
+        self.dot_status = {"state": "error", "message": "Reconnecting the eye cameras.",
+                           "opacity": 1.0, "halo_px": DotPresenter.MIN_HALO_PX, "edge": False}
 
     def _present_gaze(self, runtime, stage, world_mode, simulated):
         if stage == "live" and self.calibration_display is not None and self.displays:
@@ -549,6 +575,13 @@ class AppController:
         with runtime.lock:
             now = runtime.capture_api.now()
             session = runtime.session
+            generation = runtime.generation
+            if simulated:
+                sample_ns = min((item[2] for item in session.eye_estimates.values()), default=None)
+            else:
+                sample = runtime.dot.last_valid_sample
+                sample_ns = (sample.sample_time.value_ns if sample is not None and
+                             sample.sequence == session.sequence else None)
             metrics = session.metrics if isinstance(session.metrics, dict) else {}
             rms = metrics.get("normalized_rms")
             self.dot_presenter.base_error_px = (
@@ -571,11 +604,23 @@ class AppController:
             return
         self._dot_frame = (world_mode, simulated)
         self._show_dot(self.dot_presenter.render(now.value_ns, glasses_off=glasses_off, fault=fault),
-                       now.value_ns)
+                       now.value_ns, sample_ns=sample_ns, generation=generation)
 
     def _present(self):
         self._dot_visible = False
         self.dot_status = None
+        self._last_dot = None
+        if self._retry_dot is not None:
+            if self.connection_state != "connected" or not getattr(self.runtime, "assignment_confirmed", True):
+                try:
+                    self._show_retry_dot()
+                except Exception as error:
+                    self.overlay_error = str(error)
+                    self._retry_dot = None
+                    self._hide_markers()
+                return
+            if not self.has_mapping:
+                self._retry_dot = None
         if self.connection_state != "connected" or self.runtime is None:
             keep = (self.connection_state == "error" and self.output_enabled and
                     self.output_mode == "gaze" and self.dot_marker is not None and
@@ -699,7 +744,7 @@ class AppController:
                 # for diagnostics.
                 raw = row.get("tracking_state")
                 steady = self._steady.setdefault(role, _Steady()).update(raw == "tracking", now.value_ns)
-                row["status_state"] = ("tracking" if steady else
+                row["status_state"] = ("stale" if raw == "stale" else "tracking" if steady else
                                        "acquiring" if raw == "tracking" else raw)
             camera_status = runtime.camera_status_snapshot()
         state = {
@@ -752,25 +797,40 @@ class AppController:
         self.calibration_store = store
         self._saved_calibration_id = self._restore_key = None
         self.gaze_offset = (0.0, 0.0)
-        if self.runtime is not None and not self._active():
-            self.runtime.cancel_calibration("Switched wearer.")
+        if self.runtime is not None:
+            reset = getattr(self.runtime, "reset", self.runtime.cancel_calibration)
+            reset("Switched wearer.")
+        self._retry_dot = self._dot_sequence = self._offscreen_since = None
+        self._hide_markers()
+        self.output_enabled = False
         self.calibration_display = self.calibration_surface = None
         self.dot_presenter.reset()
         self._publish()
 
-    TRACKED_LOOKS = ("tracking", "one_eye", "uncertain", "blink")
-    GAZE_POINT_MAX_AGE_NS = 250_000_000
+    TRACKED_LOOKS = ("tracking", "one_eye")
+    GAZE_POINT_MAX_AGE_NS = DotPresenter.HOLD_NS
 
     def gaze_pixel(self):
         """Desktop pixel where the dot shows the gaze now, or None when it
         is not following the eyes (lost, parked, error, no mapping)."""
-        if self._last_dot is None or self.runtime is None:
+        runtime = self.runtime
+        if (self._last_dot is None or runtime is None or self.connection_state != "connected" or
+                not self.output_enabled or self.output_mode != "gaze" or self.calibration_display is None):
             return None
-        view, pixel, stamp = self._last_dot
+        view, pixel, stamp, generation = self._last_dot
         if pixel is None or stamp is None or view.state not in self.TRACKED_LOOKS:
             return None
-        now = self.runtime.capture_api.now().value_ns
-        return pixel if 0 <= now - stamp <= self.GAZE_POINT_MAX_AGE_NS else None
+        with runtime.lock:
+            if (not runtime.ready or runtime.error or runtime.stop_event.is_set() or
+                    not getattr(runtime, "assignment_confirmed", True) or generation != runtime.generation or
+                    runtime.session.stage != "live" or not runtime.session.eye_estimates):
+                return None
+            now = runtime.capture_api.now()
+            if not now.valid or not 0 <= now.value_ns - stamp <= self.GAZE_POINT_MAX_AGE_NS:
+                return None
+            if runtime.session.source_kind == SourceKind.LIVE and runtime.dot.render(now).point is None:
+                return None
+            return pixel
 
     MAX_OFFSET = 0.35
 
