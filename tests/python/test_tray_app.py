@@ -317,6 +317,18 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertEqual(window.flow.screen_phase, "passed")
         self.assertEqual(window.pages["screen"]["message"].text(), "")
 
+    def test_failed_session_survives_until_controller_handles_the_replacement(self):
+        shell = self.everyday()
+        shell.controller.fit_failure = None
+        self.world.detection = {"left": 1, "right": 1}
+        self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
+        shell.start_screen_fit()
+        runtime = shell.controller.runtime
+        with runtime.lock:
+            runtime.session.stage, runtime.session.message = "failed", "Declined by validation."
+            self.assertEqual(shell.screen_fit_state(), ("failed", "Declined by validation."))
+            self.assertEqual(runtime.session.stage, "failed")
+
     def test_final_capture_shows_all_completed_points_not_the_previous_index(self):
         shell = self.shell(start=False)
         self.addCleanup(shell.quit)

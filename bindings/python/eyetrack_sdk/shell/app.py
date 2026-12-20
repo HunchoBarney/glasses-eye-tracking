@@ -994,7 +994,7 @@ class TrayApp(QObject):
     def start_screen_fit(self):
         if not self.views_ready():
             raise ValueError("The eye cameras are still starting. Try again in a moment.")
-        self._restore_on_failure = self.has_mapping()
+        self._restore_on_failure = not hasattr(self.controller, "fit_failure") and self.has_mapping()
         self._fit_cancelled = False
         self.stage.open()
         try:
