@@ -204,6 +204,18 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.has_mapping, 10))
 
+    def test_simulation_never_constructs_the_desktop_pointer(self):
+        from unittest.mock import patch
+        from eyetrack_sdk.shell.app import TrayApp
+
+        with patch("eyetrack_sdk.shell.app._Pointer", side_effect=AssertionError("real pointer")):
+            shell = TrayApp(APP, data_dir=self.data, simulate=self.world, tray=False)
+            self.addCleanup(shell.quit)
+            self.assertTrue(pump(shell.can_point, 5))
+            target = shell.jump_pointer()
+            self.assertIsNotNone(target)
+            self.assertEqual(shell.pointer.get(), target)
+
     def test_first_run_without_a_wearer_opens_setup_and_never_offers_the_obsbot(self):
         (self.data / "settings.json").unlink()
         self.wearer.store.delete()

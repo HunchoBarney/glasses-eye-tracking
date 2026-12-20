@@ -165,7 +165,10 @@ class TrayApp(QObject):
         self.record_features = Path(record_features) if record_features else None
         self._feature_sessions = 0
         self.sdk = None
-        self.pointer = pointer or _Pointer()
+        if pointer is None and self.sim is not None:
+            from ..sim import SimPointer
+            pointer = SimPointer()
+        self.pointer = _Pointer() if pointer is None else pointer
         self.hotkeys = hotkeys or GlobalHotkeys()
         self.login = login or StartWithWindows()
         self.paused = False
