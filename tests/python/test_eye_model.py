@@ -139,6 +139,20 @@ class EyeModelTests(unittest.TestCase):
                                    (0.4, 0.25, -math.sqrt(1 - 0.4**2 - 0.25**2))[index],
                                    delta=1e-6)
 
+    def test_a_ray_missing_the_fitted_sphere_is_not_redirected_to_make_a_gaze(self):
+        from dataclasses import replace
+        model = EyeModel3D(image_width=WIDTH, image_height=HEIGHT, focal_length=FOCAL, min_observations=4)
+        for x, y in ((-0.25, -0.25), (0.25, 0.25), (-0.25, 0.25), (0.25, -0.25)):
+            gaze = (x, y, -math.sqrt(1 - x*x - y*y))
+            feature = feature_for_gaze(gaze, sphere_center=(0, 0, 60))
+            estimate = model.process(feature)
+        self.assertTrue(estimate.valid)
+        displaced = replace(feature_for_gaze((0.2, 0, -math.sqrt(0.96))), x=80)
+        estimate = model.process(displaced, update_model=False)
+        self.assertFalse(estimate.valid)
+        self.assertIsNone(estimate.gaze_vector)
+        self.assertTrue(model.process(feature, update_model=False).valid)
+
     def test_eye_model_requires_gaze_spread_and_rejects_bad_features(self):
         model = EyeModel3D(image_width=WIDTH, image_height=HEIGHT, focal_length=FOCAL,
                            min_observations=4)

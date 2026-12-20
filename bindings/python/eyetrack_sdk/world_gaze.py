@@ -1,10 +1,8 @@
-"""Head-pose-free screen gaze via the world camera.
+"""Experimental screen mapping via four visible world-camera fiducials.
 
-The world camera is mounted on the same head as the eye cameras, so a fitted
-pupil -> world-image map is head-pose-invariant. Four bullseye fiducials pinned
-to the screen corners are located in each world frame; the resulting
-homography maps world-image points onto the screen. Head motion moves both
-camera sets together, so it cancels by construction.
+A homography relates the current image of a planar display to screen
+coordinates. It cannot correct an eye camera moving relative to the head,
+depth-dependent parallax between eyes and camera, or stale screen poses.
 
 Everything here is pure Python on downscaled luma; no image data is retained.
 """
@@ -30,7 +28,9 @@ def _luma(data, width, height, row_stride, pixel_format, step):
     """Downsampled luminance rows: list of lists, y-major."""
     width, height, row_stride, step = (
         _integer(value, 32) for value in (width, height, row_stride, step))
-    if step < 1 or row_stride < width or len(data) < row_stride * height:
+    channels = 3 if pixel_format == PixelFormat.BGR24 else 1
+    if (step < 1 or min(width, height) < 2 or row_stride < width * channels or
+            len(data) < row_stride * (height - 1) + width * channels):
         raise ValueError("Frame geometry is inconsistent")
     if pixel_format == PixelFormat.GRAY8:
         channel = 0
@@ -81,7 +81,7 @@ def sample_luma(data, width, height, row_stride, pixel_format, point, *,
 
 def detect_fiducials(data, width, height, row_stride, pixel_format, *, step=2,
                      min_contrast=50, limit=8):
-    """Centers of dark-core/bright-ring markers as (x, y) pixel coords.
+    """Centers of dark-core/bright-ring markers in normalized image coordinates.
 
     Probes every dark pixel with a small core/ring contrast test — much cheaper
     than connected-component labelling — then dedupes by contrast. Cells near
@@ -137,8 +137,7 @@ def detect_fiducials(data, width, height, row_stride, pixel_format, *, step=2,
                             wy / weights if weights else float(y)))
             if len(centers) >= limit:
                 break
-    scale = step
-    return [((x * scale + scale / 2) / (width - 1), (y * scale + scale / 2) / (height - 1))
+    return [(x * step / (width - 1), y * step / (height - 1))
             for _, x, y in centers]
 
 
@@ -164,6 +163,8 @@ def solve_homography(source, target):
         return None
     matrix = []
     for (x, y), (u, v) in zip(source, target):
+        if not all(math.isfinite(value) for value in (x, y, u, v)):
+            return None
         matrix.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u])
         matrix.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v])
     for column in range(8):
@@ -179,7 +180,8 @@ def solve_homography(source, target):
                 matrix[row] = [value - factor * reference
                                for value, reference in zip(matrix[row], matrix[column])]
     # Gauss-Jordan leaves the coefficient vector in the rhs column.
-    return tuple(row[8] for row in matrix)
+    result = tuple(row[8] for row in matrix)
+    return result if all(math.isfinite(value) for value in result) else None
 
 
 class Homography:

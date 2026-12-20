@@ -41,6 +41,13 @@ class WorldGazeUnitTests(unittest.TestCase):
             self.assertTrue(any(abs(c[0] - spot[0]) < 0.03 and abs(c[1] - spot[1]) < 0.03
                                 for c in centers), spot)
 
+    def test_downsampled_centroid_uses_pixel_centers_and_checks_color_stride(self):
+        data, stride = gray_frame(321, 241, [(0.5, 0.5)])
+        self.assertEqual(detect_fiducials(data, 321, 241, stride, PixelFormat.GRAY8, step=2),
+                         [(0.5, 0.5)])
+        with self.assertRaises(ValueError):
+            detect_fiducials(data, 321, 241, stride, PixelFormat.BGR24)
+
     def test_detect_fiducials_rejects_empty_or_flat_frames(self):
         self.assertEqual(detect_fiducials(bytes([180] * 160 * 120), 160, 120, 160,
                                           PixelFormat.GRAY8, step=2), [])
@@ -215,6 +222,17 @@ class WorldModeSessionTests(unittest.TestCase):
         self.assertTrue(moved.valid)
         self.assertAlmostEqual(moved.x, 0.35, places=4)
         self.assertAlmostEqual(moved.y, 0.7, places=4)
+
+    def test_validation_checks_the_actual_return_transform_in_screen_coordinates(self):
+        self.start()
+        for _ in TRAIN_TARGETS:
+            self.collect_target()
+        self.session.world_to_screen = lambda p: (self.world_to_screen(p)[0] + 0.15, self.world_to_screen(p)[1])
+        for _ in VALIDATION_TARGETS:
+            self.collect_target()
+        self.assertEqual(self.session.stage, "failed")
+        self.assertAlmostEqual(self.session.metrics["normalized_rms"], 0.15, places=5)
+        self.assertIsNone(self.session.export())
 
     def test_lost_quad_hides_gaze_and_never_invents_a_point(self):
         self.start()

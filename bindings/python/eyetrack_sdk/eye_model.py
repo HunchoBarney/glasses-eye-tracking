@@ -12,7 +12,8 @@ EYE_RADIUS = 10.392304845413264
 
 
 def _dot(first, second):
-    return sum(a * b for a, b in zip(first, second))
+    value = first[0] * second[0] + first[1] * second[1]
+    return value if len(first) == 2 else value + first[2] * second[2]
 
 
 def _norm(vector):
@@ -263,12 +264,12 @@ def unproject_ellipse(center, major_radius, minor_radius, angle, focal_length,
             continue
         z_value = term_a * circle_radius / math.sqrt(denominator_2)
         prime = (-term_b / term_a * z_value, -term_c / term_a * z_value, z_value)
-        canonical = tuple(_mat_vec(t3, prime)[index] + t2[index] for index in range(3))
+        canonical = tuple(a + b for a, b in zip(_mat_vec(t3, prime), t2))
         transformed = _mat_vec(transform, canonical)
         point = (transformed[0], transformed[1], transformed[2] + focal_length)
         if point[2] < 0:
             prime = tuple(-value for value in prime)
-            canonical = tuple(_mat_vec(t3, prime)[index] + t2[index] for index in range(3))
+            canonical = tuple(a + b for a, b in zip(_mat_vec(t3, prime), t2))
             transformed = _mat_vec(transform, canonical)
             point = (transformed[0], transformed[1], transformed[2] + focal_length)
         if point[2] <= 1e-9 or not all(math.isfinite(value) for value in point):
@@ -379,9 +380,9 @@ class EyeModel3D:
                 normal = _normalize(candidate.normal)
                 if normal is None:
                     continue
-                selected.append((candidate.center, normal, observation.confidence))
-                for _point, other_normal, _confidence in selected[:-1]:
+                for _point, other_normal, _confidence in selected:
                     minimum_dot = min(minimum_dot, _dot(normal, other_normal))
+                selected.append((candidate.center, normal, observation.confidence))
             return selected, minimum_dot
 
         def constraints_for(selected):
@@ -411,12 +412,8 @@ class EyeModel3D:
         def residuals_for(constraints, center):
             residuals = []
             for origin, direction, _confidence, _point in constraints:
-                projector = tuple(tuple(
-                    (1.0 if row == column else 0.0) - direction[row] * direction[column]
-                    for column in range(3)) for row in range(3))
                 delta = tuple(origin[index] - center[index] for index in range(3))
-                projected_delta = _mat_vec(projector, delta)
-                residuals.append(math.sqrt(_dot(projected_delta, projected_delta)))
+                residuals.append(_norm(_cross(direction, delta)))
             return residuals
 
         selected, minimum_dot = choose_candidates()
@@ -482,12 +479,8 @@ class EyeModel3D:
         sphere_2d = _project_point(self.sphere_center, self.focal_length)
         if sphere_2d is None:
             return None
-        projected = _project_line(observation.circles[0].center, observation.circles[0].normal,
-                                  self.focal_length)
-        if projected is None:
-            return None
-        delta = (projected[0][0] - sphere_2d[0], projected[0][1] - sphere_2d[1])
-        return observation.circles[0] if _dot(delta, projected[1]) >= 0 else observation.circles[1]
+        delta = (observation.gaze_origin[0] - sphere_2d[0], observation.gaze_origin[1] - sphere_2d[1])
+        return observation.circles[0] if _dot(delta, observation.gaze_direction) >= 0 else observation.circles[1]
 
     def _predict(self, observation: _Observation):
         circle = self._disambiguate(observation)
@@ -502,32 +495,12 @@ class EyeModel3D:
         intermediate = _dot(direction, to_center)
         discriminant = (intermediate * intermediate - _dot(to_center, to_center) +
                         sphere_radius * sphere_radius)
-        if discriminant >= 0:
-            root = math.sqrt(discriminant)
-            candidates = (-intermediate + root, -intermediate - root)
-            positives = [value for value in candidates if value > 0]
-            if not positives:
-                return None
-            distance = min(positives)
-            pupil_center = tuple(distance * value for value in direction)
-        else:
-            projected = tuple(intermediate * value for value in direction)
-            corrected = _normalize(tuple(self.sphere_center[index] - projected[index]
-                                       for index in range(3)))
-            if corrected is None:
-                return None
-            intermediate = _dot(corrected, to_center)
-            discriminant = (intermediate * intermediate - _dot(to_center, to_center) +
-                            sphere_radius * sphere_radius)
-            if discriminant < 0:
-                return None
-            root = math.sqrt(discriminant)
-            candidates = (-intermediate + root, -intermediate - root)
-            positives = [value for value in candidates if value > 0]
-            if not positives:
-                return None
-            distance = min(positives)
-            pupil_center = tuple(distance * value for value in corrected)
+        if discriminant < 0:
+            return None
+        distance = -intermediate - math.sqrt(discriminant)
+        if distance <= 0:
+            return None
+        pupil_center = tuple(distance * value for value in direction)
         gaze = _normalize(tuple(pupil_center[index] - self.sphere_center[index]
                                 for index in range(3)))
         if gaze is None or gaze[2] >= -0.05:

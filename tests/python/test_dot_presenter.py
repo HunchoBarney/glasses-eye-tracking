@@ -115,6 +115,29 @@ class PresenterStateTests(unittest.TestCase):
         self.assertGreater(view.halo_px, 60)
         self.assertLessEqual(view.halo_px, DotPresenter.MAX_HALO_PX)
 
+    def test_drift_cannot_teach_the_presenter_to_ignore_disagreement(self):
+        for fps in (15, 30, 120):
+            self.presenter.reset()
+            for i in range(6 * fps):
+                now = i * 1000 * MS // fps
+                delta = i / (6 * fps) * 0.2
+                self.presenter.update(now, eyes((0.5 + delta, 0.5), left=(0.5, 0.5), time_ns=now))
+            self.assertEqual(self.presenter.render(now).state, "uncertain")
+
+    def test_repeated_stale_or_future_estimates_do_not_refresh_a_frozen_point(self):
+        self.presenter.update(65 * MS, eyes((0.5, 0.5), time_ns=0))
+        for elapsed in range(80, 500, 20):
+            self.presenter.update(elapsed * MS, eyes((0.8, 0.5), time_ns=0))
+        self.presenter.update(500 * MS, eyes((0.8, 0.5), time_ns=501 * MS))
+        view = self.presenter.render(500 * MS)
+        self.assertEqual((view.state, view.point), ("lost", (0.5, 0.5)))
+
+    def test_late_partner_can_signal_disagreement_without_refreshing_time(self):
+        self.presenter.update(0, eyes((0.3, 0.5), left=False))
+        self.presenter.update(20 * MS, eyes((0.3, 0.5), left=(0.7, 0.5)))
+        self.assertEqual(self.presenter.render(20 * MS).state, "uncertain")
+        self.assertEqual(self.presenter.render(400 * MS).state, "lost")
+
     def test_blink_changes_nothing(self):
         tracking = self.feed(0, 1000 * MS, (0.3, 0.6))
         for after_ms in (100, 250, 399):
@@ -330,6 +353,11 @@ class PlacementTests(unittest.TestCase):
         point, edge, _ = clamp_to_displays(self.displays, (800, 1400), inset=16)
         self.assertEqual(point, (800, 1063))
         self.assertAlmostEqual(edge, math.pi / 2)
+
+    def test_edge_inset_does_not_move_a_corner_point_to_the_other_display(self):
+        for x in (1920, 1920.1):
+            point, edge, distance = clamp_to_displays(self.displays, (x, 200), inset=16)
+            self.assertEqual((point, edge, distance), ((1936, 216), None, 0.0))
 
     def test_monitor_gap_clamps_to_the_nearest_display(self):
         point, edge, distance = clamp_to_displays(self.displays, (2500, 60), inset=16)

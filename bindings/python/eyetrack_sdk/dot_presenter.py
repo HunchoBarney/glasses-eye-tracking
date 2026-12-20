@@ -27,7 +27,7 @@ MESSAGES = {
     "tracking": "",
     "one_eye": "Following one eye.",
     "uncertain": "The eyes disagree; the halo shows the uncertainty.",
-    "blink": "",
+    "blink": "Holding the last gaze position.",
     "lost": "Can't see your eyes. The dot holds its last position.",
     "parked": "Glasses off. The dot returns when you put them on.",
 }
@@ -59,6 +59,7 @@ class DotPresenter:
     SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 1.0}
     RESET_GAP_NS = 200_000_000
     PAIR_SKEW_NS = 40_000_000
+    MAX_AGE_NS = 100_000_000
     AGREE = 0.08
     OFFSET_RATE = 0.05
     HOLD_NS = 70_000_000
@@ -94,17 +95,21 @@ class DotPresenter:
     def has_point(self):
         return self._anchor is not None
 
+    @property
+    def confirming_move(self):
+        return self._pending_saccade
+
     def _px(self, a, b):
         return math.hypot((a[0] - b[0]) * self.surface_px[0], (a[1] - b[1]) * self.surface_px[1])
 
     @staticmethod
-    def _usable(estimate):
+    def _usable(estimate, now_ns):
         try:
             (x, y), quality, time_ns = estimate
-        except (TypeError, ValueError):
+            return (math.isfinite(x) and math.isfinite(y) and 0.15 <= quality <= 1 and
+                    type(time_ns) is int and 0 <= now_ns - time_ns <= DotPresenter.MAX_AGE_NS)
+        except (TypeError, ValueError, OverflowError):
             return False
-        return (all(math.isfinite(value) for value in (x, y)) and math.isfinite(quality) and
-                quality > 0 and type(time_ns) is int)
 
     def _fuse(self, eyes):
         """(point, state, spread px, sample ns) from usable per-eye estimates."""
@@ -119,10 +124,12 @@ class DotPresenter:
             return (single[0] + sign * ox, single[1] + sign * oy), "one_eye", 0.0, sample_ns
         (right, right_quality, right_ns), (left, left_quality, left_ns) = eyes[0], eyes[1]
         residual = (right[0] - left[0] - ox, right[1] - left[1] - oy)
-        disagreement = math.hypot(*residual)
+        disagreement = math.dist(right, left)
         if disagreement <= self.AGREE:
-            ox += self.OFFSET_RATE * residual[0]
-            oy += self.OFFSET_RATE * residual[1]
+            dt = (max(right_ns, left_ns) - self._raw_ns) / 1e9 if self._raw_ns is not None else 1 / 30
+            rate = 1 - (1 - self.OFFSET_RATE) ** min(2, dt * 30)
+            ox += rate * residual[0]
+            oy += rate * residual[1]
             self._offset = (ox, oy)
         total = right_quality + left_quality
         point = tuple((right_quality * (r - o / 2) + left_quality * (l + o / 2)) / total
@@ -137,8 +144,15 @@ class DotPresenter:
         ((x, y) screen-normalized, quality, sample time ns). An empty update
         changes nothing; time since the last good one drives blink and lost."""
         eyes = {index: estimate for index, estimate in (estimates or {}).items()
-                if index in (0, 1) and self._usable(estimate)}
+                if index in (0, 1) and self._usable(estimate, now_ns)}
         if not eyes:
+            return
+        newest = max(row[2] for row in eyes.values())
+        if self._raw_ns is not None and newest < self._raw_ns:
+            return
+        if newest == self._raw_ns:
+            if len(eyes) == 2 and self._state == "one_eye":
+                _, self._state, self._spread_px, _ = self._fuse(eyes)
             return
         point, state, spread, sample_ns = self._fuse(eyes)
         speed = step = 0.0
@@ -146,7 +160,7 @@ class DotPresenter:
             step = self._px(point, self._raw)
             speed = step / ((sample_ns - self._raw_ns) / 1e9)
         self._raw, self._raw_ns = point, sample_ns
-        held = self._good_ns is not None and now_ns - self._good_ns > self.HOLD_NS
+        held = self._good_ns is not None and sample_ns - self._good_ns > self.HOLD_NS
         gap = self._filtered_ns is None or not 0 < sample_ns - self._filtered_ns <= self.RESET_GAP_NS
         dead_zone = self.DEAD_ZONE_DEG * self.PIXELS_PER_DEGREE
         # A saccade must clear the measured fixation noise as well as 1 deg,
@@ -196,7 +210,7 @@ class DotPresenter:
                 self._anchor, self._moving = filtered, True
         self._filtered_ns = sample_ns
         self._parked_ns = self._lost_from = None
-        self._good_ns, self._state, self._spread_px = now_ns, state, spread
+        self._good_ns, self._state, self._spread_px = sample_ns, state, spread
 
     def _point(self, now_ns):
         if self._ease is None:

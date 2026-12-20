@@ -187,6 +187,11 @@ class PureDetector:
             # radius is plenty to find it, and the crop pass measures it.
             threshold, scale = self.track_threshold, min(1.0, max(0.4, 12.0 / prior.radius_y))
         best, confidence = self._search(gray[y0:y0 + roi_height, x0:x0 + roi_width], radius_range, scale)
+        if best is not None and prior is not None and prior.valid:
+            if (math.hypot(best.cx + x0 - prior.x, best.cy + y0 - prior.y) > max(24, 2.5 * prior.radius_y)
+                    or not 0.55 <= best.major / prior.radius_x <= 1.6
+                    or not 0.55 <= best.minor / prior.radius_y <= 1.6):
+                best = None
         if best is None or best.confidence < threshold:
             return EyeFeature(False, math.nan, math.nan, math.nan, math.nan, confidence,
                               math.nan, 0.0, math.nan, PURE_ALGORITHM_VERSION)

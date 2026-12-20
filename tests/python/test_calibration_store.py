@@ -30,6 +30,25 @@ class CalibrationStoreTests(unittest.TestCase):
         store.path.write_text(json.dumps({"version": 99, "fingerprint": {}, "mapping": {}}), encoding="utf-8")
         self.assertIsNone(store.load())
 
+    def test_misfiled_fit_and_oversized_offsets_are_not_restored(self):
+        store = CalibrationStore(self.root, wearer="one")
+        store.save({"eye_mode": "detail"}, {"training": [[0.1] * 6]})
+        document = json.loads(store.path.read_text())
+        for offset in ([0.34, 0.34], [True, 0], [10**400, 0]):
+            store.path.write_text(json.dumps({**document, "offset": offset}))
+            self.assertEqual(store.offset(), (0, 0))
+        store.path.write_text(json.dumps({**document, "wearer": "other"}))
+        self.assertIsNone(store.load())
+
+    def test_transient_read_error_cannot_replace_a_good_fit_with_metadata(self):
+        store = CalibrationStore(self.root)
+        store.save({"eye_mode": "detail"}, {"training": [[0.1] * 6]})
+        previous = store.path.read_bytes()
+        with patch("pathlib.Path.open", side_effect=PermissionError("busy")):
+            with self.assertRaises(PermissionError):
+                store.update_metadata(used="today")
+        self.assertEqual(store.path.read_bytes(), previous)
+
     def test_wearer_names_cannot_escape_the_store(self):
         for wearer in ("", "../x", "a/b", "x" * 65, None):
             with self.subTest(wearer=wearer), self.assertRaises(ValueError):

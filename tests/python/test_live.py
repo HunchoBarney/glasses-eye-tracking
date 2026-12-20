@@ -974,6 +974,51 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertTrue(self.published()["output"]["visible"])
         self.assert_no_gaze_action()
 
+    def test_edge_inset_is_only_visual_and_offset_cannot_push_actions_offscreen(self):
+        self.complete_calibration()
+        for _ in range(4):
+            self.gaze((0.998, 0.5))
+        self.assertEqual(self.dot_marker.present.call_args.args[0][0], -17)
+        self.assertEqual(self.controller.gaze_pixel()[0], -3)
+        self.gaze((1.001, 0.5))
+        self.assertIsNotNone(self.runtime.dot.render(self.now()).point)
+        self.assert_no_gaze_action()
+        self.controller.gaze_offset = (0.03, 0)
+        for _ in range(4):
+            self.gaze((0.993, 0.5))
+            self.assert_no_gaze_action()
+        self.assertTrue(self.published()["output"]["visible"])
+
+    def test_monitor_gaps_block_gaze_and_pointer_even_while_the_dot_is_visible(self):
+        self.controller.update_displays(self.controller.displays + (Display("right", 400, -300, 1000, 1200),))
+        self.complete_calibration()
+        for _ in range(4):
+            self.gaze((0.4, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        with self.assertRaises(CommandError):
+            self.controller.fix_offset((200, 300))
+        for _ in range(4):
+            self.gaze((0.54, 0.5))
+            self.assert_no_gaze_action()
+        self.assertTrue(self.published()["output"]["visible"])
+
+    def test_offset_cannot_be_set_from_an_unconfirmed_jump(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.gaze((0.5, 0.5))
+        self.gaze((0.7, 0.5))
+        with self.assertRaises(CommandError):
+            self.controller.fix_offset((-360, 350))
+        self.gaze((0.7, 0.5))
+        self.controller.fix_offset((-360, 350))
+        self.assert_no_gaze_action()
+
+    def test_replay_has_no_pointer_authority(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        with patch.object(self.runtime.session, "source_kind", SourceKind.REPLAY):
+            self.assert_no_gaze_action()
+
     def test_actions_expire_immediately_when_switching_wearer_or_stopping(self):
         self.complete_calibration()
         self.gaze((0.5, 0.5))
@@ -1218,6 +1263,167 @@ class LiveCalibrationControlTests(unittest.TestCase):
                 self.assertEqual(runtime.session.stage, "align")
         runtime, _ = self.restarted(store)
         self.assertEqual(runtime.session.stage, "live")
+
+    def saved_fit(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name)
+        self.controller.calibration_store = store
+        self.controller.tick()
+        self.complete_calibration()
+        self.controller.gaze_offset = (0.05, -0.02)
+        store.save_offset(self.controller.gaze_offset)
+        return store, self.runtime.session.calibration_id
+
+    def test_cancel_replacement_restores_checked_fit_offset_and_output_preference(self):
+        store, original = self.saved_fit()
+        saved = store.path.read_bytes()
+        self.command("output", mode="gaze", enabled=False)
+        self.start()
+        self.command("cancel")
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(self.runtime.session.calibration_id, original)
+        self.assertFalse(self.controller.output_enabled)
+        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        self.assertEqual(store.path.read_bytes(), saved)
+        self.command("output", mode="gaze", enabled=True)
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+
+    def test_failed_replacement_keeps_reason_and_checked_fit_until_successful_retry(self):
+        store, original = self.saved_fit()
+        saved = store.path.read_bytes()
+        self.start()
+        session = self.runtime.session
+        for _ in range(session.target_number()[1]):
+            self.capture_current()
+            if session.stage == "validate":
+                session.validation[-1] = (0.25, 0.0)
+            self.acknowledge()
+            self.feed(self.time + 600_000_000)
+        self.assertTrue(self.controller.has_mapping)
+        self.assertIn("independent check", self.controller.fit_failure)
+        self.assertEqual(session.calibration_id, original)
+        self.assertEqual(store.path.read_bytes(), saved)
+        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.assertIsNotNone(self.controller.gaze_pixel())
+        self.complete_calibration()
+        self.assertIsNone(self.controller.fit_failure)
+        self.assertNotEqual(session.calibration_id, original)
+        self.assertEqual(store.load()[1]["calibration_id"], session.calibration_id)
+        self.assertEqual(self.controller.gaze_offset, (0.0, 0.0))
+        self.assertEqual(store.offset(), (0.0, 0.0))
+
+    def test_return_to_checked_layout_restores_without_waiting_for_a_tick(self):
+        store, original = self.saved_fit()
+        layout = self.controller.displays
+        side = layout + (Display("side", 0, 0, 1000, 1200),)
+        for intermediate, tick in ((side, False), (side, True), ((), True)):
+            with self.subTest(intermediate=intermediate, tick=tick):
+                self.controller.update_displays(intermediate)
+                if tick:
+                    self.controller.tick()
+                self.assertFalse(self.controller.has_mapping)
+                self.assert_no_gaze_action()
+                self.controller.update_displays(layout)
+                self.controller.tick()
+                self.assertTrue(self.controller.has_mapping)
+                self.assertEqual(self.runtime.session.calibration_id, original)
+                self.assertEqual(self.controller.gaze_offset, store.offset())
+                self.assert_no_gaze_action()
+                self.gaze((0.5, 0.5))
+                self.assertIsNotNone(self.controller.gaze_pixel())
+
+    def test_display_change_aborts_replacement_without_claiming_success(self):
+        self.complete_calibration()
+        layout = self.controller.displays
+        self.start()
+        self.controller.update_displays(())
+        self.assertFalse(self.controller.has_mapping)
+        self.controller.update_displays(layout)
+        self.assertTrue(self.controller.has_mapping)
+        self.assertIn("display", self.controller.fit_failure)
+        self.start()
+        self.assertIsNone(self.controller.fit_failure)
+
+    def test_return_to_old_layout_cannot_restore_after_camera_reset(self):
+        self.saved_fit()
+        layout = self.controller.displays
+        self.controller.update_displays(())
+        self.controller.tick()
+        self.runtime.reset("Camera mode changed.")
+        self.controller.update_displays(layout)
+        self.controller.tick()
+        self.assertFalse(self.controller.has_mapping)
+
+    def test_replug_during_replacement_prevents_rollback(self):
+        self.saved_fit()
+        self.start()
+        self.runtime.connection_check = lambda: False
+        self.command("cancel")
+        self.assertFalse(self.runtime.assignment_confirmed)
+        self.assertFalse(self.controller.has_mapping)
+        self.assert_no_gaze_action()
+
+    def test_wearer_switch_drops_pending_rollback(self):
+        store, _ = self.saved_fit()
+        layout = self.controller.displays
+        self.controller.update_displays(())
+        self.controller.use_calibration_store(CalibrationStore(store.path.parent, wearer="other"))
+        self.controller.update_displays(layout)
+        self.controller.tick()
+        self.assertFalse(self.controller.has_mapping)
+        self.assert_no_gaze_action()
+
+    def test_cancel_cannot_restore_a_different_detector_or_camera(self):
+        for field, replacement in (("detector", "pure"), ("eye_mode", "fast"),
+                                   ("profile", self.runtime.profile[:1]),
+                                   ("assignment_confirmed", False)):
+            with self.subTest(field=field):
+                self.complete_calibration()
+                self.start()
+                with patch.object(self.runtime, field, replacement):
+                    self.command("cancel")
+                    self.assertFalse(self.controller.has_mapping)
+
+    def test_displaced_fit_does_not_restore_previous_mapping(self):
+        self.saved_fit()
+        self.start()
+        session = self.runtime.session
+        for _ in range(session.probe_index):
+            self.capture_current()
+            self.acknowledge()
+            self.feed(self.time + 600_000_000)
+        center, target = session.training[0]
+        session.training[0] = (tuple(value + 0.04 for value in center), target)
+        self.prepare_target()
+        self.feed(self.time + 1_200_000_000)
+        for _ in range(30):
+            self.feed(self.time + 40_000_000)
+        self.assertFalse(self.controller.has_mapping)
+        self.assertIn("glasses moved", self.controller.fit_failure)
+        layout = self.controller.displays
+        self.controller.update_displays(())
+        self.controller.update_displays(layout)
+        self.controller.tick()
+        self.assertFalse(self.controller.has_mapping)
+
+    def test_sustained_disagreement_blocks_rollback_even_after_layout_churn(self):
+        self.saved_fit()
+        for _ in range(16):
+            self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.start()
+        self.command("cancel")
+        self.assertFalse(self.controller.has_mapping)
+        layout = self.controller.displays
+        self.controller.update_displays(())
+        self.controller.tick()
+        self.controller.update_displays(layout)
+        self.controller.tick()
+        self.assertFalse(self.controller.has_mapping)
 
     def test_new_pupil_lock_keeps_a_checked_mapping(self):
         self.complete_calibration()

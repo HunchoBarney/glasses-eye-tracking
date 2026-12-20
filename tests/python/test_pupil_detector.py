@@ -147,6 +147,16 @@ class PureTrackerTests(unittest.TestCase):
                                  CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
         return tracker.process(CapturedFrame(bgr(image), metadata, 1920, 0), stamp)
 
+    def test_distant_lookalike_needs_confirmation_before_it_can_relocate_the_pupil(self):
+        tracker = PupilTracker(self.api, source_kind=SourceKind.SIMULATED, detector=PureDetector())
+        self.process(tracker, 1, eye())
+        self.assertTrue(self.process(tracker, 2, eye()).feature.valid)
+        distant = eye((392, 240))
+        self.assertFalse(self.process(tracker, 3, distant).feature.valid)
+        confirmed = self.process(tracker, 4, distant).feature
+        self.assertTrue(confirmed.valid)
+        self.assertAlmostEqual(confirmed.x, 392, delta=1)
+
     def test_acquires_follows_reports_confidence_and_drops_on_a_blink(self):
         tracker = PupilTracker(self.api, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
                                detector=PureDetector())

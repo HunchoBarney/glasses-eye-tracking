@@ -140,6 +140,61 @@ class CalibrationWorkflowTests(unittest.TestCase):
                 ((0.5, 0.5), (0.1, 0.1), (float("nan"), 0.2)),
                 ((0.2, 0.2), (0.3, 0.3))))
 
+    def test_rejected_layout_does_not_erase_a_checked_mapping(self):
+        self.live_session()
+        saved = self.session.export()
+        for train, checks in ((QUICK_TRAIN_TARGETS, QUICK_TRAIN_TARGETS[:2]),
+                              (QUICK_TRAIN_TARGETS[:4], QUICK_VALIDATION_TARGETS),
+                              (QUICK_TRAIN_TARGETS, ((0.2, 0.2), (1.01, 0.3)))):
+            with self.assertRaises(ValueError):
+                self.session.start(1200, 700, mode="quick", targets=(train, checks), require_presentation=True)
+            self.assertEqual(self.session.export(), saved)
+
+    def test_restore_rechecks_errors_and_keeps_the_last_good_fit_on_failure(self):
+        self.live_session()
+        saved = self.session.export()
+        session = CalibrationSession(self.api)
+        self.assertTrue(session.restore(saved))
+        old_metrics = {k: v for k, v in saved["metrics"].items() if k not in ("normalized_max", "eyes")}
+        self.assertTrue(session.restore({**saved, "metrics": old_metrics}))
+        for change in ({"metrics": None}, {"metrics": {**old_metrics, "normalized_rms": 0.15}},
+                       {"metrics": {**old_metrics, "normalized_scatter_rms": float("nan")}},
+                       {"metrics": {**old_metrics, "target_errors": [{"error_normalized": 0.2}]}},
+                       {"height": float("inf")}, {"world_mode": "false"}, {"width": 1200.5}):
+            self.assertFalse(session.restore({**saved, **change}))
+            self.assertEqual(session.export()["metrics"], old_metrics)
+
+    def test_opposing_eye_errors_do_not_cancel_out_of_validation(self):
+        raw = self.pair
+
+        def opposed(ns, target):
+            delta = 0 if self.session.stage == "calibrate" else 0.055 * (-1 if ns // 50_000_000 % 2 else 1)
+            return tuple(raw(ns, (target[0] + shift, target[1]))[0] for shift in (-delta, delta))
+
+        self.pair = opposed
+        self.session.start(1200, 700, mode="quick")
+        for _ in (*self.session.train_targets, *self.session.validation_targets):
+            self.collect_target()
+        self.assertEqual(self.session.stage, "failed")
+        self.assertIsNone(self.session.export())
+        self.assertLess(self.session.metrics["normalized_scatter_rms"], 1e-6)
+        for eye in self.session.metrics["eyes"]:
+            self.assertAlmostEqual(eye["normalized_scatter_rms"], 0.055)
+
+    def test_multi_screen_targets_keep_coverage_without_bouncing_between_monitors(self):
+        displays = (Display("main", 0, 0, 1920, 1080), Display("left", -1280, 400, 1280, 720))
+        train = desktop_targets(displays, TRAIN_TARGETS, minimum=7)
+        checks = desktop_targets(displays, VALIDATION_TARGETS, minimum=3)
+        self.session.start(3200, 1120, targets=(train, checks))
+        points = [desktop_point(displays, p) for p in (*self.session.train_targets, *checks)]
+        sides = [point[0] < 0 for point in points]
+        self.assertEqual(len(sides), 21)
+        self.assertEqual(sum(sides), 10)
+        self.assertLessEqual(sum(a != b for a, b in zip(sides, sides[1:])), 3)
+        for _ in points:
+            self.collect_target()
+        self.assertEqual(self.session.stage, "live")
+
     def test_finite_but_out_of_image_eye_features_are_not_usable(self):
         pair = self.pair(self.time, (0.5, 0.5))
         for point in ((1.01, 0.5), (-0.01, 0.5), (0.5, 1.01)):
@@ -347,6 +402,35 @@ class CalibrationWorkflowTests(unittest.TestCase):
         value = self.session.estimate((right, left), stamp(self.time))
         self.assertFalse(value.valid)
         self.assertEqual(value.invalid_reason, InvalidReason.LOW_CONFIDENCE)
+
+    def test_sustained_conflict_cannot_become_trusted_by_losing_one_eye(self):
+        self.live_session()
+        for _ in range(12):
+            self.time += 33_000_000
+            right, _ = self.pair(self.time, (0.5, 0.5))
+            _, left = self.pair(self.time, (0.7, 0.5))
+            self.assertFalse(self.session.estimate((right, left), stamp(self.time)).valid)
+        for _ in range(16):
+            self.time += 33_000_000
+            _, left = self.pair(self.time, (0.7, 0.5))
+            value = self.session.estimate((None, left), stamp(self.time))
+            self.assertEqual(value.invalid_reason, InvalidReason.LOW_CONFIDENCE)
+            self.assertFalse(self.session.eye_estimates)
+        self.time += 33_000_000
+        pair = self.pair(self.time, (0.5, 0.5))
+        self.assertTrue(self.session.estimate(pair, stamp(self.time)).valid)
+        self.assertEqual(self.session.estimate((pair[0], None), stamp(self.time)).eye_mask, 1)
+
+    def test_asynchronous_camera_updates_do_not_reset_the_filter(self):
+        self.live_session()
+        pair = list(self.pair(self.time, (0.5, 0.5)))
+        self.session.estimate(pair, stamp(self.time))
+        for i in range(1, 9):
+            self.time += 16_000_000
+            pair[i % 2] = self.pair(self.time, (0.52, 0.5))[i % 2]
+            value = self.session.estimate(pair, stamp(self.time))
+            self.assertEqual(value.sample_time.value_ns, self.time - 16_000_000)
+            self.assertLess(value.x, 0.505 if i == 1 else 0.52)
 
     def test_live_dot_filters_fixation_jitter_but_follows_a_saccade(self):
         self.live_session()
@@ -700,6 +784,19 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertEqual(self.session.completed, 0)
         self.assertEqual(self.session.training, [])
         self.assert_no_gaze()
+
+    def test_progress_needs_time_and_samples_and_both_exposures_must_be_in_the_hold(self):
+        self.start()
+        started, _, target = self.start_capture()
+        self.tick(started + 1_100_000_000)
+        self.assertLess(self.session.collection(self.time)["progress"], 0.1)
+        for i in range(10):
+            self.feed(self.time + 8_000_000, target)
+        end = started + self.session.COLLECT_NS
+        right, left = self.pair(end + 5_000_000, target)
+        self.tick(end + 5_000_000, (replace(right, timestamp=stamp(end)), left))
+        self.assertEqual(self.session.completed, 0)
+        self.assertEqual(self.session.attempt, 1)
 
     def test_pause_resume_keeps_completed_points_but_discards_partial_capture(self):
         self.start()

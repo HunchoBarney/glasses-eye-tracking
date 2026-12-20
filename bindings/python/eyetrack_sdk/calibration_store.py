@@ -28,6 +28,7 @@ class CalibrationStore:
     reconnecting the same cameras leaves the fingerprint unchanged.
     """
     VERSION = 1
+    MAX_OFFSET = 0.35
 
     def __init__(self, root=None, *, wearer="default"):
         if not isinstance(wearer, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wearer):
@@ -35,14 +36,24 @@ class CalibrationStore:
         self.wearer = wearer
         self.path = Path(root or app_data_dir() / "wearers") / f"{wearer}.json"
 
-    def _document(self):
+    def _document(self, *, writing=False):
         try:
             with self.path.open("rb") as source:
                 payload = source.read(1 << 20)
             document = json.loads(payload)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
-        return document if isinstance(document, dict) and document.get("version") == self.VERSION else {}
+        except OSError:
+            if writing:
+                raise
+            return {}
+        except (ValueError, RecursionError):
+            return {}
+        if (not isinstance(document, dict) or type(document.get("version")) is not int or
+                document["version"] != self.VERSION or
+                document.get("wearer") != self.wearer):
+            return {}
+        return document
 
     def load(self):
         """(fingerprint, mapping) of the saved mapping, or None."""
@@ -54,7 +65,7 @@ class CalibrationStore:
 
     def _write(self, **fields):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        document = {**self._document(), "version": self.VERSION, "wearer": self.wearer, **fields}
+        document = {**self._document(writing=True), "version": self.VERSION, "wearer": self.wearer, **fields}
         _atomic_json(self.path, document)
 
     def save(self, fingerprint, mapping):
@@ -65,15 +76,15 @@ class CalibrationStore:
         """The saved "look at the pointer" correction, in the mapping's normalized frame."""
         value = self._document().get("offset")
         if (isinstance(value, list) and len(value) == 2 and
-                all(isinstance(item, (int, float)) and math.isfinite(item) and abs(item) <= 1
-                    for item in value)):
+                all(type(item) in (int, float) and abs(item) <= 1 for item in value)
+                and math.hypot(*value) <= self.MAX_OFFSET):
             return float(value[0]), float(value[1])
         return 0.0, 0.0
 
     def save_offset(self, offset):
         dx, dy = (float(item) for item in offset)
-        if not all(math.isfinite(item) and abs(item) <= 1 for item in (dx, dy)):
-            raise ValueError("An offset is two finite numbers within the screen")
+        if not math.hypot(dx, dy) <= self.MAX_OFFSET:
+            raise ValueError(f"An offset must be within {self.MAX_OFFSET} of the calibrated point")
         self._write(offset=[dx, dy])
 
     def metadata(self):
