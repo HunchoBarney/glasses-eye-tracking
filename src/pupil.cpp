@@ -99,11 +99,20 @@ bool fit(const std::vector<Point>& points, const std::vector<double>& weights,
            ellipse.rx <= scale * 2.2 && std::hypot(ellipse.x - origin.x, ellipse.y - origin.y) <= scale;
 }
 
-double error(const Ellipse& ellipse, Point point) {
+Point ellipse_coordinates(const Ellipse& ellipse, Point point) {
     const double dx = point.x - ellipse.x, dy = point.y - ellipse.y;
-    const double x = (ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx;
-    const double y = (-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry;
+    return {(ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx,
+            (-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry};
+}
+
+double error(const Ellipse& ellipse, Point point) {
+    const auto [x, y] = ellipse_coordinates(ellipse, point);
     return (std::hypot(x, y) - 1) * ellipse.ry;
+}
+
+double interpolate(std::span<const uint8_t> gray, uint32_t width, size_t offset, double fx, double fy) {
+    return (1 - fy) * ((1 - fx) * gray[offset] + fx * gray[offset + 1]) +
+           fy * ((1 - fx) * gray[offset + width] + fx * gray[offset + width + 1]);
 }
 
 double sample(std::span<const uint8_t> gray, uint32_t width, uint32_t height, double x, double y) {
@@ -111,55 +120,105 @@ double sample(std::span<const uint8_t> gray, uint32_t width, uint32_t height, do
         return std::numeric_limits<double>::quiet_NaN();
     }
     const auto ix = static_cast<uint32_t>(x), iy = static_cast<uint32_t>(y);
-    const double fx = x - ix, fy = y - iy;
-    const size_t offset = static_cast<size_t>(iy) * width + ix;
-    return (1 - fy) * ((1 - fx) * gray[offset] + fx * gray[offset + 1]) +
-           fy * ((1 - fx) * gray[offset + width] + fx * gray[offset + width + 1]);
+    return interpolate(gray, width, static_cast<size_t>(iy) * width + ix, x - ix, y - iy);
 }
+
+struct Run {
+    uint32_t begin, end;
+};
+
+class Components {
+    std::vector<uint8_t> pending;
+    uint32_t width;
+    size_t cursor = 0;
+
+    uint32_t take_run(uint32_t position) {
+        const auto row = position - position % width;
+        uint32_t begin = position, end = position + 1;
+        while (begin > row && pending[begin - 1]) {
+            --begin;
+        }
+        while (end < row + width && pending[end]) {
+            ++end;
+        }
+        std::fill(pending.data() + begin, pending.data() + end, uint8_t{0});
+        runs.push_back({begin, end});
+        area += end - begin;
+        return end;
+    }
+
+    void adjacent(uint32_t begin, uint32_t end) {
+        while (begin < end) {
+            begin = pending[begin] ? take_run(begin) : begin + 1;
+        }
+    }
+
+public:
+    std::vector<Run> runs;
+    size_t area = 0;
+
+    Components(size_t count, uint32_t width) : pending(count), width(width) {}
+
+    template<class Predicate>
+    void select(std::span<const uint8_t> gray, Predicate predicate) {
+        cursor = 0;
+        std::transform(gray.begin(), gray.end(), pending.begin(), predicate);
+    }
+
+    bool next() {
+        const auto end = pending.data() + pending.size();
+        const auto first = std::find(pending.data() + cursor, end, uint8_t{1});
+        if (first == end) {
+            return false;
+        }
+        runs.clear();
+        area = 0;
+        cursor = take_run(static_cast<uint32_t>(first - pending.data()));
+        for (size_t i = 0; i < runs.size(); ++i) {
+            const auto [left, right] = runs[i];
+            if (left >= width) {
+                adjacent(left - width, right - width);
+            }
+            if (right + width <= pending.size()) {
+                adjacent(left + width, right + width);
+            }
+        }
+        return true;
+    }
+};
 
 std::vector<uint8_t> reflection_mask(std::span<const uint8_t> gray, uint32_t width,
                                     uint32_t height, uint32_t threshold) {
-    std::vector<uint8_t> mask(gray.size()), visited(gray.size());
-    std::vector<uint32_t> queue;
-    for (uint32_t start = 0; start < gray.size(); ++start) {
-        if (visited[start] || gray[start] < threshold) {
+    std::vector<uint8_t> mask(gray.size());
+    Components components(gray.size(), width);
+    components.select(gray, [threshold](uint8_t value) { return value >= threshold; });
+    while (components.next()) {
+        if (components.area < 3) {
             continue;
         }
-        queue.clear();
-        queue.push_back(start);
-        visited[start] = 1;
-        bool border = false;
-        for (size_t index = 0; index < queue.size(); ++index) {
-            const auto position = queue[index], x = position % width, y = position / width;
-            border = border || x == 0 || y == 0 || x + 1 == width || y + 1 == height;
-            const std::array<uint32_t, 4> neighbors{
-                x > 0 ? position - 1 : position, x + 1 < width ? position + 1 : position,
-                y > 0 ? position - width : position, y + 1 < height ? position + width : position};
-            for (const auto neighbor : neighbors) {
-                if (!visited[neighbor] && gray[neighbor] >= threshold) {
-                    visited[neighbor] = 1;
-                    queue.push_back(neighbor);
-                }
-            }
-        }
-        if (queue.size() < 3) {
-            continue;
-        }
-        const bool small_isolated = !border && queue.size() <= std::max<size_t>(12, gray.size() / 50);
+        const bool small_isolated = components.area <= std::max<size_t>(12, gray.size() / 50) &&
+            std::none_of(components.runs.begin(), components.runs.end(), [&](Run run) {
+                return run.begin < width || run.end > gray.size() - width ||
+                    run.begin % width == 0 || run.end % width == 0;
+            });
         // A reflected display/light on a prescription lens can form a long
         // saturated band reaching outside the ROI. Treat those pixels as
         // occluded too, while keeping broad ordinary sclera/skin out of the mask.
-        const bool saturated_band = threshold >= 240 && queue.size() <= gray.size() / 5;
+        const bool saturated_band = threshold >= 240 && components.area <= gray.size() / 5;
         if (!small_isolated && !saturated_band) {
             continue;
         }
-        for (const auto position : queue) {
+        for (const auto [begin, end] : components.runs) {
+            const int left = static_cast<int>(begin % width);
+            const int right = left + static_cast<int>(end - begin) - 1;
             for (int dy = -4; dy <= 4; ++dy) {
-                for (int dx = -4; dx <= 4; ++dx) {
-                    const int x = static_cast<int>(position % width) + dx;
-                    const int y = static_cast<int>(position / width) + dy;
-                    if (dx * dx + dy * dy <= 16 && x >= 0 && y >= 0 &&
-                        x < static_cast<int>(width) && y < static_cast<int>(height)) {
+                const int y = static_cast<int>(begin / width) + dy;
+                if (y < 0 || y >= static_cast<int>(height)) {
+                    continue;
+                }
+                for (int x = std::max(0, left - 4); x <= std::min(static_cast<int>(width) - 1, right + 4); ++x) {
+                    const int dx = x - std::clamp(x, left, right);
+                    if (dx * dx + dy * dy <= 16) {
                         auto& value = mask[static_cast<size_t>(y) * width + static_cast<uint32_t>(x)];
                         const auto distance = static_cast<uint8_t>(1 + dx * dx + dy * dy);
                         value = value == 0 ? distance : std::min(value, distance);
@@ -178,14 +237,15 @@ double unoccluded_sample(std::span<const uint8_t> gray, uint32_t width, uint32_t
         x < 0 || y < 0 || x >= width - 1.0 || y >= height - 1.0) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    const size_t offset = static_cast<size_t>(y) * width + static_cast<uint32_t>(x);
+    const auto ix = static_cast<uint32_t>(x), iy = static_cast<uint32_t>(y);
+    const size_t offset = static_cast<size_t>(iy) * width + ix;
     auto excluded = [&](size_t position) {
         return reflections[position] != 0 && reflections[position] <= excluded_distance;
     };
     if (excluded(offset) || excluded(offset + 1) || excluded(offset + width) || excluded(offset + width + 1)) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    return sample(gray, width, height, x, y);
+    return interpolate(gray, width, offset, x - ix, y - iy);
 }
 
 std::vector<Point> gradient_boundary(std::span<const uint8_t> gray, uint32_t width,
@@ -217,9 +277,15 @@ std::vector<Point> gradient_boundary(std::span<const uint8_t> gray, uint32_t wid
         auto gradient = [&](double distance) {
             return intensity(distance + 2) - intensity(distance - 2);
         };
+        struct Tap { double distance = -1, intensity = 0; };
+        std::array<Tap, 8> ahead{};
+        size_t next = 0;
         double best = 6, distance = 0;
         for (double position = std::max(2.0, radius - window); position <= radius + window; position += 0.5) {
-            const double value = gradient(position);
+            auto& tap = ahead[next++ % ahead.size()];
+            const double inside = tap.distance == position - 2 ? tap.intensity : intensity(position - 2);
+            tap = {position + 2, intensity(position + 2)};
+            const double value = tap.intensity - inside;
             if (value > best) {
                 best = value;
                 distance = position;
@@ -421,21 +487,35 @@ struct Occluders {
 };
 
 Support support(const Ellipse& ellipse, const std::vector<Point>& points,
-                const Occluders* occluders = nullptr) {
+                const Occluders* occluders, double best_score = 0) {
     const double tolerance = std::max(1.1, ellipse.ry * 0.045);
     size_t count = 0;
     double squared = 0;
+    const double total = static_cast<double>(points.size());
+    auto score_with_perfect_remaining_support = [&](size_t possible) {
+        const double n = static_cast<double>(possible);
+        return (n / total) / (1 + std::sqrt(squared / n) / tolerance);
+    };
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (i % 16 == 15 && score_with_perfect_remaining_support(count + points.size() - i) <= best_score) {
+            return {};
+        }
+        const double residual = error(ellipse, points[i]);
+        if (std::abs(residual) <= tolerance) {
+            ++count;
+            squared += residual * residual;
+        }
+    }
+    if (count == 0 || score_with_perfect_remaining_support(count) <= best_score) {
+        return {};
+    }
     uint32_t sectors = 0;
     for (const auto point : points) {
-        const double residual = error(ellipse, point);
-        if (std::abs(residual) > tolerance) {
+        const auto [x, y] = ellipse_coordinates(ellipse, point);
+        if (std::abs((std::hypot(x, y) - 1) * ellipse.ry) > tolerance) {
             continue;
         }
-        ++count;
-        squared += residual * residual;
-        const double dx = point.x - ellipse.x, dy = point.y - ellipse.y;
-        const double angle = std::atan2((-ellipse.sine * dx + ellipse.cosine * dy) / ellipse.ry,
-                                       (ellipse.cosine * dx + ellipse.sine * dy) / ellipse.rx);
+        const double angle = std::atan2(y, x);
         const auto sector = std::min(23U, static_cast<uint32_t>((angle + pi) * (24 / (2 * pi))));
         sectors |= 1U << sector;
     }
@@ -458,10 +538,10 @@ Support support(const Ellipse& ellipse, const std::vector<Point>& points,
     sectors &= ~(unseen | blocked);
     const int seen = 24 - std::popcount(unseen);
     Support result;
-    result.fraction = static_cast<double>(count) / static_cast<double>(points.size());
+    result.fraction = static_cast<double>(count) / total;
     result.coverage = seen < 17 || std::popcount(blocked) >= 4 ? 0.0 :
         std::popcount(sectors) / static_cast<double>(seen);
-    result.residual = count == 0 ? tolerance : std::sqrt(squared / static_cast<double>(count));
+    result.residual = std::sqrt(squared / static_cast<double>(count));
     result.unseen = std::popcount(unseen);
     result.blocked = std::popcount(blocked);
     result.score = result.fraction * result.coverage / (1 + result.residual / tolerance);
@@ -476,7 +556,7 @@ bool robust_fit(const std::vector<Point>& points, Point origin, double scale,
     auto consider = [&](const std::vector<Point>& subset) {
         Ellipse ellipse;
         if (fit(subset, {}, origin, scale, ellipse)) {
-            const auto current = support(ellipse, points, occluders);
+            const auto current = support(ellipse, points, occluders, best_support.score);
             if (current.score > best_support.score) {
                 best = ellipse;
                 best_support = current;
@@ -684,8 +764,7 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
     const auto reflections = reflection_mask(gray, width, height, std::max(180U, quantile(98)));
     const double darkest = eyetrack::quantile(histogram, count, 1, 1000);
     const double pupil_limit = darkest + std::max(30.0, 0.35 * (quantile(50) - darkest));
-    std::vector<uint8_t> visited(count);
-    std::vector<uint32_t> queue;
+    Components components(count, width);
     std::vector<Candidate> candidates;
     candidates.reserve(8);
     uint32_t previous_threshold = 256;
@@ -695,38 +774,27 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
             continue;
         }
         previous_threshold = threshold;
-        std::fill(visited.begin(), visited.end(), uint8_t{0});
-        for (uint32_t start = 0; start < count; ++start) {
-            if (visited[start] || gray[start] > threshold) {
+        components.select(gray, [threshold](uint8_t value) { return value <= threshold; });
+        while (components.next()) {
+            const auto area = components.area;
+            if (area < std::max<size_t>(12, count / 2000) || area > count / 3) {
                 continue;
             }
-            queue.clear();
-            queue.push_back(start);
-            visited[start] = 1;
             uint32_t min_x = width, min_y = height, max_x = 0, max_y = 0;
             uint64_t sum_x = 0, sum_y = 0;
-            for (size_t index = 0; index < queue.size(); ++index) {
-                const auto position = queue[index], x = position % width, y = position / width;
+            for (const auto [begin, end] : components.runs) {
+                const auto x = begin % width, y = begin / width;
+                const auto last = x + (end - begin) - 1;
                 min_x = std::min(min_x, x);
                 min_y = std::min(min_y, y);
-                max_x = std::max(max_x, x);
+                max_x = std::max(max_x, last);
                 max_y = std::max(max_y, y);
-                sum_x += x;
-                sum_y += y;
-                const std::array<uint32_t, 4> neighbors{
-                    x > 0 ? position - 1 : position, x + 1 < width ? position + 1 : position,
-                    y > 0 ? position - width : position, y + 1 < height ? position + width : position};
-                for (const auto neighbor : neighbors) {
-                    if (!visited[neighbor] && gray[neighbor] <= threshold) {
-                        visited[neighbor] = 1;
-                        queue.push_back(neighbor);
-                    }
-                }
+                const uint64_t length = end - begin;
+                sum_x += length * (x + last) / 2;
+                sum_y += length * y;
             }
-            const auto area = queue.size();
             const double box_width = max_x - min_x + 1.0, box_height = max_y - min_y + 1.0;
-            if (area < std::max<size_t>(12, count / 2000) || area > count / 3 ||
-                min_x == 0 || min_y == 0 || max_x + 1 == width || max_y + 1 == height ||
+            if (min_x == 0 || min_y == 0 || max_x + 1 == width || max_y + 1 == height ||
                 box_width / box_height < 0.3 || box_width / box_height > 3.3 ||
                 static_cast<double>(area) / (box_width * box_height) < 0.3) {
                 continue;
@@ -735,14 +803,17 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
             // darkest single pixel: sensor noise pulls a lone minimum ~3 sigma
             // below the pupil level and the uniform-interior gate then fails.
             // Border-touching components were rejected, so every 3x3 fits.
-            double darkness = 255;
-            for (const auto position : queue) {
-                uint32_t sum = 0;
-                for (const auto row : {position - width, position, position + width}) {
-                    sum += gray[row - 1] + gray[row] + gray[row + 1];
+            uint32_t darkest_sum = 255 * 9;
+            for (const auto [begin, end] : components.runs) {
+                for (auto position = begin; position < end; ++position) {
+                    uint32_t sum = 0;
+                    for (const auto row : {position - width, position, position + width}) {
+                        sum += gray[row - 1] + gray[row] + gray[row + 1];
+                    }
+                    darkest_sum = std::min(darkest_sum, sum);
                 }
-                darkness = std::min(darkness, sum / 9.0);
             }
+            const double darkness = darkest_sum / 9.0;
             // The pupil is the darkest structure in an eye image. Judged only
             // against its own darkest patch, a piece of iris cut off by a glare
             // band would pass the uniform-interior gate as a pupil.
@@ -762,12 +833,15 @@ PupilDetection detect_pupil(std::span<const uint8_t> gray, uint32_t width, uint3
             }
             std::vector<uint32_t> row_min(max_y - min_y + 1, width), row_max(row_min.size(), 0);
             std::vector<uint32_t> col_min(max_x - min_x + 1, height), col_max(col_min.size(), 0);
-            for (const auto position : queue) {
-                const auto x = position % width, y = position / width;
-                row_min[y - min_y] = std::min(row_min[y - min_y], x);
-                row_max[y - min_y] = std::max(row_max[y - min_y], x);
-                col_min[x - min_x] = std::min(col_min[x - min_x], y);
-                col_max[x - min_x] = std::max(col_max[x - min_x], y);
+            for (const auto [begin, end] : components.runs) {
+                const auto left = begin % width, y = begin / width;
+                const auto right = left + (end - begin);
+                row_min[y - min_y] = std::min(row_min[y - min_y], left);
+                row_max[y - min_y] = std::max(row_max[y - min_y], right - 1);
+                for (auto x = left; x < right; ++x) {
+                    col_min[x - min_x] = std::min(col_min[x - min_x], y);
+                    col_max[x - min_x] = std::max(col_max[x - min_x], y);
+                }
             }
             const auto step = std::max(1U, static_cast<uint32_t>(candidate.scale) / 64);
             for (uint32_t y = min_y; y <= max_y; y += step) {
