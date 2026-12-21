@@ -2,14 +2,13 @@
 
 The exported GazeSample is the contract and stays strict: an invalid sample
 stays invalid. This layer only decides where and how the dot is drawn
-(GLAS-11 "ring and halo"): a fixation-aware position that holds still inside
-a small dead zone and snaps on saccades, a halo whose radius is the current
+(GLAS-11 "ring and halo"): a fixation-aware position that follows coherent
+motion and snaps on confirmed saccades, a halo whose radius is the current
 error estimate, and a look per state instead of hiding. The dot hides only
 when the glasses are off (or the user turns it off), and it returns at the
 first estimate after that.
 
-Every threshold below is a class constant so it can be tuned on recorded
-data; the degree-based ones assume PIXELS_PER_DEGREE (about 48 px per degree
+The degree-based thresholds assume PIXELS_PER_DEGREE (about 48 px per degree
 for a 27-inch 1440p screen at 60 cm).
 """
 from __future__ import annotations
@@ -18,7 +17,6 @@ import math
 from dataclasses import dataclass
 
 from . import PixelFormat
-from .pupil_tracking import _OneEuro
 
 PARK_NS = 2_000_000_000
 
@@ -53,13 +51,13 @@ class DotPresenter:
     DEAD_ZONE_DEG = 0.3
     SACCADE_DEG_PER_S = 30.0
     SACCADE_CONFIRM_DEG = 1.0
-    SETTLE_DEG_PER_S = 2.0
     NOISE_CONFIRM = 3.0
-    NOISE_RATE = 0.05
-    PURSUIT_MIN_ALIGNMENT = 0.004
-    PURSUIT_MAX_NOISE_DEG = 0.5
-    SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 1.0}
-    RESET_GAP_NS = 200_000_000
+    NOISE_RATE = 0.08
+    SMOOTHING = {"min_cutoff": 1.0}
+    PURSUIT_S = 0.010
+    TREND_S = 0.060
+    RELEASE_S = 0.050
+    SETTLE_NS = 220_000_000
     PAIR_SKEW_NS = 40_000_000
     MAX_AGE_NS = 100_000_000
     AGREE = 0.08
@@ -67,7 +65,7 @@ class DotPresenter:
     HOLD_NS = 70_000_000
     BLINK_NS = 400_000_000
     LOST_GROW_NS = 2_000_000_000
-    EASE_NS = 150_000_000
+    EASE_NS = 100_000_000
     HALO_ANIMATION_NS = 500_000_000
     GLASSES_OFF_FADE_NS = 400_000_000
     DEFAULT_ERROR_PX = 32.0
@@ -80,15 +78,13 @@ class DotPresenter:
         self.reset()
 
     def reset(self):
-        self._filter = _OneEuro(**self.SMOOTHING)
-        self._filtered_ns = None
         self._raw = self._raw_ns = None
-        self._pending_saccade = self._moving = False
+        self._land(None, 0)
         self._noise_sq = 0.0
-        self._anchor = self._shown = self._ease = None
-        self._good_ns = None
+        self._shown = self._ease = None
         self._state, self._spread_px = "waiting", 0.0
         self._offset = (0.0, 0.0)
+        self._offset_weight = 0.0
         self._halo = self._halo_ns = None
         self._lost_from = None
         self._parked_ns = None
@@ -99,20 +95,87 @@ class DotPresenter:
 
     @property
     def confirming_move(self):
-        return self._pending_saccade
+        """An unconfirmed jump or a large visible lag is never a pointer target."""
+        return (self._fast_step or self._pending_saccade or
+                (self._shown is not None and
+                 self._px(self._raw, self._shown) > self.SACCADE_CONFIRM_DEG * self.PIXELS_PER_DEGREE))
+
+    def _land(self, point, sample_ns):
+        self._anchor = self._filtered = self._trend = point
+        self._fast_step = self._pending_saccade = False
+        self._step = self._innovation = None
+        self._gain = 0.0
+        self._follow_until = sample_ns + self.SETTLE_NS
 
     def _px(self, a, b):
-        return math.hypot((a[0] - b[0]) * self.surface_px[0], (a[1] - b[1]) * self.surface_px[1])
+        return math.hypot(*self._delta(a, b))
 
-    def _pursuit_gain(self, point, previous, confirm):
-        """Catch up only when the lag is along an established, low-noise movement."""
-        if (not self._moving or not previous or
-                self._noise_sq >= (self.PIXELS_PER_DEGREE * self.PURSUIT_MAX_NOISE_DEG) ** 2):
-            return 1.0
-        alignment = sum((value - last) * velocity for value, last, velocity in zip(point, previous, self._filter.dx))
-        if alignment <= self.PURSUIT_MIN_ALIGNMENT:
-            return 1.0
-        return min(3.0, max(1.0, 3 * self._px(point, previous) / confirm))
+    def _delta(self, point, previous):
+        return ((point[0] - previous[0]) * self.surface_px[0],
+                (point[1] - previous[1]) * self.surface_px[1])
+
+    @staticmethod
+    def _blend(a, b, weight):
+        return a[0] + weight * (b[0] - a[0]), a[1] + weight * (b[1] - a[1])
+
+    def _measure_noise(self, point, dt):
+        """Residual of the middle sample from a straight path at its actual time."""
+        dx, dy = self._delta(point, self._raw)
+        if self._step is not None:
+            x, y, prior_dt = self._step
+            w = prior_dt / (prior_dt + dt)
+            residual = math.hypot((1 - w) * x - w * dx, (1 - w) * y - w * dy)
+            variance = residual * residual / (1 + w*w + (1 - w)**2)
+            limit = min(self.PIXELS_PER_DEGREE**2, max(100, self._noise_sq * 5))
+            self._noise_sq += self.NOISE_RATE * (min(variance, limit) - self._noise_sq)
+        self._step = dx, dy, dt
+
+    def _follow(self, point, sample_ns, confirm):
+        """Use one gain on both axes. Only accelerate on repeated evidence in the same direction."""
+        dt = (sample_ns - self._raw_ns) / 1e9
+        dx, dy = self._delta(point, self._filtered)
+        distance = math.hypot(dx, dy)
+        x, y = self._innovation or (0.0, 0.0)
+        support = (x*dx + y*dy) / max(distance, math.hypot(x, y), 1.0)
+        self._innovation = dx, dy
+        self._measure_noise(point, dt)
+        fast = self._px(point, self._raw) > self.SACCADE_DEG_PER_S * self.PIXELS_PER_DEGREE * dt
+        tx, ty = self._delta(self._filtered, self._trend)
+        travel = math.hypot(tx, ty)
+        along = (tx*dx + ty*dy) / max(travel * distance, 1.0)
+        self._fast_step = fast and self._px(point, self._anchor) > confirm
+        noise = math.sqrt(self._noise_sq)
+        continuation = (travel > noise and along > .6 and
+                        distance < confirm + min(self.PIXELS_PER_DEGREE, travel))
+        if (self._fast_step and not continuation) or (self._pending_saccade and distance > confirm):
+            if self._pending_saccade and support > confirm / 2:
+                self._land(point, sample_ns)
+                self._ease = None
+            else:
+                self._pending_saccade = True
+            return
+        if self._pending_saccade:
+            self._pending_saccade = False
+            self._innovation = None
+            return
+        self._smooth(point, sample_ns, dt, noise, support, travel)
+
+    def _smooth(self, point, sample_ns, dt, noise, support, travel):
+        """Blend fixation and pursuit cutoffs. The slower trend sets gain, never position."""
+        zone = self.DEAD_ZONE_DEG * self.PIXELS_PER_DEGREE
+        scale = max(zone / 6, noise)
+        confidence = min(1.0, max(0.0, (support / scale - 1.25) / 1.5))
+        moving = min(1.0, max(0.0, (travel / scale - .65) / 1.5))
+        self._gain = max(self._gain * math.exp(-dt / self.RELEASE_S), confidence, moving)
+        alpha = 1 - math.exp(-2 * math.pi * self.SMOOTHING["min_cutoff"] * dt)
+        alpha += (dt / (dt + self.PURSUIT_S) - alpha) * self._gain
+        self._filtered = self._blend(self._filtered, point, alpha)
+        weight = dt / (dt + self.TREND_S)
+        self._trend = self._blend(self._trend, self._filtered, weight)
+        if confidence > .45 or self._px(self._filtered, self._anchor) > min(.65 * zone, scale):
+            self._follow_until = sample_ns + self.SETTLE_NS
+        if sample_ns < self._follow_until:
+            self._anchor = self._filtered
 
     @staticmethod
     def _usable(estimate, now_ns):
@@ -140,6 +203,8 @@ class DotPresenter:
         if disagreement <= self.AGREE:
             dt = (max(right_ns, left_ns) - self._raw_ns) / 1e9 if self._raw_ns is not None else 1 / 30
             rate = 1 - (1 - self.OFFSET_RATE) ** min(2, dt * 30)
+            self._offset_weight += rate * (1 - self._offset_weight)
+            rate /= max(.25, self._offset_weight)
             ox += rate * residual[0]
             oy += rate * residual[1]
             self._offset = (ox, oy)
@@ -167,63 +232,23 @@ class DotPresenter:
                 _, self._state, self._spread_px, _ = self._fuse(eyes)
             return
         point, state, spread, sample_ns = self._fuse(eyes)
-        speed = step = 0.0
-        if self._raw is not None and sample_ns > self._raw_ns:
-            step = self._px(point, self._raw)
-            speed = step / ((sample_ns - self._raw_ns) / 1e9)
-        self._raw, self._raw_ns = point, sample_ns
-        held = self._good_ns is not None and sample_ns - self._good_ns > self.HOLD_NS
-        gap = self._filtered_ns is None or not 0 < sample_ns - self._filtered_ns <= self.RESET_GAP_NS
-        dead_zone = self.DEAD_ZONE_DEG * self.PIXELS_PER_DEGREE
-        # A saccade must clear the measured fixation noise as well as 1 deg,
-        # so noisy pupils do not read as jumps.
+        held = self._raw_ns is not None and sample_ns - self._raw_ns > self.HOLD_NS
         confirm = max(self.SACCADE_CONFIRM_DEG * self.PIXELS_PER_DEGREE,
                       self.NOISE_CONFIRM * math.sqrt(self._noise_sq))
-        if not (gap or held):
-            # Frame-to-frame steps estimate the noise (their mean square is
-            # twice its variance); a step is clipped at the threshold so a
-            # real saccade barely raises it.
-            self._noise_sq += self.NOISE_RATE * (min(step, confirm) ** 2 / 2 - self._noise_sq)
-        if gap or held or self._anchor is None:
+        if held or self._anchor is None:
             # After a blink or a loss, a far first point is a saccade made
             # while the eye was hidden: snap at once.
-            self._filter = _OneEuro(**self.SMOOTHING)
-            self._filter.update(point, None)
             moved = self._anchor is None or self._px(point, self._anchor) > confirm
             if self._parked_ns is not None or self._shown is None or moved:
                 self._ease = None
             elif held:
                 self._ease = (self._shown, now_ns)
-            self._anchor, self._pending_saccade, self._moving = point, False, True
-        elif self._pending_saccade:
-            # Second frame of a fast move: snap if the eye did not come back.
-            self._pending_saccade = False
-            if self._px(point, self._anchor) > confirm:
-                self._filter = _OneEuro(**self.SMOOTHING)
-                self._filter.update(point, None)
-                # Landed: follow the filter until it settles on the fixation.
-                self._anchor, self._ease, self._moving = point, None, True
-        elif (speed > self.SACCADE_DEG_PER_S * self.PIXELS_PER_DEGREE and
-              self._px(point, self._anchor) > confirm):
-            self._pending_saccade = True
+            self._land(point, sample_ns)
         else:
-            elapsed = (sample_ns - self._filtered_ns) / 1e9
-            previous = self._filter.x and tuple(self._filter.x)
-            self._filter.beta = self.SMOOTHING["beta"] * self._pursuit_gain(point, previous, confirm)
-            filtered = self._filter.update(point, elapsed)
-            speed_deg = (0.0 if previous is None else
-                         self._px(filtered, previous) / elapsed / self.PIXELS_PER_DEGREE)
-            settled = speed_deg < self.SETTLE_DEG_PER_S
-            if self._moving:
-                # Pursuit: follow the filtered point until it settles, then
-                # hold still again.
-                self._anchor, self._moving = filtered, not settled
-            elif self._px(filtered, self._anchor) > dead_zone:
-                # Leaving the fixation dead zone starts following.
-                self._anchor, self._moving = filtered, True
-        self._filtered_ns = sample_ns
+            self._follow(point, sample_ns, confirm)
+        self._raw, self._raw_ns = point, sample_ns
         self._parked_ns = self._lost_from = None
-        self._good_ns, self._state, self._spread_px = sample_ns, state, spread
+        self._state, self._spread_px = state, spread
 
     def _point(self, now_ns):
         if self._ease is None:
@@ -235,7 +260,7 @@ class DotPresenter:
             return self._anchor
         progress = max(0.0, progress)
         weight = progress * progress * (3 - 2 * progress)
-        return tuple(a + (b - a) * weight for a, b in zip(start, self._anchor))
+        return self._blend(start, self._anchor, weight)
 
     def _clamp(self, halo):
         return max(self.MIN_HALO_PX, min(self.MAX_HALO_PX, halo))
@@ -270,7 +295,7 @@ class DotPresenter:
         if self._parked_ns is not None:
             # Evidence cleared but no pupil yet: stay hidden, never a stale dot.
             return DotView("parked", None, message=MESSAGES["parked"])
-        age_ns = now_ns - self._good_ns
+        age_ns = now_ns - self._raw_ns
         if age_ns >= self.BLINK_NS:
             # Both eyes lost with no glasses-off evidence: frozen, dashed, and
             # the halo widens to the maximum over LOST_GROW_NS.
