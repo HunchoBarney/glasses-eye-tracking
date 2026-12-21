@@ -1,12 +1,12 @@
-"""Small custom-painted controls in the Windows 11 register."""
+"""Shared controls for setup and everyday tracking."""
 from __future__ import annotations
 
 import math
 import re
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 from . import theme
@@ -152,7 +152,7 @@ class Icon(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        draw_icon(painter, self.name, QRectF(self.rect()), self.color or theme.current().muted)
+        draw_icon(painter, self.name, QRectF(self.rect()), theme.current().color(self.color or "muted"))
 
 
 class Label(QLabel):
@@ -178,34 +178,37 @@ def button(text, kind=None, icon_name=None):
     return widget
 
 
-class Switch(QWidget):
-    toggled = Signal(bool)
-
+class Switch(QCheckBox):
     def __init__(self, checked=False, label="", parent=None):
         super().__init__(parent)
-        self._checked = checked
-        self.setFixedSize(40, 20)
+        self.setFixedSize(50, 36)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(label)
+        super().setChecked(checked)
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(115)
+        self.slide.valueChanged.connect(lambda _: self.update())
+        self.toggled.connect(self._slide)
 
-    def isChecked(self):
-        return self._checked
+    def _slide(self, value):
+        self.slide.stop()
+        self.slide.setStartValue(15 if value else 35)
+        self.slide.setEndValue(35 if value else 15)
+        self.slide.start()
 
     def setChecked(self, value):
-        if self._checked != bool(value):
-            self._checked = bool(value)
-            self.update()
+        if self.isChecked() != bool(value):
+            with QSignalBlocker(self):
+                super().setChecked(value)
+            self._slide(value)
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.setChecked(not self._checked)
-            self.toggled.emit(self._checked)
+    def hitButton(self, point):
+        return self.rect().contains(point)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return):
-            self.setChecked(not self._checked)
-            self.toggled.emit(self._checked)
+        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            self.click()
         else:
             super().keyPressEvent(event)
 
@@ -213,22 +216,25 @@ class Switch(QWidget):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0.5, 0.5, 39, 19)
-        if self._checked:
+        if not self.isEnabled():
+            painter.setOpacity(.55)
+        rect = QRectF(4, 7, 42, 22)
+        checked = self.isChecked()
+        if checked:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(p.accent))
         else:
             painter.setPen(QPen(QColor(p.muted), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 9.5, 9.5)
-        knob = QPointF(30, 10) if self._checked else QPointF(10, 10)
+        painter.drawRoundedRect(rect, 11, 11)
+        x = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else 35 if checked else 15
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.on_accent if self._checked else p.muted))
-        painter.drawEllipse(knob, 6 if self._checked else 5, 6 if self._checked else 5)
+        painter.setBrush(QColor(p.on_accent if checked else p.muted))
+        painter.drawEllipse(QPointF(x, 18), 7, 7)
         if self.hasFocus():
-            painter.setPen(QPen(QColor(p.text), 1))
+            painter.setPen(QPen(QColor(p.text), 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(-0.5, -0.5, 41, 21).adjusted(1, 1, -1, -1), 10, 10)
+            painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 14, 14)
 
 
 class Segmented(QWidget):
@@ -242,7 +248,8 @@ class Segmented(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         metrics = self.fontMetrics()
         self.widths = [metrics.horizontalAdvance(label) + 24 for _, label in self.options]
-        self.setFixedSize(sum(self.widths) + 4, 32)
+        self.setFixedSize(sum(self.widths) + 4, 36)
+        self.set_value(value)
 
     def set_value(self, value):
         self.value = value
@@ -278,9 +285,9 @@ class Segmented(QWidget):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
         x = 2
         for (key, label), width in zip(self.options, self.widths):
-            rect = QRectF(x, 2, width, 28)
+            rect = QRectF(x, 2, width, 32)
             if key == self.value:
-                painter.setPen(QPen(QColor(p.border), 1))
+                painter.setPen(QPen(QColor(p.muted), 1))
                 painter.setBrush(QColor(p.surface))
                 painter.drawRoundedRect(rect, 5, 5)
             painter.setPen(QColor(p.text if key == self.value else p.muted))
@@ -298,6 +305,7 @@ class Badge(QWidget):
         self._size()
 
     def _size(self):
+        self.setAccessibleName(self.text)
         self.setFixedSize(self.fontMetrics().horizontalAdvance(self.text) + 30, 24)
 
     def set(self, text, color):
@@ -316,8 +324,11 @@ class Badge(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawRoundedRect(QRectF(self.rect()), 12, 12)
-        painter.setBrush(tone)
-        painter.drawEllipse(QPointF(12, 12), 3, 3)
+        if self.color in ("success", "warning", "danger"):
+            draw_icon(painter, "check" if self.color == "success" else "warn", QRectF(5, 5, 14, 14), tone, 2)
+        else:
+            painter.setBrush(tone)
+            painter.drawEllipse(QPointF(12, 12), 3, 3)
         painter.setPen(tone if self.color != "neutral" else QColor(p.muted))
         painter.drawText(QRectF(20, 0, self.width() - 24, 24), Qt.AlignmentFlag.AlignVCenter, self.text)
 
@@ -367,9 +378,7 @@ class Kbd(QLabel):
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
         self.setFont(theme.font(13))
-        p = theme.current()
-        self.setStyleSheet(f"QLabel {{ border: 1px solid {p.border}; border-bottom: 2px solid {p.border};"
-                           f" border-radius: 5px; padding: 2px 8px; background: {p.surface}; }}")
+        self.setProperty("role", "key")
 
 
 def card():
@@ -385,12 +394,13 @@ def setting_row(title, detail=None, control=None, first=False):
     row = QFrame()
     row.setProperty("role", "row")
     row.setProperty("first", "true" if first else "false")
-    layout = QHBoxLayout(row)
-    layout.setContentsMargins(16, 12, 16, 12)
-    layout.setSpacing(16)
+    stacked = isinstance(control, Segmented) and control.width() > 310
+    layout = QVBoxLayout(row) if stacked else QHBoxLayout(row)
+    layout.setContentsMargins(16, 9, 16, 9)
+    layout.setSpacing(12)
     text = QVBoxLayout()
     text.setSpacing(2)
-    text.addWidget(Label(title, size=14, wrap=True))
+    text.addWidget(Label(title, size=14, weight=QFont.Weight.DemiBold, wrap=True))
     if detail:
         text.addWidget(Label(detail, size=13, role="muted", wrap=True))
     layout.addLayout(text, 1)
@@ -399,7 +409,7 @@ def setting_row(title, detail=None, control=None, first=False):
             for item in control:
                 layout.addWidget(item, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
-            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignVCenter)
     return row
 
 

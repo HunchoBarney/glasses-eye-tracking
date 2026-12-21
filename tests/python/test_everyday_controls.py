@@ -1,0 +1,244 @@
+"""Everyday shell interactions, using only a temporary simulated glasses rig."""
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import test_tray_app as rig
+from eyetrack_sdk.status import tray_status
+from eyetrack_sdk.wearers import AppSettings, WearerDraft, WearerStore
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_suspect_fit_beats_missing_mapping_but_not_pause_or_connection(self):
+        state = dict(connection="connected", has_mapping=False, fit_suspect=True,
+                     other_mode="Wide", dot_state="lost", lost_for_s=12)
+        self.assertEqual(tray_status(state)["action"], "fit_screen")
+        self.assertEqual(tray_status(dict(state, paused=True))["action"], "resume")
+        self.assertEqual(tray_status(dict(state, connection="error"))["action"], "reconnect")
+        self.assertEqual(tray_status(dict(state, fit_suspect=False))["action"], "restore_mode")
+
+    def test_draft_is_not_a_profile_even_if_setup_is_interrupted_during_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profiles = WearerStore(Path(folder) / "wearers")
+            settings = AppSettings(Path(folder) / "settings.json")
+            active = profiles.create("Sam")
+            settings.set(wearer=active.id)
+            draft = WearerDraft(profiles, "Sam!")
+            try:
+                self.assertNotEqual(active.id, draft.wearer.id)
+                with self.assertRaises(OSError):
+                    draft.commit(settings)
+                draft.wearer.store.save({"eye_mode": "detail"}, {"calibration_id": 99})
+                with patch("eyetrack_sdk.wearers._atomic_json", side_effect=OSError("disk full")):
+                    with self.assertRaises(OSError):
+                        draft.commit(settings)
+                self.assertEqual(settings["wearer"], active.id)
+                self.assertEqual([w.id for w in profiles.list()], [active.id])
+                draft.commit(settings)
+                self.assertEqual(settings["wearer"], draft.wearer.id)
+                self.assertTrue(profiles.get(draft.wearer.id).has_mapping)
+            finally:
+                draft.close()
+
+
+@unittest.skipIf(rig.QApplication is None, "PySide6 is not installed")
+class EverydayTests(unittest.TestCase):
+    shell = rig.TrayAppSimulationTests.shell
+    everyday = rig.TrayAppSimulationTests.everyday
+
+    @classmethod
+    def setUpClass(cls):
+        rig.setUpModule()
+
+    def setUp(self):
+        rig.TrayAppSimulationTests.setUp(self)
+        self.world.gaze_override = (.5, .5)
+        self.world.detection = {"left": 1., "right": 1.}
+
+    def test_repeated_settings_deletion_during_moving_dot_paint(self):
+        from PySide6.QtCore import QEvent
+        shell = self.everyday()
+        window = next(iter(shell.overlay.windows.values()))
+        for i in range(25):
+            self.world.gaze_override = (.45 + .05 * (i % 3), .5)
+            settings = shell.open_settings(("general", "cameras", "dot")[i % 3])
+            rig.APP.processEvents()
+            window.update()
+            settings.close()
+            rig.APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertIsNone(shell.settings_window)
+            window.repaint()
+            self.assertTrue(window.isVisible())
+        self.assertTrue(rig.pump(shell.can_point, 3))
+
+    def test_flyout_and_context_menu_never_apply_the_release_position(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMenu
+        shell = self.everyday()
+        self.pointer.get = Mock(side_effect=AssertionError("menu coordinates read"))
+        shell.open_flyout()
+        QTest.mouseClick(shell.flyout.fix, rig.Qt.MouseButton.LeftButton)
+        self.assertIsNotNone(shell.offset_target)
+        self.assertEqual(self.wearer.store.offset(), (0., 0.))
+        shell.offset_target.reject()
+        shell.menu = QMenu()
+        shell._fill_menu()
+        next(action for action in shell.menu.actions() if action.text().startswith("Adjust dot")).trigger()
+        panel = shell.offset_target
+        self.assertTrue(rig.pump(lambda: panel.target.isEnabled() and shell.can_point(), 4))
+        self.assertEqual(self.wearer.store.offset(), (0., 0.))
+        with patch.object(shell.controller, "fix_offset", wraps=shell.controller.fix_offset) as fix:
+            QTest.keyClick(panel, rig.Qt.Key.Key_Return)
+            fix.assert_called_once()
+        self.pointer.get.assert_not_called()
+        self.assertIsNone(shell.offset_target)
+        self.assertNotEqual(self.wearer.store.offset(), (0., 0.))
+        shell.do("undo_offset")
+        self.assertEqual(self.wearer.store.offset(), (0., 0.))
+        self.assertEqual(shell.controller.gaze_offset, (0., 0.))
+
+    def test_duplicate_and_cancel_keep_the_old_profile_and_running_session(self):
+        shell = self.everyday()
+        session = shell.controller.runtime_id
+        settings = shell.open_settings("wearers")
+        setup = shell.open_setup(new_wearer=True)
+        with self.assertRaisesRegex(ValueError, "saved"):
+            shell.wearer_name("  priya  RAMAN  ")
+        self.assertTrue(rig.pump(lambda: setup.flow.plan is not None, 3))
+        shell.begin(setup.flow.plan, "Sam")
+        self.assertFalse(shell.can_point())
+        self.assertEqual(shell.current_wearer().id, self.wearer.id)
+        self.assertEqual(len(shell.wearer_list()), 1)
+        setup.close()
+        self.assertTrue(rig.pump(shell.can_point, 4))
+        self.assertEqual(shell.controller.runtime_id, session)
+        self.assertEqual([w.id for w in shell.wearer_list()], [self.wearer.id])
+        self.assertEqual(settings.identity.text(), self.wearer.name)
+
+    def test_delete_active_does_not_assume_remaining_person_is_wearing_it(self):
+        shell = self.everyday()
+        other = shell.wearers.create("Sam")
+        shell.delete_wearer(self.wearer.id)
+        self.assertTrue(rig.pump(lambda: shell.controller.stopped, 4))
+        self.assertIsNone(shell.current_wearer())
+        self.assertEqual(shell.status()["action"], "wearers")
+        self.assertEqual(shell.wearer_list()[0].id, other.id)
+        self.assertFalse(shell.can_point())
+        shell.quit()
+        again = self.shell()
+        self.addCleanup(again.quit)
+        self.assertIsNone(again.current_wearer())
+        self.assertEqual(again.settings_window.page, "wearers")
+        self.assertIsNone(again.controller.runtime)
+
+    def test_mode_mismatch_offers_restore_and_refreshes_open_settings(self):
+        shell = self.everyday()
+        ui = shell.open_settings("cameras")
+        shell.set_eye_mode("fast")
+        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        ui.refresh()
+        self.assertEqual(ui.dynamic["mode"].currentData(), "fast")
+        self.assertIn("Wide", ui.dynamic["recover"].text())
+        self.assertFalse(shell.can_point())
+        ui.dynamic["recover"].click()
+        self.assertTrue(rig.pump(shell.can_point, 6))
+        ui.refresh()
+        self.assertEqual(ui.dynamic["mode"].currentData(), "detail")
+        shell.hotkey("pause")
+        ui.refresh()
+        self.assertFalse(ui.dynamic["mode"].isEnabled())
+
+    def test_hidden_is_not_paused_and_report_has_one_private_dot_state(self):
+        shell = self.everyday()
+        shell.hotkeys.failed["toggle_dot"] = "conflict"
+        shell.hotkey("toggle_dot")
+        self.assertFalse(shell.overlay.visible)
+        self.assertTrue(shell.has_mapping())
+        self.assertIsNone(shell.jump_pointer())
+        self.assertIsNone(shell.fix_offset())
+        self.assertEqual(self.pointer.moves, [])
+        report = shell.report_text()
+        self.assertNotIn("Gaze dot: left", report)
+        self.assertIn("Gaze dot: hidden by choice", report)
+        self.assertNotIn(self.wearer.name, report)
+        self.assertNotIn("Ctrl+Alt+G", report)
+        self.assertIn("Shortcut conflicts: toggle_dot", report)
+        shell.hotkey("toggle_dot")
+        self.assertTrue(rig.pump(shell.can_point, 3))
+        self.pointer.set = Mock(return_value=False)
+        self.assertIsNone(shell.jump_pointer())
+        self.assertIn("Windows", shell.toast.text.text())
+
+    def test_head_timeout_holds_and_retry_never_enables_pointer_or_falls_back(self):
+        def no_frame(timeout_ms):
+            time.sleep(.01)
+        self.world.scene = Mock()
+        self.world.scene.read.side_effect = no_frame
+        shell = self.everyday()
+        ui = shell.open_settings("cameras")
+        self.world.scene.read.assert_not_called()
+        self.assertTrue(rig.pump(shell.can_point, 3))
+        time.sleep(.105)
+        self.assertFalse(shell.can_point())
+        ui.dynamic["motion"].click()
+        first = shell.head_motion()
+        self.assertTrue(rig.pump(lambda: first.tags is not None, 3))
+        shell._align_until = 0
+        self.assertTrue(rig.pump(lambda: not first.thread.is_alive() and shell.alignment is None, 3))
+        ui.refresh()
+        self.assertTrue(ui.dynamic["realign"].isVisible())
+        self.assertIn("timed out", ui.dynamic["hint"].text())
+        self.assertTrue(shell.overlay.visible)
+        self.assertFalse(shell.can_point())
+        ui.dynamic["realign"].click()
+        self.assertIsNotNone(shell.alignment)
+        self.assertIsNot(shell.head_motion(), first)
+        self.assertIsNone(shell.jump_pointer())
+        self.assertIsNone(shell.fix_offset())
+        shell.alignment.close()
+        self.assertTrue(rig.pump(shell.can_point, 4))
+
+    def test_launch_never_changes_login_without_explicit_choice(self):
+        from eyetrack_sdk.shell.app import TrayApp
+        for existing in (None, "old launcher"):
+            login = Mock(available=True)
+            login.command.return_value = existing
+            with patch.object(TrayApp, "login_available", return_value=True):
+                shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False)
+                self.addCleanup(shell.quit)
+                self.assertTrue(rig.pump(shell.can_point, 4))
+                login.set.assert_not_called()
+                self.assertEqual(shell.settings["start_at_login"], bool(existing))
+                shell.quit()
+        with patch.object(TrayApp, "login_available", return_value=True):
+            shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
+            self.addCleanup(shell.quit)
+            shell.set_setting(start_at_login=True)
+            login.set.assert_called_once_with(True, shell.start_command())
+
+    def test_keyboard_navigation_no_duplicate_switch_and_scrolling_survives_refresh(self):
+        from PySide6.QtTest import QTest
+        from eyetrack_sdk.shell.widgets import Segmented
+        shell = self.everyday()
+        shell.open_flyout()
+        rig.APP.processEvents()
+        self.assertIs(shell.flyout.focusWidget(), shell.flyout.dot_row)
+        QTest.keyClick(shell.flyout.dot_row, rig.Qt.Key.Key_Tab)
+        self.assertIs(shell.flyout.focusWidget(), shell.flyout.fix)
+        shell.flyout.hide()
+        ui = shell.open_settings()
+        ui.resize(700, 430)
+        QTest.keyClick(ui.nav["general"], rig.Qt.Key.Key_Down)
+        self.assertEqual(ui.page, "dot")
+        rig.APP.processEvents()
+        self.assertTrue(all(w.accessibleName() for w in ui.findChildren(Segmented)))
+        bar = ui.scroll.verticalScrollBar()
+        bar.setValue(80)
+        position = bar.value()
+        ui.show_page("wearers")
+        ui.show_page("dot")
+        rig.APP.processEvents()
+        self.assertEqual(bar.value(), position)
+        self.assertEqual(ui.scroll.horizontalScrollBar().maximum(), 0)
