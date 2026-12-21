@@ -5,11 +5,12 @@ frame history or screen-content features. Run on the scene worker.
 """
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
 from . import Orientation, PixelFormat
+from .vision import opencv
 
+cv2 = opencv()
 SIZE = (960, 540)
 UNIT = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
 CENTRES = .10 + .80 * UNIT

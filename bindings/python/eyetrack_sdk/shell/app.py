@@ -1487,6 +1487,8 @@ def _single_instance(name):
 
 
 def main(argv=None):
+    from ..vision import configure_workers
+    configure_workers()
     parser = argparse.ArgumentParser(description="EyeTrack tray app. No recording; images stay in memory.")
     parser.add_argument("--library", help="eyetrack_sdk library (default: the usual build folder)")
     parser.add_argument("--profile", help="camera profile (default: saved one, or .local/cameras.windows.json)")

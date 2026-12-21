@@ -84,6 +84,23 @@ void ownership() {
     expect(consumer.metadata.source_kind == ET_SOURCE_SIMULATED, "Synthetic fixture masqueraded as live");
 }
 
+void release_pixels() {
+    State state(config(), ET_SOURCE_SIMULATED);
+    Consumer consumer;
+    publish(state);
+    std::weak_ptr<const eyetrack::capture::Frame> frame = state.latest;
+    expect(consumer.read(state) == ET_OK && frame.expired(), "Delivered pixels retained in mailbox");
+    publish(state);
+    frame = state.latest;
+    state.stop();
+    expect(frame.expired(), "Stopped capture retained unread pixels");
+    State failed(config(), ET_SOURCE_SIMULATED);
+    publish(failed);
+    frame = failed.latest;
+    failed.fail(ET_DEVICE_NOT_FOUND);
+    expect(frame.expired(), "Failed capture retained unread pixels");
+}
+
 void latest() {
     State state(config(), ET_SOURCE_SIMULATED);
     for (int index = 0; index < 3; ++index) {
@@ -167,7 +184,10 @@ int main(int argc, char** argv) {
         }
         const std::string_view name(argv[1]);
         if (name == "rows") rows();
-        else if (name == "ownership") ownership();
+        else if (name == "ownership") {
+            ownership();
+            release_pixels();
+        }
         else if (name == "latest") latest();
         else if (name == "buffers") buffers();
         else if (name == "failure") failure();

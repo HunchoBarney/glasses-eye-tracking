@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 
 from . import Orientation, PixelFormat
 from .experimental import EyeFeature
+from .vision import opencv
 
 PURE_ALGORITHM_VERSION = 101
 DETECTORS = ("pure", "v9")
@@ -60,7 +61,7 @@ _CHANNELS = {PixelFormat.GRAY8: 1, PixelFormat.RGB24: 3, PixelFormat.BGR24: 3,
 
 def oriented_gray(data, width, height, row_stride, pixel_format, orientation=Orientation.IDENTITY):
     """Grayscale copy of a frame in presentation orientation (pixel-centre coordinates)."""
-    import cv2
+    cv2 = opencv()
     import numpy as np
 
     pixel_format, orientation = PixelFormat(pixel_format), Orientation(orientation)
@@ -143,7 +144,7 @@ class PureDetector:
 
     def __init__(self, *, threshold=0.72, track_threshold=0.62, min_radius=6.0,
                  max_radius_fraction=0.25):
-        import cv2
+        cv2 = opencv()
         import numpy as np
 
         self._cv2, self._np = cv2, np
