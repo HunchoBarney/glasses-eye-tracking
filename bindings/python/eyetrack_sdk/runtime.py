@@ -216,12 +216,7 @@ class TrackingRuntime:
                             if self.session.usable(pair, now):
                                 self._last_usable_ns = now.value_ns
                             self.session.tick(pair, now)
-                            signature = (self.generation, self.session.stage,
-                                         id(self.session.motion),
-                                         tuple(None if eye is None else eye.sequence for eye in pair))
-                            if signature != last_signature:
-                                self.dot.submit(self.session.estimate(pair, now))
-                                last_signature = signature
+                            last_signature = self._submit_gaze(pair, now, last_signature)
                 finally:
                     self.stop_event.set()
                     if self.scene_worker is not None:
@@ -236,6 +231,19 @@ class TrackingRuntime:
                 self.ready = False
             if self.feature_log is not None:
                 self.feature_log.close()
+
+    def _submit_gaze(self, pair, now, last_signature):
+        motion = self.session.motion
+        signature = (self.generation, self.session.stage, id(motion),
+                     tuple(None if eye is None else eye.sequence for eye in pair))
+        if signature == last_signature:
+            if (motion is None or self.session.stage != "live" or not self.assignment_confirmed or
+                    self.stop_event.is_set() or not motion.retry_ready(pair, now)):
+                return signature
+        if motion is not None:
+            motion.pending_pair = None
+        self.dot.submit(self.session.estimate(pair, now))
+        return signature
 
     def _eye_loop(self, role, capture, orientation, intrinsics=None):
         try:
