@@ -38,6 +38,7 @@ from ..onboarding import EYE_ROLES, write_profile
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import eye_meters, tray_status
+from ..tracking import CalibrationSession
 from ..wearers import AppSettings, WearerDraft, WearerStore
 from . import theme
 from .flyout import Flyout, Toast
@@ -784,9 +785,30 @@ class TrayApp(QObject):
         return self.camera_settings.eye_mode if self.camera_settings else "detail"
 
     def saved_mode(self):
-        store = self.controller.calibration_store
-        saved = store.load() if store else None
-        return saved[0].get("eye_mode") if saved else None
+        """Probe the opposite mode without rebinding the active fit or its correction."""
+        controller = self.controller
+        store, runtime = controller.calibration_store, controller.runtime
+        if (not store or self._draft or not self.assignment_confirmed() or controller.has_mapping
+                or getattr(controller, "fit_suspect", False)):
+            return None
+        with runtime.lock:
+            if runtime.session.stage != "align" or runtime.session.mapping_suspect:
+                return None
+            candidate = CalibrationSession(runtime.session.api, source_kind=runtime.session.source_kind)
+        other = "fast" if runtime.eye_mode == "detail" else "detail"
+        probe = self.wearers.store(store.wearer)
+        if hasattr(probe, "select"):
+            fingerprint = controller._fingerprint(runtime, False, None)
+            probe.select([{**fingerprint, "eye_mode": other}])
+        saved = probe.load()
+        if not saved:
+            return None
+        fingerprint, mapping = saved
+        if fingerprint.get("eye_mode") != other or mapping.get("world_mode") is not False:
+            return None
+        current = {**fingerprint, "eye_mode": runtime.eye_mode}
+        if controller._matching_display(current, mapping) is not None and candidate.restore(mapping):
+            return other
 
     def mode_label(self):
         return "Fast" if self.eye_mode() == "fast" else "Wide"

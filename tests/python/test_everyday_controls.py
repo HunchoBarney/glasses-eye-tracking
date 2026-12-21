@@ -150,6 +150,30 @@ class EverydayTests(unittest.TestCase):
         ui.refresh()
         self.assertFalse(ui.dynamic["mode"].isEnabled())
 
+    def test_mode_recovery_only_probes_a_trusted_otherwise_identical_fit(self):
+        shell = self.everyday()
+        store = shell.controller.calibration_store
+        fingerprint, mapping = store.load()
+        shell.set_eye_mode("fast")
+        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        self.assertIsNone(shell.setup_window)
+        before = store.load(), store.offset()
+        self.assertEqual(shell.saved_mode(), "detail")
+        self.assertEqual((store.load(), store.offset()), before)
+        self.assertFalse(shell.has_mapping())
+        writer = shell.wearers.store(self.wearer.id)
+        writer.save(fingerprint, {**mapping, "training": []})
+        self.assertIsNone(shell.saved_mode())
+        writer.save({**fingerprint, "displays": []}, mapping)
+        self.assertIsNone(shell.saved_mode())
+        if hasattr(writer, "quarantine"):
+            writer.save(fingerprint, mapping)
+            writer.save({**fingerprint, "detector": "unrelated"}, mapping)
+            self.assertEqual(shell.saved_mode(), "detail")
+            self.assertEqual((store.load(), store.offset()), before)
+            writer.quarantine(fingerprint["eyes"])
+            self.assertIsNone(shell.saved_mode())
+
     def test_hidden_is_not_paused_and_report_has_one_private_dot_state(self):
         shell = self.everyday()
         shell.hotkeys.failed["toggle_dot"] = "conflict"
