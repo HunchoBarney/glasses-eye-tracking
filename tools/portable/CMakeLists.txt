@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.25)
+project(EyeTrackPortable LANGUAGES C CXX RC)
+
+set(BUILD_TESTING OFF)
+add_subdirectory(../.. sdk EXCLUDE_FROM_ALL)
+add_executable(EyeTrack WIN32 launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
+target_compile_features(EyeTrack PRIVATE cxx_std_20)
+set_property(TARGET EyeTrack PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+add_dependencies(EyeTrack eyetrack_sdk)
+
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+    message(FATAL_ERROR "Missing Visual Studio x64 redistributable libraries")
+endif()
+install(TARGETS EyeTrack RUNTIME DESTINATION .)
+install(FILES $<TARGET_FILE:eyetrack_sdk> ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION runtime)

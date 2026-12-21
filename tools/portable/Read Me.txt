@@ -1,0 +1,31 @@
+EyeTrack  |  Windows 11, 64-bit Intel or AMD
+
+1. Right-click the EyeTrack ZIP. Choose Extract All.
+2. In the new folder, double-click EyeTrack (the eye icon).
+3. Plug in the glasses, put them on and follow the on-screen guide.
+
+Already set up? Look for the eye near the clock. It may be under the
+small arrow. Open EyeTrack again to bring up its controls.
+
+Keep the runtime folder beside EyeTrack. No installer, admin password
+or download is needed. Only use a trusted copy. If Windows blocks it,
+ask the person who gave it to you for help. Keep protection turned on.
+
+If it won't open
+  Extract the original ZIP to a new, short local path. Don't run it
+  inside the ZIP. Keep all the files together. If it still won't open,
+  ask for a new copy. On Windows N, ask for help checking that the
+  Media Feature Pack is available.
+
+If the glasses aren't found
+  Check the cable. Close other apps using the glasses. Check Windows
+  Settings > Privacy & security > Camera for desktop app access.
+
+Moving or updating
+  If you chose Start with Windows, switch it off before moving the
+  folder. Quit EyeTrack from the eye menu. Extract the new copy into
+  its own folder. Open it, then switch startup back on if you want it.
+  Your saved setup stays with your Windows account on this PC, not
+  in this folder. Don't send anyone your saved data.
+
+Private test build. Do not distribute. See runtime\notices.
