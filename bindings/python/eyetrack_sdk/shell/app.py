@@ -45,7 +45,7 @@ from .flyout import Flyout, Toast
 from .overlay import AlignScreen, DotOverlay, OffsetTarget, ScreenFitStage, physical_rect
 from .settings_window import SettingsWindow
 from .setup_window import SetupWindow
-from .widgets import draw_icon
+from .widgets import app_image, draw_icon
 
 REPO = Path(__file__).resolve().parents[4]
 LIBRARY_CANDIDATES = tuple(REPO / ".build" / preset / configuration / filename
@@ -125,9 +125,9 @@ def tray_icon_image(color, dark_taskbar):
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     draw_icon(painter, "eye", QRectF(4, 6, 52, 52), "#ffffff" if dark_taskbar else "#1b1b1b", 1.7)
-    p = theme.current()
+    p = theme.DARK if dark_taskbar else theme.LIGHT
     painter.setPen(QPen(QColor("#202020" if dark_taskbar else "#f3f3f3"), 5))
-    painter.setBrush(QColor(p.status(color)))
+    painter.setBrush(QColor(theme.SIGNAL if color in ("danger", "warning") else p.status(color)))
     painter.drawEllipse(QPointF(49, 49), 10, 10)
     painter.end()
     return QIcon(pixmap)
@@ -156,6 +156,7 @@ class TrayApp(QObject):
                  detector=DEFAULT_DETECTOR, record_features=None):
         super().__init__()
         self.qt_app = qt_app
+        self.qt_app.setWindowIcon(QIcon(QPixmap.fromImage(app_image())))
         self.data = Path(data_dir or app_data_dir())
         self._isolated = data_dir is not None or simulate is not None
         self.sim = simulate
@@ -219,7 +220,7 @@ class TrayApp(QObject):
             except (OSError, ValueError):
                 self.profile_problem = "We couldn’t read the saved camera list. Start to check the pair again."
         self.update_displays()
-        theme.refresh()
+        theme.refresh(self.settings["appearance"])
         self.qt_app.setStyleSheet(theme.stylesheet())
         self.qt_app.styleHints().colorSchemeChanged.connect(self._theme_changed)
         for signal in (self.qt_app.screenAdded, self.qt_app.screenRemoved):
@@ -357,7 +358,7 @@ class TrayApp(QObject):
             self.controller.update_displays(found)
 
     def _theme_changed(self, *_):
-        theme.refresh()
+        theme.refresh(self.settings["appearance"])
         self.qt_app.setStyleSheet(theme.stylesheet())
         self._status = None
         for window in (self.setup_window, self.settings_window):
@@ -739,6 +740,8 @@ class TrayApp(QObject):
             return
         if "jump_pointer" in changes:
             self.register_shortcuts()
+        if "appearance" in changes:
+            self._theme_changed()
         if {"dot_style", "dot_size", "dot_opacity", "hide_from_capture"} & set(changes):
             self.overlay.configure(style=self.settings["dot_style"], size=self.settings["dot_size"],
                                    opacity=self.settings["dot_opacity"],

@@ -138,6 +138,7 @@ class WearerDraft:
 DEFAULT_SETTINGS = {
     "version": 1,
     "wearer": None,
+    "appearance": "dark",
     "show_dot": True,
     "dot_style": "ring",
     "dot_size": "medium",
@@ -150,6 +151,7 @@ DEFAULT_SETTINGS = {
 }
 
 CHOICES = {
+    "appearance": ("dark", "light", "system"),
     "dot_style": ("ring", "solid"),
     "dot_size": ("small", "medium", "large"),
     "dot_opacity": ("low", "medium", "high"),

@@ -24,22 +24,22 @@ class NavItem(QWidget):
     def __init__(self, key, text, icon_name):
         super().__init__()
         self.key, self.selected, self._hover = key, False, False
-        self.setFixedHeight(42)
+        self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(text)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 0, 12, 0)
-        layout.setSpacing(12)
-        self.icon = Icon(icon_name, 20)
+        layout.setContentsMargins(12, 0, 8, 0)
+        layout.setSpacing(16)
+        self.icon = Icon(icon_name, 18)
         self.label = Label(text, size=15)
         layout.addWidget(self.icon)
         layout.addWidget(self.label, 1)
 
     def select(self, selected):
         self.selected = selected
-        self.icon.set(color="accent" if selected else "muted")
-        self.label.setFont(theme.font(15, QFont.Weight.DemiBold if selected else QFont.Weight.Normal))
+        self.icon.set(color="bg" if selected else "text")
+        self.setAccessibleDescription("Selected" if selected else "")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if selected else Qt.FocusPolicy.ClickFocus)
         self.update()
 
@@ -66,14 +66,15 @@ class NavItem(QWidget):
             super().keyPressEvent(event)
 
     def paintEvent(self, _event):
-        if not (self.selected or self._hover or self.hasFocus()):
-            return
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(p.accent), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.surface if self.selected else p.hover))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, 11)
+        painter.setPen(QPen(QColor(theme.SIGNAL), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.hover if self._hover else p.surface))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.text if self.selected else p.raised))
+        painter.drawEllipse(QPointF(21, 22), 16, 16)
 
 
 class DotPreview(QWidget):
@@ -89,12 +90,13 @@ class DotPreview(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#303338"))
-        painter.drawRoundedRect(QRectF(self.rect()), 14, 14)
-        painter.setBrush(QColor("#52555b"))
-        for x in range(14, self.width() - 8, 12):
-            for y in range(14, 75, 12):
-                painter.drawEllipse(QPointF(x, y), .8, .8)
+        painter.setBrush(QColor("#1c1c1c"))
+        painter.drawRoundedRect(QRectF(self.rect()), 16, 16)
+        painter.setBrush(QColor("#414141"))
+        for x in range(self.width() // 2 % 12, self.width(), 12):
+            for y in range(12, 75, 12):
+                if 8 <= x <= self.width() - 8:
+                    painter.drawEllipse(QPointF(x, y), 1, 1)
         scale = SIZES[self.settings["dot_size"]]
         painter.setFont(theme.font(13))
         width = self.width() / 3
@@ -108,6 +110,49 @@ class DotPreview(QWidget):
             paint_dot(painter, QPointF(x, 42), state, halo,
                       scale=scale, style=self.settings["dot_style"])
         painter.end()
+
+
+class DotOptions(Segmented):
+    """Illustrate size or opacity without substituting for the live preview."""
+
+    def __init__(self, key, options, value):
+        self.opacity = key == "dot_opacity"
+        super().__init__(options, value)
+
+    def _size(self):
+        self.setFixedHeight(72)
+        width = max(self.fontMetrics().horizontalAdvance(text) for _, text in self.options)
+        self.setMinimumWidth(len(self.options) * max(60, width + 4))
+
+    def _positions(self):
+        width = self.width() / len(self.options)
+        for i, (key, label) in enumerate(self.options):
+            yield key, label, QRectF(i * width, 0, width, self.height())
+
+    def paintEvent(self, _event):
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(theme.SIGNAL), 2))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 12, 12)
+        painter.setPen(Qt.PenStyle.NoPen)
+        selected = self._selected().center().x()
+        for key, label, rect in self._positions():
+            centre = QPointF(rect.center().x(), 25)
+            painter.setBrush(QColor(p.hover if self.hover == key else p.raised))
+            painter.drawEllipse(centre, 20, 20)
+            amount = max(0, 1 - abs(centre.x() - selected) / rect.width())
+            painter.setBrush(QColor(p.text))
+            painter.drawEllipse(centre, 20 * amount, 20 * amount)
+            painter.setBrush(QColor(p.bg if amount > .5 else p.text))
+            painter.setOpacity(OPACITIES[key] if self.opacity else 1)
+            radius = 6 if self.opacity else 6 * SIZES[key]
+            painter.drawEllipse(centre, radius, radius)
+            painter.setOpacity(1)
+            painter.setPen(QColor(p.text if key == self.value else p.muted))
+            painter.drawText(rect.adjusted(0, 46, 0, -3), Qt.AlignmentFlag.AlignCenter, label)
+            painter.setPen(Qt.PenStyle.NoPen)
 
 
 class ConfirmDelete(QDialog):
@@ -153,9 +198,9 @@ class SettingsWindow(QWidget):
         root.setSpacing(0)
         nav = QVBoxLayout()
         nav.setContentsMargins(12, 20, 12, 18)
-        nav.setSpacing(2)
+        nav.setSpacing(1)
         brand = QHBoxLayout()
-        brand.setContentsMargins(12, 0, 0, 19)
+        brand.setContentsMargins(6, 0, 0, 12)
         brand.addWidget(Wordmark())
         brand.addStretch()
         nav.addLayout(brand)
@@ -171,7 +216,7 @@ class SettingsWindow(QWidget):
         for label in (self.identity, self.mode):
             label.setContentsMargins(16, 0, 6, 0)
             nav.addWidget(label)
-        side = QWidget()
+        side = self.sidebar = QWidget()
         side.setObjectName("rail")
         side.setFixedWidth(184)
         side.setLayout(nav)
@@ -205,10 +250,10 @@ class SettingsWindow(QWidget):
         self.nav[key].setFocus()
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(26, 20, 26, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(16, 18, 24, 16)
+        layout.setSpacing(12)
         title = dict((k, t) for k, t, _ in PAGES)[key]
-        layout.addWidget(Label(title, size=29, weight=QFont.Weight.DemiBold, display=True))
+        layout.addWidget(Label(title, size=32, display=True))
         self.dynamic = {}
         getattr(self, f"_page_{key}")(layout)
         layout.addStretch(1)
@@ -261,8 +306,12 @@ class SettingsWindow(QWidget):
         return widget
 
     def _segmented(self, key, options):
-        widget = Segmented(options, self.app.settings[key])
-        widget.setAccessibleDescription({"motion": "Smoothing", "dot_opacity": "Opacity", "dot_size": "Size",
+        if key in ("dot_size", "dot_opacity"):
+            widget = DotOptions(key, options, self.app.settings[key])
+        else:
+            widget = Segmented(options, self.app.settings[key])
+        widget.setAccessibleDescription({"appearance": "Appearance", "motion": "Smoothing",
+                                         "dot_opacity": "Opacity", "dot_size": "Size",
                                          "dot_style": "Style"}[key] + ". Use left and right arrows.")
         widget.changed.connect(lambda value: (self.app.set_setting(**{key: value}), self._preview_update()))
         return widget
@@ -273,23 +322,20 @@ class SettingsWindow(QWidget):
             preview.update()
 
     def _page_general(self, layout):
-        body = QHBoxLayout()
-        body.setContentsMargins(16, 15, 16, 24)
-        body.setSpacing(20)
+        body = QVBoxLayout()
+        body.setSpacing(4)
         self.dynamic["glasses"] = Illustration()
-        self.dynamic["glasses"].setMaximumWidth(246)
-        words = QVBoxLayout()
-        words.setSpacing(5)
-        self.dynamic["state"] = Label("", size=23, weight=QFont.Weight.DemiBold, display=True, wrap=True)
+        self.dynamic["glasses"].setFixedHeight(122)
+        body.addWidget(self.dynamic["glasses"])
+        self.dynamic["state"] = Label("", size=23, display=True, wrap=True)
         self.dynamic["detail"] = Label("", role="muted", wrap=True)
-        words.addWidget(self.dynamic["state"])
-        words.addWidget(self.dynamic["detail"])
-        action = self.dynamic["action"] = button("", "accent")
+        for label in self.dynamic["state"], self.dynamic["detail"]:
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            body.addWidget(label)
+        action = self.dynamic["action"] = button("")
         action.clicked.connect(lambda: self.app.do(action.property("command")))
-        words.addSpacing(8)
-        words.addWidget(action, 0, Qt.AlignmentFlag.AlignLeft)
-        body.addLayout(words, 5)
-        body.addWidget(self.dynamic["glasses"], 4)
+        body.addSpacing(6)
+        body.addWidget(action, 0, Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(body)
         login = self.dynamic["login"] = Switch(self.app.start_at_login(), "Start with Windows")
         login.toggled.connect(lambda value: (self.app.set_start_at_login(value),
@@ -301,6 +347,8 @@ class SettingsWindow(QWidget):
         fit = self.dynamic["fit"] = button("Follow dots")
         fit.clicked.connect(lambda: self.app.open_setup("screen"))
         layout.addWidget(section("On this PC", [
+            setting_row("Appearance", None, self._segmented("appearance", (
+                ("dark", "Dark"), ("light", "Light"), ("system", "System")))),
             setting_row("Start with Windows", "Open the cameras when you sign in." if self.app.login_available()
                         else "Unavailable in this session.", login),
             setting_row("Camera setup", "Reconnect or change the glasses.", setup),
@@ -323,17 +371,31 @@ class SettingsWindow(QWidget):
         warning = self.dynamic["capture_warning"] = Label("Windows could not hide the dot. Pause before sharing.",
                                                           size=13, role="warning", wrap=True)
         layout.addWidget(warning)
-        layout.addWidget(section("Appearance", [
-            setting_row("Style", "A larger halo means less certainty.",
-                        self._segmented("dot_style", (("ring", "Ring"), ("solid", "Solid")))),
-            setting_row("Size", None, self._segmented("dot_size", (("small", "Small"), ("medium", "Medium"),
-                                                                    ("large", "Large")))),
-            setting_row("Opacity", None,
-                        self._segmented("dot_opacity", (("low", "Low"), ("medium", "Medium"), ("high", "High")))),
-            setting_row("Smoothing", "Steady for reading. Responsive for quick glances.",
-                        self._segmented("motion", (("steady", "Steady"), ("balanced", "Balanced"),
-                                                   ("responsive", "Responsive")))),
-        ]))
+        options = QHBoxLayout()
+        options.setSpacing(4)
+        for key, text, values in (("dot_size", "Size", ("small", "medium", "large")),
+                                  ("dot_opacity", "Opacity", ("low", "medium", "high"))):
+            tile = card()
+            tile.setProperty("role", "tile")
+            tile.layout().setContentsMargins(10, 10, 10, 6)
+            tile.layout().addWidget(Label(text, size=15))
+            tile.layout().addWidget(self._segmented(key, [(value, value.title()) for value in values]))
+            options.addWidget(tile, 1)
+        margins = layout.contentsMargins()
+        available = self.minimumWidth() - self.sidebar.width() - margins.left() - margins.right()
+        tile_width = max(options.itemAt(i).widget().minimumSizeHint().width() for i in range(2))
+        if tile_width * 2 + options.spacing() + self.scroll.verticalScrollBar().sizeHint().width() > available:
+            options.setDirection(QHBoxLayout.Direction.TopToBottom)
+        layout.addLayout(options)
+        controls = card()
+        controls.layout().addWidget(setting_row("Style", "A larger halo means less certainty.",
+                                                self._segmented("dot_style", (("ring", "Ring"), ("solid", "Solid"))),
+                                                first=True))
+        controls.layout().addWidget(setting_row(
+            "Smoothing", "Steady for reading. Responsive for quick glances.",
+            self._segmented("motion", (("steady", "Steady"), ("balanced", "Balanced"),
+                                       ("responsive", "Responsive")))))
+        layout.addWidget(controls)
 
     def _shortcut_key(self):
         return tuple(self.app.hotkey_failures()), bool(self.app.head_motion()), self.app.paused
@@ -465,7 +527,7 @@ class SettingsWindow(QWidget):
         self.dynamic["cameras"] = {}
         for index, role in enumerate(("left_eye", "right_eye", "world")):
             badge = Badge("", "neutral")
-            device = Label("", size=13, role="muted")
+            device = Label("", size=13, role="muted", wrap=True)
             name = {"left_eye": "Left eye", "right_eye": "Right eye", "world": "Front camera"}[role]
             row = setting_row(name, None, [device, badge], first=index == 0)
             self.dynamic["cameras"][role] = (device, badge)

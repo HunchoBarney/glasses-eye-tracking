@@ -350,7 +350,7 @@ class FitCheck:
             if both_good and held else
             ("Look straight ahead", "Keep your head still while we check both eyes.")
             if both_good else
-            ("Get each pupil inside its box", "Adjust each camera arm until its box turns green. "
+            ("Get each pupil inside its box", "Adjust each camera arm until its eye says clear. "
              "Click the pupil if the outline is on something else."))
         return {"eyes": eyes, "ready": covered and held, "steady": both_good and held,
                 "both_visible": elapsed >= self.SETTLE_NS,

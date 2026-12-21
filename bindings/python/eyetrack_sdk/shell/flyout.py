@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from . import theme
 from .instrument import Illustration
-from .widgets import Icon, Label, Switch
+from .widgets import Icon, Label, Switch, Wordmark
 
 
 class _Surface(QWidget):
@@ -25,29 +25,33 @@ class _Surface(QWidget):
             painter.setBrush(shade)
             painter.drawRoundedRect(rect.adjusted(-step / 2, -step / 2 + 2, step / 2, step / 2 + 2),
                                     18 + step / 2, 18 + step / 2)
-        painter.setBrush(QColor(p.surface))
+        painter.setBrush(QColor(p.bg))
         painter.setPen(QPen(QColor(p.border), 1))
         painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 18, 18)
         painter.end()
 
 
 class MenuRow(QAbstractButton):
-    def __init__(self, icon_name, text, shortcut="", *, trailing=None, accent=False):
+    def __init__(self, icon_name, text, shortcut="", *, trailing=None, accent=False, tile=False):
         super().__init__()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(37)
+        self.setFixedHeight(86 if tile else 42)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(text)
         self.accent = accent
         self._hover = False
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 0, 12, 0)
-        layout.setSpacing(10)
-        self.icon = Icon(icon_name, 19, "accent" if accent else "text")
-        self.label = Label(text, size=14, weight=QFont.Weight.DemiBold if accent else QFont.Weight.Normal,
-                           role="accent" if accent else None)
-        layout.addWidget(self.icon)
-        layout.addWidget(self.label, 1)
+        self.tile = tile
+        layout = QVBoxLayout(self) if tile else QHBoxLayout(self)
+        layout.setContentsMargins(10, 18 if tile else 0, 10, 10 if tile else 0)
+        layout.setSpacing(14 if tile else 8)
+        self.icon = Icon(icon_name, 19, "bg" if accent else "text")
+        self.label = Label(text, size=14, role="inverse" if accent else None)
+        if tile:
+            layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignHCenter)
+            layout.addWidget(self.label, 0, Qt.AlignmentFlag.AlignHCenter)
+        else:
+            layout.addWidget(self.icon)
+            layout.addWidget(self.label, 1)
         if shortcut:
             layout.addWidget(Label(shortcut, size=13, role="faint"))
         if trailing is not None:
@@ -70,20 +74,19 @@ class MenuRow(QAbstractButton):
             super().keyPressEvent(event)
 
     def paintEvent(self, _event):
-        if self._hover or self.hasFocus() or self.accent:
-            p = theme.current()
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor(p.accent), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
-            fill = p.border if self.isDown() else p.hover if self._hover else p.raised
-            painter.setBrush(QColor(fill))
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 9, 9)
-
-
-def _divider():
-    line = QFrame()
-    line.setProperty("role", "divider")
-    return line
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(theme.SIGNAL), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
+        fill = p.border if self.isDown() else p.hover if self._hover else p.surface
+        painter.setBrush(QColor(p.text if self.accent else fill))
+        radius = 20 if self.command in ("settings", "quit") or self.accent else 7
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
+        if self.tile:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(p.border if self.isDown() else p.raised))
+            radius = 17 if self.isDown() else 19
+            painter.drawEllipse(self.icon.geometry().center(), radius, radius)
 
 
 class Flyout(_Surface):
@@ -109,24 +112,24 @@ class Flyout(_Surface):
         outer = QVBoxLayout(self.content)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        head = QHBoxLayout()
-        head.setContentsMargins(12, 5, 12, 14)
-        head.setSpacing(10)
-        text = QVBoxLayout()
-        text.setSpacing(2)
-        self.title = Label("", size=21, weight=QFont.Weight.DemiBold, display=True, wrap=True)
+        head = self.header = QVBoxLayout()
+        head.setContentsMargins(10, 4, 10, 12)
+        head.setSpacing(3)
+        self.title = Label("", size=22, display=True, wrap=True)
         self.detail = Label("", size=13, role="muted", wrap=True)
-        text.addWidget(self.title)
-        text.addWidget(self.detail)
-        head.addLayout(text, 1)
         self.mark = Illustration()
-        self.mark.setFixedSize(88, 42)
-        head.addWidget(self.mark)
+        self.mark.setFixedHeight(68)
+        head.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignCenter)
+        status = QVBoxLayout()
+        status.setSpacing(3)
+        for label in self.title, self.detail:
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            status.addWidget(label)
+        head.addLayout(status)
         outer.addLayout(head)
-        outer.addWidget(_divider())
         self.menu = QGridLayout()
-        self.menu.setContentsMargins(0, 6, 0, 0)
-        self.menu.setSpacing(0)
+        self.menu.setContentsMargins(0, 0, 0, 0)
+        self.menu.setSpacing(1)
         for column in range(2):
             self.menu.setColumnStretch(column, 1)
         outer.addLayout(self.menu)
@@ -135,7 +138,8 @@ class Flyout(_Surface):
         self.area = None
 
     def _row(self, icon_name, text, shortcut="", action=None, trailing=None, accent=False, column=None):
-        row = MenuRow(icon_name, text, shortcut, trailing=trailing, accent=accent)
+        row = MenuRow(icon_name, text, shortcut, trailing=trailing, accent=accent,
+                      tile=column is not None and action in ("fix_offset", "motion"))
         row.command = action
         if action:
             row.clicked.connect(lambda: self.action.emit(action))
@@ -201,10 +205,10 @@ class Flyout(_Surface):
             if model["motion"]:
                 self._row("glasses", "Use eyes only", "End preview", "stop_motion")
             else:
-                self.fix = self._row("target", "Adjust dot…", action="fix_offset")
+                self.fix = self._row("target", "Adjust dot…", action="fix_offset", column=0)
+                self._row("display", "Head movement", action="motion", column=1).setToolTip("Preview head movement")
                 if model["can_undo"]:
                     self._row("left", "Undo adjustment", action="undo_offset")
-                self._row("display", "Head movement", "Preview", "motion", trailing=Icon("chevron", 16))
         if status["action"] == "reconnect":
             self._row("camera", "Check connection", action="setup")
         elif not model["motion"] and not model["setup_needed"] and not status["action"]:
@@ -222,18 +226,15 @@ class Flyout(_Surface):
                 wearer.setAccessibleDescription(name)
         if failed:
             self._row("warn", "Shortcut unavailable", "Review", "shortcuts")
-        divider = QWidget()
-        line = QVBoxLayout(divider)
-        line.setContentsMargins(0, 5, 0, 5)
-        line.addWidget(_divider())
-        self.menu.addWidget(divider, self._line, 0, 1, 2)
-        self._line += 1
         self._row("gear", "Settings", action="settings", column=0)
         self._row("power", "Quit EyeTrack", action="quit", column=1)
 
     def open_at(self, anchor, screen):
         """Above the tray icon (anchor: its QRect), inside the work area."""
         area = self.area = screen.availableGeometry()
+        compact = area.height() < 490
+        self.header.setDirection(QVBoxLayout.Direction.LeftToRight if compact else QVBoxLayout.Direction.TopToBottom)
+        self.mark.setFixedWidth(112 if compact else self.WIDTH - 46)
         self._resize()
         x = min(area.right() - self.width() + self.MARGIN - 8,
                 max(area.left(), anchor.center().x() - self.width() // 2)) if anchor.isValid() else \
@@ -264,11 +265,12 @@ class Toast(_Surface):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(self.MARGIN + 19, self.MARGIN + 17, self.MARGIN + 19, self.MARGIN + 17)
         layout.setSpacing(12)
-        self.icon = Icon("info", 22)
+        self.icon = Icon("info", 24)
         layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         body = QVBoxLayout()
         body.setSpacing(6)
-        self.title = Label("", size=17, weight=QFont.Weight.DemiBold, display=True, wrap=True)
+        body.addWidget(Wordmark())
+        self.title = Label("", size=21, display=True, wrap=True)
         self.text = Label("", size=13, role="muted", wrap=True)
         body.addWidget(self.title)
         body.addWidget(self.text)
