@@ -7,7 +7,9 @@ import tempfile
 
 
 def self_test(runtime):
-    import cv2
+    from eyetrack_sdk.vision import configure_workers, opencv
+    configure_workers()
+    cv2 = opencv()
     import numpy as np
     from PySide6.QtWidgets import QApplication
     from eyetrack_sdk.shell.app import TrayApp

@@ -69,6 +69,7 @@ void State::fail(et_status status, uint64_t code) noexcept {
     }
     stop_requested = true;
     running = false;
+    latest.reset();
     changed.notify_all();
 }
 
@@ -77,6 +78,7 @@ void State::stop() noexcept {
     const std::lock_guard lock(mutex);
     closed = true;
     running = false;
+    latest.reset();
     changed.notify_all();
 }
 
@@ -127,6 +129,7 @@ void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
         error = ET_INVALID_SAMPLE;
         stop_requested = true;
         running = false;
+        latest.reset();
         changed.notify_all();
         return;
     }
@@ -143,8 +146,7 @@ et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
     {
         std::unique_lock lock(mutex);
         const auto ready = [&] {
-            return closed || error != ET_OK || (latest &&
-                (!has_delivered_ || latest->metadata.sequence > last_delivered_));
+            return closed || error != ET_OK || latest != nullptr;
         };
         if (!ready()) {
             if (timeout_ms == 0) {
@@ -179,6 +181,9 @@ et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
         has_delivered_ = true;
         last_delivered_ = sequence;
         ++delivered_;
+        if (latest == frame) {
+            latest.reset();
+        }
     }
     *metadata = frame->metadata;
     return ET_OK;
