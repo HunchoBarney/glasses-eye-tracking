@@ -92,14 +92,35 @@ class CalibrationStore:
                 and isinstance(fit.get("mapping"), dict)):
             return fit["fingerprint"], fit["mapping"]
 
-    def select(self, fingerprints):
-        """Select an exact geometry, including quarantined fits for independent rechecking only."""
+    def find(self, fingerprints):
+        """Probe exact geometries without changing which fit owns corrections."""
         candidates = [fit_geometry(fp) for fp in fingerprints]
         fit = next((item for item in self._fits(self._document())
                     if fit_geometry(item["fingerprint"]) in candidates), None)
-        self._selection = self._key(fit) if fit else ()
         if fit:
             return fit["fingerprint"], fit["mapping"], self._offset(fit), fit.get("suspect", False) is not False
+
+    def select(self, fingerprints):
+        """Select an exact geometry, including quarantined fits for independent rechecking only."""
+        saved = self.find(fingerprints)
+        if saved:
+            self.bind(*saved[:2])
+        else:
+            self._selection = ()
+        return saved
+
+    def prefer(self, fingerprint, mapping, offset):
+        """Promote the exact inspected fit without replacing its correction or scene."""
+        document = self._document(writing=True)
+        fits = self._records(document)
+        for index, fit in enumerate(fits):
+            if (fit["fingerprint"] == fingerprint and fit["mapping"] == mapping and
+                    fit.get("suspect", False) is False and self._offset(fit) == offset):
+                fits.insert(0, fits.pop(index))
+                self._write_fits(document, fits)
+                self.bind(fingerprint, mapping)
+                return
+        raise OSError("The saved screen fit has changed.")
 
     def _commit(self, document):
         document.update(version=self.VERSION, wearer=self.wearer)

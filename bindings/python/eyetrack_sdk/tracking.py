@@ -20,6 +20,7 @@ TRAIN_TARGETS = (
 VALIDATION_TARGETS = ((0.3, 0.28), (0.7, 0.28), (0.7, 0.7), (0.3, 0.7), (0.5, 0.65))
 QUICK_TRAIN_TARGETS = ((0.5, 0.5), (0.12, 0.15), (0.88, 0.15), (0.88, 0.85), (0.12, 0.85))
 QUICK_VALIDATION_TARGETS = VALIDATION_TARGETS[:4]
+RECHECK_TARGETS = ((0.19, 0.21), (0.81, 0.21), (0.81, 0.79), (0.19, 0.79))
 
 
 class _AffineMap:
@@ -98,11 +99,13 @@ class CalibrationSession:
     START_NS = 2_400_000_000
     VALIDATION_START_NS = 1_800_000_000
     MIN_SUPPORT_SPAN_NS = 800_000_000
+    BLINK_GRACE_NS = 400_000_000
     MIN_SAMPLES = 12
     MAX_DISAGREEMENT = 0.08
     CONFLICT_NS = 250_000_000
     MAX_RMS, MAX_ERROR, MAX_SCATTER = 0.06, 0.12, 0.05
     RECHECK_ERROR = 0.04
+    RECENTER_MIN = 0.012
     MAX_ATTEMPTS = 3
     WAIT_LIMIT_NS = 3_000_000_000
     # Screen-normalized One-Euro settings for the live dot: fixation jitter
@@ -150,6 +153,7 @@ class CalibrationSession:
         self._displaced = False
         self._prior = None
         self.rechecking = False
+        self.check_only = self.recentered = False
         self.unfiltered_point = None
         self.validation_scatter = []
         self.eye_checks = ([], [])
@@ -158,6 +162,7 @@ class CalibrationSession:
         self.metrics = None
         self.feature_mode = "pupil_center"
         self.collect_start = self.collect_end = self.next_collect_at = None
+        self.settle_ns = self.SETTLE_NS
         self.collected = []
         self.collected_targets = []
         self.collected_times = []
@@ -191,33 +196,72 @@ class CalibrationSession:
     def mapping_suspect(self):
         return self._displaced or self._conflict or self.fit_warning_pending or self.quarantined
 
-    def compare_previous(self, mapping, offset, *, recheck):
+    def can_recheck(self):
+        return (self.mode == "quick" and not self.world_mode and
+                any(target == (0.5, 0.5) for _, target in self.training) and
+                not any(target in RECHECK_TARGETS for _, target in self.training))
+
+    def compare_previous(self, mapping, offset, *, recheck, prior_target=None, check_only=False):
         """Check a prior map at the first known target without activating it."""
         if self.world_mode or self.stage != "calibrate" or self.index:
             return
         prior = CalibrationSession(self.api, source_kind=self.source_kind)
-        if not prior.restore(mapping) or (prior.width, prior.height) != (self.width, self.height):
+        if not prior.restore(mapping):
             return
-        quick = (recheck and prior.mode == self.mode == "quick" and
-                 self.train_targets[0] == (0.5, 0.5) and self.validation_targets == QUICK_VALIDATION_TARGETS and
-                 not any(target in self.validation_targets for _, target in prior.training))
-        self._prior = prior, offset, quick
+        if prior_target is None and (prior.width, prior.height) != (self.width, self.height):
+            return
+        quick = (recheck and prior_target is None and prior.can_recheck() and self.mode == "quick" and
+                 self.train_targets[0] == (0.5, 0.5) and self.validation_targets == QUICK_VALIDATION_TARGETS)
+        self._prior = prior, offset, quick, prior_target or self.target
+        if check_only and quick:
+            self.check_only = True
+            self.train_targets = (self.target,)
+            self.probe_index = None
+        return quick
+
+    def _recenter(self, prior, points, center):
+        """Translate each affine map's input origin using only a labelled center hold."""
+        error = max(math.dist(p, self.target) for p in points)
+        if error > self.MAX_ERROR or math.dist(*points) > self.MAX_DISAGREEMENT:
+            return False
+        if error <= self.RECENTER_MIN:
+            self.training = prior.training
+            return True
+        anchors = [feature for feature, target in prior.training if target == self.target]
+        origin = tuple(map(statistics.median, zip(*anchors)))
+        predicted = prior._predict_eyes(origin)
+        if predicted is None or any(math.dist(p, self.target) > self.RECHECK_ERROR for p in predicted):
+            return False
+        delta = tuple(a - b for a, b in zip(center, origin))
+        translated = [(tuple(a + b for a, b in zip(row, delta)), target) for row, target in prior.training]
+        if not all(0 <= v <= 1 for row, _ in translated for v in row):
+            return False
+        self.training = translated
+        self.recentered = True
+        return True
 
     def _check_previous(self, center):
-        prior, offset, quick = self._prior
+        prior, offset, quick, target = self._prior
         self._prior = None
         points = prior._predict_eyes(center)
         if points is None or any(not self._finite_point(p) for p in points):
             self._displaced = self.fit_warning_pending = True
-            return
-        corrected = [(x + offset[0], y + offset[1]) for x, y in points]
-        if any(math.dist(point, self.target) > self.MAX_RMS for point in corrected):
-            self._displaced = self.fit_warning_pending = True
-        if quick and all(math.dist(point, self.target) <= self.RECHECK_ERROR for point in points):
-            self.rechecking = True
-            self.train_targets = (self.target,)
-            self.training = prior.training
-            self.probe_index = None
+        else:
+            corrected = [(x + offset[0], y + offset[1]) for x, y in points]
+            if any(math.dist(point, target) > self.MAX_RMS for point in corrected):
+                self._displaced = self.fit_warning_pending = True
+            if quick and self._recenter(prior, points, center):
+                self.rechecking = True
+                self.train_targets = (self.target,)
+                self.validation_targets = RECHECK_TARGETS
+                self.probe_index = None
+        if self.check_only and not self.rechecking:
+            self._failed_check()
+
+    def _failed_check(self):
+        self.stage = "failed"
+        self._displaced = self.fit_warning_pending = True
+        self.message = "The saved fit missed a check. Try again for a new screen fit."
 
     @property
     def target(self):
@@ -295,7 +339,7 @@ class CalibrationSession:
             delay = (self.START_NS if self.intro_kind == "start" else
                      self.VALIDATION_START_NS if self.intro_kind == "validation" else 0)
             self.intro_end = now_ns + delay
-            self.next_collect_at = self.intro_end + self.SETTLE_NS
+            self.next_collect_at = self.intro_end + self.settle_ns
 
     def pause(self, reason, *, world_lock=False):
         if self.target is None or self.paused:
@@ -348,7 +392,7 @@ class CalibrationSession:
                   "token": self.target_token, "samples": len(self.collected),
                   "rechecking": self.rechecking,
                   "required_samples": self.MIN_SAMPLES, "mode": self.mode,
-                  "guided": self.guided, "settle_ms": self.SETTLE_NS / 1e6,
+                  "guided": self.guided, "settle_ms": self.settle_ns / 1e6,
                   "retry_reason": self.retry_reason}
         if self.stage not in ("calibrate", "validate"):
             return {**common, "phase": "inactive"}
@@ -368,6 +412,8 @@ class CalibrationSession:
             support = self.collected_times[-1] - self.collected_times[0] if self.collected_times else 0
             progress = min(elapsed / self.COLLECT_NS, len(self.collected) / self.MIN_SAMPLES,
                            support / self.MIN_SUPPORT_SPAN_NS)
+            if self.collect_end > self.collect_start + self.COLLECT_NS:
+                progress = min(progress, 0.98)
             return {**common, "phase": "capture", "progress": progress}
         if self.next_collect_at is not None:
             remaining_ms = max(0, (self.next_collect_at - now_ns) / 1e6)
@@ -463,8 +509,40 @@ class CalibrationSession:
                     self.last_collected = sequence
                 else:
                     self._world_unseen = True
-        if now.value_ns >= self.collect_end:
+        if (self.collect_end > self.collect_start + self.COLLECT_NS and len(self.collected_times) >= 2 and
+                self.collected_times[-1] > self.collect_start + self.COLLECT_NS and
+                self.collected_times[-1] - self.collected_times[-2] > self.BLINK_GRACE_NS):
+            self.collect_start = self.collect_end = None
+            self._retry(now.value_ns, "Tracking stopped during this dot.")
+        elif now.value_ns >= self.collect_end:
+            if self._extend_hold(now.value_ns):
+                return
             self._finish_collection(now.value_ns)
+        elif self.collect_end > self.collect_start + self.COLLECT_NS and len(self.collected) >= self.MIN_SAMPLES:
+            if self.collected_times[-1] > self.collect_start + self.COLLECT_NS:
+                self.collect_end = now.value_ns
+                self._finish_collection(now.value_ns)
+
+    def _extend_hold(self, now_ns):
+        """One bounded continuation of a supported hold, never a fresh attempt."""
+        end = self.collect_end
+        times = self.collected_times
+        if (not self.guided or self.world_mode or end != self.collect_start + self.COLLECT_NS or
+                len(times) < self.MIN_SAMPLES // 2 or times[-1] - times[0] < self.MIN_SUPPORT_SPAN_NS or
+                end - times[-1] >= self.BLINK_GRACE_NS):
+            return False
+        if len(times) < self.MIN_SAMPLES:
+            if max(b - a for a, b in zip(times, times[1:])) >= self.BLINK_GRACE_NS:
+                return False
+            extra = self.COLLECT_NS
+        elif end - times[-1] > 100_000_000:
+            extra = self.BLINK_GRACE_NS
+        else:
+            return False
+        if now_ns >= end + extra:
+            return False
+        self.collect_end += extra
+        return True
 
     def _retry(self, now_ns: int, reason: str, *, world_lock=False, mismatch=False):
         self.retry_reason = reason
@@ -472,8 +550,7 @@ class CalibrationSession:
         self.attempt += 1
         if self.attempt >= self.MAX_ATTEMPTS:
             if self.rechecking and mismatch:
-                self.stage = "failed"
-                self.message = "The saved fit missed a check. Try again for a new screen fit."
+                self._failed_check()
             else:
                 self.pause(reason, world_lock=world_lock)
             return
@@ -514,6 +591,13 @@ class CalibrationSession:
                 return True
         return False
 
+    def _late_movement(self):
+        """Both eyes changed fixation during acquisition. Retry, allowing longer to arrive."""
+        n = max(3, len(self.collected) // 5)
+        start = tuple(map(statistics.median, zip(*self.collected[:n])))
+        end = tuple(map(statistics.median, zip(*self.collected[-n:])))
+        return all(math.dist(start[i:i + 2], end[i:i + 2]) > 2 * self.MIN_SPREAD for i in (0, 2))
+
     def _finish_collection(self, now_ns: int):
         end_ns = self.collect_end
         self.collect_start = self.collect_end = None
@@ -528,6 +612,10 @@ class CalibrationSession:
         if (self.collected_times[-1] - self.collected_times[0] < self.MIN_SUPPORT_SPAN_NS or
             end_ns - self.collected_times[-1] > 100_000_000):
             self._retry(now_ns, "Tracking did not cover the full hold.")
+            return
+        if self.guided and not self.world_mode and self._late_movement():
+            self.settle_ns = self.SETTLE_NS + self.MIN_SUPPORT_SPAN_NS
+            self._retry(now_ns, "Keep looking at this dot. Take a little more time.")
             return
         center = self._stable_center()
         if center is None:
@@ -549,6 +637,8 @@ class CalibrationSession:
                 return
             if self.index == 0 and self._prior is not None:
                 self._check_previous(center)
+                if self.stage == "failed":
+                    return
             if not self.rechecking:
                 self.training.append((center, target))
                 self.training_spreads.append(self._hold_spread)
@@ -659,10 +749,11 @@ class CalibrationSession:
             ],
             "hold_spread": statistics.median(self.hold_spreads),
         }
-        if self.rechecking and any(eye["normalized_max"] > self.RECHECK_ERROR for eye in eye_metrics):
-            self.stage = "failed"
-            self.message = "The saved fit missed a check. Try again for a new screen fit."
-            return
+        if self.rechecking:
+            self.metrics["recentered"] = self.recentered
+            if any(eye["normalized_max"] > self.RECHECK_ERROR for eye in eye_metrics):
+                self._failed_check()
+                return
         if not self._passed_checks(self.metrics):
             self.stage = "failed"
             self.next_collect_at = None

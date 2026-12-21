@@ -1452,6 +1452,298 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.acknowledge()
         self.feed(self.time + 600_000_000)
 
+    def main_fit(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = CalibrationStore(folder.name)
+        self.controller.calibration_store = store
+        self.command("calibrate", scope="main", world=False)
+        for _ in range(10):
+            self.assert_no_gaze_action()
+            self.finish_hold()
+        self.assertTrue(self.controller.has_mapping)
+        return store
+
+    def test_main_fit_covers_only_primary_even_with_negative_origin_and_other_screen_first(self):
+        main, = self.controller.displays
+        side = Display("other", 0, -300, 1000, 1200)
+        self.controller.update_displays((side, main))
+        self.assertEqual(self.controller.fit_scope, "main")
+        self.assertEqual(self.controller.fit_plan("main").targets, 10)
+        self.assertEqual(self.controller.fit_plan("all").targets, 21)
+        self.assertIsNone(self.controller.fit_plan("main", check=True).check_targets)
+        with self.assertRaises(CommandError):
+            self.command("calibrate", scope="main", check=True)
+        with self.assertRaises(CommandError):
+            self.command("calibrate", scope="bad")
+        store = self.main_fit()
+        self.assertEqual(self.controller.fit_displays, (main,))
+        self.assertEqual(self.controller.fit_plan("main", check=True).check_targets, 5)
+        self.assertIsNone(self.controller.fit_plan("all", check=True).check_targets)
+        for _ in range(4):
+            self.gaze((0.9, 0.5))
+        self.assertTrue(main.contains(self.controller.gaze_pixel()))
+        with self.assertRaises(CommandError):
+            self.controller.fix_offset((20, 350))
+        self.assertEqual(self.controller.gaze_offset, (0, 0))
+        for _ in range(15):
+            self.gaze((1.06, 0.5))
+            self.assert_no_gaze_action()
+        self.assertTrue(self.dot()["edge"])
+        self.assertEqual(self.dot_marker.present.call_args.args[0][0], -17)
+        self.controller.gaze_offset = (-0.10, 0)
+        for _ in range(8):
+            self.gaze((1.06, 0.5))
+            self.assert_no_gaze_action()
+        self.assertEqual(store.load()[0]["scope"], "main")
+
+    def test_unpainted_reference_cannot_start_a_hold_or_replace_a_trusted_fit(self):
+        store, original = self.saved_fit()
+        self.marker.show.return_value = False
+        self.command("calibrate", scope="main")
+        self.acknowledge()
+        self.assertIsNone(self.runtime.session.presented_token)
+        self.feed(self.time + 3_100_000_000)
+        self.assertIn("marker unavailable", self.controller.fit_failure)
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(self.runtime.session.calibration_id, original)
+        self.assertEqual(store.offset(), (.05, -.02))
+        self.assert_no_gaze_action()
+
+    def test_main_recovery_rejects_scale_change_despite_corrected_center(self):
+        store = self.main_fit()
+        original = store.load()[1]
+        self.command("calibrate", scope="main", check=True)
+        with self.shifted_holds(.014):
+            self.finish_hold()
+        tick = self.runtime.session.tick
+
+        def stretched(pair, now):
+            return tick(tuple(replace(eye, point=(eye.point[0] + .014 + scale *
+                        (self.runtime.session.target[0] - .5) * .22, eye.point[1]))
+                              for eye, scale in zip(pair, (.2, .3))), now)
+
+        with patch.object(self.runtime.session, "tick", side_effect=stretched):
+            for _ in range(4):
+                self.finish_hold()
+        self.assertEqual(self.runtime.session.stage, "failed")
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertIsNone(store.load())
+        self.assertEqual(store.find(self.controller.fit_fingerprints(self.runtime))[1], original)
+        self.assert_no_gaze_action()
+
+    def test_main_fit_survives_uncovered_screens_changing_but_not_primary_or_camera_changes(self):
+        main, = self.controller.displays
+        store = self.main_fit()
+        fit_id = self.runtime.session.calibration_id
+        self.controller.gaze_offset = (0.035, -0.02)
+        store.save_offset(self.controller.gaze_offset)
+        side = Display("side", -2300, 200, 1100, 750)
+        for layout in ((side, main), (main, replace(side, left=100)), (main,)):
+            self.controller.update_displays(layout)
+            self.controller.tick()
+            self.assertTrue(self.controller.has_mapping)
+            self.assert_no_gaze_action()
+            self.gaze((0.5, 0.5))
+            self.assertTrue(main.contains(self.controller.gaze_pixel()))
+            runtime, restored = self.restarted(store, displays=layout)
+            self.assertEqual(restored.fit_scope, "main")
+            self.assertEqual(restored.fit_displays, (main,))
+            self.assertEqual(runtime.session.calibration_id, fit_id)
+            self.assertEqual(restored.gaze_offset, (0.035, -0.02))
+        for other in (replace(main, identity="different"), replace(main, left=100),
+                      replace(main, width=1201), replace(main, primary=False)):
+            _, restored = self.restarted(store, displays=(other, side))
+            self.assertFalse(restored.has_mapping)
+        _, restored = self.restarted(store, eye_mode="fast")
+        self.assertFalse(restored.has_mapping)
+
+    def test_all_and_main_scope_swaps_preserve_checked_offsets_and_compare_same_physical_point(self):
+        main, = self.controller.displays
+        side = Display("side", 0, 0, main.width, main.height)
+        self.controller.update_displays((side, main))
+        store, original = self.saved_fit()
+        self.assertEqual(self.controller.fit_scope, "all")
+        self.command("calibrate", scope="main")
+        tick = self.runtime.session.tick
+
+        def center_on_main(pair, now):
+            x = (main.width - 1) / (2 * main.width - 1) * self.runtime.session.target[0]
+            return tick(tuple(replace(eye, point=(base + scale * x, eye.point[1]))
+                              for eye, (base, scale) in zip(pair, ((.4, .2), (.3, .3)))), now)
+
+        with patch.object(self.runtime.session, "tick", side_effect=center_on_main):
+            self.finish_hold()
+        self.assertFalse(self.controller.fit_suspect)
+        self.command("cancel")
+        self.assertEqual(self.controller.fit_scope, "all")
+        self.assertEqual(self.runtime.session.calibration_id, original)
+        self.assertEqual(self.controller.gaze_offset, (.05, -.02))
+        self.command("calibrate", scope="main")
+        with patch.object(self.runtime.session, "tick", side_effect=center_on_main):
+            for _ in range(10):
+                self.finish_hold()
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(self.controller.fit_scope, "main")
+        self.command("calibrate", scope="all")
+        self.command("cancel")
+        self.assertEqual(self.controller.fit_scope, "main")
+        _, restored = self.restarted(store, displays=(main, side))
+        self.assertEqual(restored.fit_scope, "main")
+        self.assertEqual(restored.gaze_offset, (0, 0))
+        self.assertEqual(store.find([self.controller.fit_fingerprints(self.runtime)[0]])[2], (.05, -.02))
+
+    def test_requested_check_learns_only_center_translation_and_persists_after_four_outer_checks(self):
+        store = self.main_fit()
+        original = store.load()[1]
+        self.assertIsNone(self.controller.fit_plan("main").check_targets)
+        plan = self.controller.fit_plan("main", check=True)
+        self.assertEqual((plan.targets, plan.check_targets), (10, 5))
+        self.assertLess(plan.check_seconds, plan.seconds)
+        self.command("calibrate", scope="main", check=True)
+        self.assertEqual(self.runtime.session.target_number(), (1, 5))
+        with self.shifted_holds(.014):
+            self.finish_hold()
+            session = self.runtime.session
+            self.assertTrue(session.recentered)
+            self.assertEqual(session.stage, "validate")
+            self.assertTrue(set(session.validation_targets).isdisjoint(t for _, t in session.training))
+            before_checks = list(session.training)
+            for _ in range(4):
+                self.assertFalse(self.controller.has_mapping)
+                self.assert_no_gaze_action()
+                self.finish_hold()
+        self.assertEqual(session.training, before_checks)
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(len(session.eye_checks[0]), 4)
+        self.assertEqual(len(session.eye_checks[1]), 4)
+        saved = store.load()[1]
+        self.assertTrue(saved["metrics"]["recentered"])
+        for old, new in zip(original["training"], saved["training"]):
+            self.assertEqual(old[4:], new[4:])
+            for i in range(4):
+                self.assertAlmostEqual(new[i] - old[i], .014 if i % 2 == 0 else 0)
+        runtime, restored = self.restarted(store)
+        self.assertTrue(restored.has_mapping)
+        for point in runtime.session._predict_eyes((.4 + .2 * .7 + .014, .48, .3 + .3 * .7 + .014, .42)):
+            self.assertAlmostEqual(point[0], .7)
+            self.assertAlmostEqual(point[1], .4)
+
+    def two_saved_scopes(self):
+        main, = self.controller.displays
+        side = Display("side", 0, 0, main.width, main.height)
+        store = self.main_fit()
+        single = self.runtime.session.calibration_id
+        self.controller.gaze_offset = (.01, .02)
+        store.save_offset(self.controller.gaze_offset)
+        self.controller.update_displays((side, main))
+        self.assertEqual(self.controller.fit_scope, "main")
+        self.command("calibrate", scope="all")
+        tick = self.runtime.session.tick
+
+        def both_displays(pair, now):
+            x = self.runtime.session.target[0] * (2 * main.width - 1) / (main.width - 1)
+            return tick(tuple(replace(eye, point=(base + scale * x, eye.point[1]))
+                              for eye, (base, scale) in zip(pair, ((.4, .2), (.3, .3)))), now)
+
+        with patch.object(self.runtime.session, "tick", side_effect=both_displays):
+            for _ in range(21):
+                self.finish_hold()
+        both = self.runtime.session.calibration_id
+        self.assertTrue(self.controller.has_mapping)
+        self.assertNotEqual(single, both)
+        self.controller.gaze_offset = (.03, .01)
+        store.save_offset(self.controller.gaze_offset)
+        return main, side, single, both, store
+
+    def test_reconnecting_side_screen_restores_newer_all_screen_choice(self):
+        main, side, single, both, _ = self.two_saved_scopes()
+        self.controller.update_displays((main,))
+        self.controller.tick()
+        self.assertEqual(self.runtime.session.calibration_id, single)
+        self.controller.update_displays((main, side))
+        self.controller.tick()
+        self.assertEqual(self.controller.fit_scope, "all")
+        self.assertEqual(self.runtime.session.calibration_id, both)
+
+    def test_saved_scope_swap_preserves_preference_own_offset_and_scene_and_needs_fresh_gaze(self):
+        main, side, single, both, store = self.two_saved_scopes()
+        store.save_scene_reference({"fit": both}, [[0, 1], [2, 3]])
+        for scope, expected, offset in (("main", single, (.01, .02)), ("all", both, (.03, .01))):
+            self.gaze((.35, .45))
+            self.assertIsNotNone(self.controller.gaze_pixel())
+            old = store.path.read_bytes()
+            old_fit = store.load()
+            self.assertTrue(self.controller.can_use_saved_fit(scope))
+            self.assertFalse(self.controller.can_use_saved_fit(self.controller.fit_scope))
+            self.assertEqual(store.path.read_bytes(), old)
+            self.assertEqual(store.load(), old_fit)
+            self.command("use_saved_fit", scope=scope)
+            self.assertEqual(self.runtime.session.stage, "live")
+            self.assertEqual(self.runtime.session.calibration_id, expected)
+            self.assertEqual(store.offset(), offset)
+            self.assertEqual(self.controller.gaze_offset, offset)
+            self.assert_no_gaze_action()
+            runtime, restored = self.restarted(CalibrationStore(store.path.parent), displays=(main, side))
+            self.assertEqual(runtime.session.calibration_id, expected)
+            self.assertEqual(restored.fit_scope, scope)
+            self.assertEqual(restored.gaze_offset, offset)
+        self.assertEqual(store.scene_reference({"fit": both}), [[0, 1], [2, 3]])
+
+    def test_saved_scope_refuses_suspect_or_stale_fits_and_leaves_active_binding_on_write_failure(self):
+        _, _, _, both, store = self.two_saved_scopes()
+        contents = store.path.read_bytes()
+        with patch.object(store, "_commit", side_effect=OSError("read only")):
+            with self.assertRaises(CommandError):
+                self.command("use_saved_fit", scope="main")
+        self.assertEqual(store.path.read_bytes(), contents)
+        self.assertEqual(store.load()[1]["calibration_id"], both)
+        self.assertEqual(self.controller.gaze_offset, (.03, .01))
+        self.assertEqual(self.runtime.session.calibration_id, both)
+        with patch.object(self.runtime, "assignment_confirmed", False):
+            self.assertFalse(self.controller.can_use_saved_fit("main"))
+        with patch.object(self.runtime, "eye_mode", "fast"):
+            self.assertFalse(self.controller.can_use_saved_fit("main"))
+        fp = self.controller.fit_fingerprints(self.runtime)[1]
+        prior = store.find([fp])
+        writer = CalibrationStore(store.path.parent)
+        writer.quarantine(fp["eyes"])
+        with self.assertRaises(OSError):
+            writer.prefer(*prior[:3])
+        self.assertFalse(self.controller.can_use_saved_fit("main"))
+        with self.assertRaises(CommandError):
+            self.command("use_saved_fit", scope="main")
+        self.assertEqual(self.runtime.session.calibration_id, both)
+
+    def test_requested_check_cancel_restores_original_and_failed_check_never_launches_more_points(self):
+        store, original = self.saved_fit()
+        contents = store.path.read_bytes()
+        self.command("calibrate", check=True)
+        self.finish_hold()
+        self.command("cancel")
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(self.controller.gaze_offset, (.05, -.02))
+        self.assertEqual(store.path.read_bytes(), contents)
+        self.command("calibrate", check=True)
+        with self.shifted_holds(.045):
+            self.prepare_target()
+            self.feed(self.time + 1_200_000_000)
+            for _ in range(30):
+                self.feed(self.time + 40_000_000)
+        self.assertEqual(self.runtime.session.stage, "failed")
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertIsNone(self.controller.fit_plan("main", check=True).check_targets)
+        self.assert_no_gaze_action()
+        self.assertIsNone(store.load())
+        prior = store.find(self.controller.fit_fingerprints(self.runtime))
+        self.assertEqual(prior[1]["calibration_id"], original)
+        self.assertEqual(prior[2], (.05, -.02))
+        self.assertTrue(prior[3])
+        with self.assertRaises(CommandError):
+            self.command("calibrate", check=True)
+        self.command("calibrate", scope="main")
+        self.assertEqual(self.runtime.session.target_number(), (1, 10))
+
     def test_displacement_survives_restart_cancel_and_an_independent_recheck(self):
         store, original = self.saved_fit()
         self.start()
