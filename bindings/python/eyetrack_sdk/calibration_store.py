@@ -19,27 +19,34 @@ def app_data_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "EyeTrack"
 
 
-class CalibrationStore:
-    """One saved mapping per wearer, valid only for the geometry it was made on.
+def fit_geometry(fingerprint):
+    """Monitor enumeration order can change without moving a single pixel."""
+    displays = fingerprint.get("displays")
+    if not isinstance(displays, list):
+        return fingerprint
+    return {**fingerprint, "displays": sorted(displays, key=lambda d: json.dumps(d, sort_keys=True))}
 
-    The fingerprint names the eye cameras bound to each side, their mounted
-    orientation, the capture mode and the screen layout the mapping covers.
-    Any difference means the mapping does not apply; stopping, starting or
-    reconnecting the same cameras leaves the fingerprint unchanged.
-    """
+
+class CalibrationStore:
+    """Checked fits for one wearer. Bind corrections to a particular fit, not the last write."""
     VERSION = 1
     MAX_OFFSET = 0.35
+    MAX_BYTES = 1 << 20
+    FIT_FIELDS = ("fingerprint", "mapping", "offset", "scene", "suspect")
 
     def __init__(self, root=None, *, wearer="default"):
         if not isinstance(wearer, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wearer):
             raise ValueError("A wearer name uses 1-64 letters, digits, '-' or '_'")
         self.wearer = wearer
         self.path = Path(root or app_data_dir() / "wearers") / f"{wearer}.json"
+        self._selection = None
 
     def _document(self, *, writing=False):
         try:
             with self.path.open("rb") as source:
-                payload = source.read(1 << 20)
+                payload = source.read(self.MAX_BYTES + 1)
+            if len(payload) > self.MAX_BYTES:
+                raise ValueError("Profile is too large")
             document = json.loads(payload)
         except FileNotFoundError:
             return {}
@@ -47,47 +54,121 @@ class CalibrationStore:
             if writing:
                 raise
             return {}
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError) as error:
+            if writing:
+                raise OSError("Cannot update an unreadable wearer profile") from error
             return {}
         if (not isinstance(document, dict) or type(document.get("version")) is not int or
                 document["version"] != self.VERSION or
-                document.get("wearer") != self.wearer):
+                document.get("wearer") != self.wearer or not isinstance(document.get("fits", []), list)):
+            if writing:
+                raise OSError("Cannot update this wearer profile")
             return {}
         return document
 
-    def load(self):
-        """(fingerprint, mapping) of the saved mapping, or None."""
-        document = self._document()
-        if (not isinstance(document.get("fingerprint"), dict) or
-                not isinstance(document.get("mapping"), dict)):
-            return None
-        return document["fingerprint"], document["mapping"]
+    @staticmethod
+    def _fits(document):
+        for fit in (document, *document.get("fits", [])):
+            if (isinstance(fit, dict) and isinstance(fit.get("fingerprint"), dict)
+                    and isinstance(fit.get("mapping"), dict)):
+                yield fit
 
-    def _write(self, **fields):
+    @staticmethod
+    def _key(fit):
+        return fit_geometry(fit["fingerprint"]), fit["mapping"].get("calibration_id")
+
+    def bind(self, fingerprint, mapping):
+        self._selection = fit_geometry(fingerprint), mapping.get("calibration_id")
+
+    def _selected(self, document):
+        if self._selection is None:
+            return document
+        return next((fit for fit in self._fits(document) if self._key(fit) == self._selection), None)
+
+    def load(self):
+        """The selected saved fit, or the most recent trusted fit before selection."""
+        fit = self._selected(self._document())
+        if (fit and fit.get("suspect", False) is False and isinstance(fit.get("fingerprint"), dict)
+                and isinstance(fit.get("mapping"), dict)):
+            return fit["fingerprint"], fit["mapping"]
+
+    def select(self, fingerprints):
+        """Select an exact geometry, including quarantined fits for independent rechecking only."""
+        candidates = [fit_geometry(fp) for fp in fingerprints]
+        fit = next((item for item in self._fits(self._document())
+                    if fit_geometry(item["fingerprint"]) in candidates), None)
+        self._selection = self._key(fit) if fit else ()
+        if fit:
+            return fit["fingerprint"], fit["mapping"], self._offset(fit), fit.get("suspect", False) is not False
+
+    def _commit(self, document):
+        document.update(version=self.VERSION, wearer=self.wearer)
+        try:
+            if len(json.dumps(document, indent=2, allow_nan=False).replace("\n", os.linesep)) + 2 > self.MAX_BYTES:
+                raise OSError("Not enough room in this wearer profile")
+        except (ValueError, RecursionError) as error:
+            raise OSError("Cannot write invalid profile data") from error
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        document = {**self._document(writing=True), "version": self.VERSION, "wearer": self.wearer, **fields}
         _atomic_json(self.path, document)
+
+    def _write_fits(self, document, fits):
+        for key in (*self.FIT_FIELDS, "fits"):
+            document.pop(key, None)
+        for index, fit in enumerate(fits):
+            if fit.get("suspect", False) is False:
+                document.update(fits.pop(index))
+                break
+        if fits:
+            document["fits"] = fits
+        self._commit(document)
+
+    def _records(self, document):
+        return [{key: fit[key] for key in self.FIT_FIELDS if key in fit} for fit in self._fits(document)]
+
+    def quarantine(self, eyes):
+        """A physical slip affects this pair across capture modes and layouts."""
+        document = self._document(writing=True)
+        fits = self._records(document)
+        changed = False
+        for fit in fits:
+            saved = fit["fingerprint"].get("eyes")
+            if isinstance(saved, dict) and all(saved.get(role) == eyes[role] for role in ("left_eye", "right_eye")):
+                if not fit.get("suspect"):
+                    fit["suspect"] = changed = True
+        if changed:
+            self._write_fits(document, fits)
 
     def save(self, fingerprint, mapping):
         """A new mapping is a new baseline, so its offset starts at zero."""
-        self._write(fingerprint=fingerprint, mapping=mapping, offset=[0.0, 0.0])
+        fit = dict(fingerprint=fingerprint, mapping=mapping, offset=[0.0, 0.0])
+        self._selection = self._key(fit)
+        document = self._document(writing=True)
+        others = [item for item in self._records(document) if self._key(item)[0] != self._selection[0]]
+        self._write_fits(document, [fit, *others])
 
     def scene_reference(self, key):
-        scene = self._document().get("scene")
+        fit = self._selected(self._document())
+        scene = fit.get("scene") if fit and not fit.get("suspect") else None
         if isinstance(scene, dict) and scene.get("key") == key:
             return scene.get("corners")
 
     def save_scene_reference(self, key, corners):
-        saved = self.load()
-        if saved and saved[1].get("calibration_id") == key["fit"]:
-            self._write(scene={"key": key, "corners": corners})
+        document = self._document(writing=True)
+        fit = self._selected(document)
+        if fit and not fit.get("suspect") and fit.get("mapping", {}).get("calibration_id") == key["fit"]:
+            fit["scene"] = {"key": key, "corners": corners}
+            self._commit(document)
 
     def offset(self):
         """The saved "look at the pointer" correction, in the mapping's normalized frame."""
-        value = self._document().get("offset")
+        return self._offset(self._selected(self._document()) or {})
+
+    @classmethod
+    def _offset(cls, fit):
+        value = fit.get("offset")
         if (isinstance(value, list) and len(value) == 2 and
                 all(type(item) in (int, float) and abs(item) <= 1 for item in value)
-                and math.hypot(*value) <= self.MAX_OFFSET):
+                and math.hypot(*value) <= cls.MAX_OFFSET):
             return float(value[0]), float(value[1])
         return 0.0, 0.0
 
@@ -95,7 +176,12 @@ class CalibrationStore:
         dx, dy = (float(item) for item in offset)
         if not math.hypot(dx, dy) <= self.MAX_OFFSET:
             raise ValueError(f"An offset must be within {self.MAX_OFFSET} of the calibrated point")
-        self._write(offset=[dx, dy])
+        document = self._document(writing=True)
+        fit = self._selected(document)
+        if fit is None or fit.get("suspect"):
+            raise OSError("The saved screen fit has changed")
+        fit["offset"] = [dx, dy]
+        self._commit(document)
 
     def metadata(self):
         """Name and timestamps kept beside the mapping (numbers and text only)."""
@@ -106,7 +192,9 @@ class CalibrationStore:
         allowed = {"name", "created", "used", "eyes"}
         if set(fields) - allowed:
             raise ValueError("Unknown wearer field")
-        self._write(**fields)
+        document = self._document(writing=True)
+        document.update(fields)
+        self._commit(document)
 
     def delete(self):
         self.path.unlink(missing_ok=True)

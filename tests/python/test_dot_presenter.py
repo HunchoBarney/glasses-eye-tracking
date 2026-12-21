@@ -63,6 +63,17 @@ class PresenterStateTests(unittest.TestCase):
         self.assertGreater(view.point[0], 0.45)
         self.assertLess(behind_px, 0.3 * 48 + 12)
 
+    def test_continuous_pursuit_tracks_direction_changes_without_extrapolation(self):
+        errors = []
+        for n in range(121):
+            now = n * 33_333_333
+            target = (0.5 + 0.14 * math.sin(3 * n / 30), 0.5 + 0.125 * math.sin(2 * n / 30))
+            self.presenter.update(now, eyes(target, time_ns=now))
+            x, y = self.presenter.render(now).point
+            self.assertTrue(0.36 <= x <= 0.64 and 0.375 <= y <= 0.625)
+            errors.append(math.hypot((x - target[0]) * 2560, (y - target[1]) * 1440))
+        self.assertLess(math.sqrt(sum(e * e for e in errors) / len(errors)), 18)
+
     def test_saccade_snaps_within_two_frames(self):
         self.feed(0, 1000 * MS, (0.2, 0.5))
         frames = []
