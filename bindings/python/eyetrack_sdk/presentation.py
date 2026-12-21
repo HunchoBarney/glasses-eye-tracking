@@ -17,6 +17,7 @@ class ReferencePresenter:
         self.presented_token = None
         self.animation = None
         self.position = None
+        self._unpainted_since = None
         self._owner = threading.get_ident()
 
     def _check_owner(self):
@@ -27,12 +28,14 @@ class ReferencePresenter:
         self._check_owner()
         self.marker.hide()
         self.presented_token = self.animation = self.position = None
+        self._unpainted_since = None
 
     def show(self, target, collection, display, wall_now, acknowledge):
         self._check_owner()
         if target is None or display is None or collection["phase"] == "paused":
             self.marker.hide()
             self.animation = None
+            self._unpainted_since = None
             return
         token, phase = collection["token"], collection["phase"]
         destination = display.point(target)
@@ -64,12 +67,19 @@ class ReferencePresenter:
             label = "Follow"
         if collection.get("simulated"):
             label = "Test · " + label
-        self.marker.show(
+        painted = self.marker.show(
             point, kind="confirmed" if phase == "captured" else "target",
             radius=14 + 12 * settling if phase == "settle" else 26 if arriving or phase in (
                 "presenting", "countdown", "validation_intro") else 14,
             progress=collection.get("progress", 0) if phase in ("capture", "captured") else 0,
             label=label)
+        if not arriving and painted is False:
+            if self._unpainted_since is None:
+                self._unpainted_since = wall_now
+            if token == self.presented_token or wall_now - self._unpainted_since >= 3:
+                raise RuntimeError("The screen fit dot could not be displayed.")
+            return
+        self._unpainted_since = None
         if not arriving and token != self.presented_token:
             self.presented_token = token
             self.root.after_idle(lambda t=token: acknowledge(t))
