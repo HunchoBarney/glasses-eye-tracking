@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from eyetrack_sdk import Orientation
@@ -40,6 +41,20 @@ class ScreenTests(unittest.TestCase):
         for n, case in enumerate(("eyes", "scroll", "video")):
             gray = scene_image(scene.render(case, .22, n), Orientation.IDENTITY)
             self.assertIsNone(tracker.read(gray, n, registering=True))
+
+    def test_alignment_recovers_active_surface_not_rounded_marker_corners(self):
+        tracker, scene = ScreenTracker(), Scene(93)
+        panel = np.float32([[0, 0], [986, 0], [986, 579], [0, 579]])
+        surface = np.float32([[[13, 13], [973, 13], [973, 553], [13, 553]]]) - .5
+        errors = []
+        for n in range(16):
+            frame = scene.render("both", n/8, n*FRAME, True)
+            quad = tracker.read(scene_image(frame, Orientation.IDENTITY), n*FRAME, registering=True)
+            self.assertIsNotNone(quad)
+            transform = cv2.getPerspectiveTransform(panel, screen_corners("both", n/8))
+            expected = (cv2.perspectiveTransform(surface, transform)[0] + .5)*.75 - .5
+            errors.append(np.max(np.abs(quad - expected)))
+        self.assertLess(np.mean(errors), .4)
 
     def test_three_sides_follow_motion_but_only_two_full_frames_resume(self):
         scene = Scene(91)

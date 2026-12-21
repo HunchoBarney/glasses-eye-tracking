@@ -165,7 +165,9 @@ class ScreenTracker:
     MAX_PARTIAL_NS = 1_000_000_000
 
     def __init__(self):
-        self.detector = cv2.aruco.ArucoDetector(DICTIONARY)
+        parameters = cv2.aruco.DetectorParameters()
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_CONTOUR
+        self.detector = cv2.aruco.ArucoDetector(DICTIONARY, parameters)
         self.rim = self.inset = self.last_ns = None
         self.velocity = np.zeros_like(UNIT)
         self.misses = 0
