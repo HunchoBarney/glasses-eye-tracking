@@ -814,8 +814,7 @@ class TrayApp(QObject):
             candidate = CalibrationSession(runtime.session.api, source_kind=runtime.session.source_kind)
         other = "fast" if runtime.eye_mode == "detail" else "detail"
         probe = self.wearers.store(store.wearer)
-        candidates = (controller.fit_fingerprints(runtime) if hasattr(controller, "fit_fingerprints")
-                      else [controller._fingerprint(runtime, False, None)])
+        candidates = controller.fit_fingerprints(runtime)
         saved = probe.select([{**fp, "eye_mode": other} for fp in candidates])
         if not saved or saved[3]:
             return None
@@ -891,7 +890,7 @@ class TrayApp(QObject):
         if (not runtime or self.alignment or self.paused or self.controller.connection_state != "connected"
                 or self.controller.fit_suspect):
             return
-        displays = getattr(self.controller, "fit_displays", self.controller.displays)
+        displays = self.controller.fit_displays
         with runtime.lock:
             motion = runtime.session.motion
             if (motion is None or not runtime.ready or runtime.stop_event.is_set() or not runtime.assignment_confirmed
@@ -1367,8 +1366,7 @@ class TrayApp(QObject):
 
     def coverage(self):
         if self.display_count() > 1 and self.has_mapping() and not self.head_motion():
-            screens = getattr(self.controller, "fit_displays", self.controller.displays)
-            return "Main screen only" if len(screens) == 1 else "All screens"
+            return "Main screen only" if len(self.controller.fit_displays) == 1 else "All screens"
 
     def begin(self, plan, name):
         self._begin_wearer(name)
@@ -1469,17 +1467,14 @@ class TrayApp(QObject):
     def start_screen_fit(self):
         if not self.views_ready():
             raise ValueError("The eye cameras are still starting. Try again in a moment.")
-        options = {}
-        if hasattr(self.controller, "fit_plan"):
-            options["scope"] = self.setup_window.fit_scope if self.setup_window else self.controller.fit_scope
-            if self.setup_window and self.setup_window.quick_check:
-                options["check"] = True
+        scope = self.setup_window.fit_scope if self.setup_window else self.controller.fit_scope
+        options = {"check": True} if self.setup_window and self.setup_window.quick_check else {}
         self._fit_cancelled = False
-        self.stage.open()
+        self.controller.run("calibrate", world=False, scope=scope, **options)
         try:
-            self.controller.run("calibrate", world=False, **options)
+            self.stage.open()
         except (ValueError, RuntimeError, OSError):
-            self.stage.close()
+            self._cancel_screen_fit()
             raise
         self.measure.setdefault("screen_fit_started_ns", time.monotonic_ns())
 

@@ -661,7 +661,7 @@ class SettingsWindow(QWidget):
         self.dynamic["hint"].setText(hint)
         refit = self.dynamic["refit"]
         other_mode = status["action"] == "restore_mode"
-        coverage = app.coverage() if hasattr(app.controller, "fit_plan") else None
+        coverage = app.coverage()
         refit.setVisible(bool(enabled and (other_mode or coverage)))
         refit.setText(f"{coverage} · Change screens" if coverage else "Set up this mode")
         recover.setVisible(bool(command))

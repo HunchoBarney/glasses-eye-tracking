@@ -153,8 +153,7 @@ class SetupWindow(QWidget):
         self.footer.setSpacing(12)
         options = self.options = QHBoxLayout()
         options.addStretch()
-        self.scope = Segmented((("main", "Main screen"), ("all", "All screens")),
-                               getattr(env.controller, "fit_scope", "all"))
+        self.scope = Segmented((("main", "Main screen"), ("all", "All screens")), env.controller.fit_scope)
         self.method = Segmented((("check", "Quick check"), ("full", "Full fit")), "check")
         self.restore = Segmented((("saved", "Saved fit"), ("full", "Full fit")), "saved")
         for picker, label in ((self.scope, "Screens for your dot"), (self.method, "Check or replace the fit"),
@@ -365,7 +364,7 @@ class SetupWindow(QWidget):
             if flow.step != "connect":
                 flow.auto_start = False
                 flow.ready_since = None
-        default_scope = getattr(controller, "fit_scope", "all")
+        default_scope = controller.fit_scope
         if self.env._adding_wearer or (flow.step == "connect" and flow.name != self._original_name):
             default_scope = "main"
         if not self._scope_chosen and self.scope.value != default_scope:
@@ -373,19 +372,18 @@ class SetupWindow(QWidget):
         intro = flow.step == "screen" and flow.screen_phase in ("intro", "failed")
         offer = (intro or (flow.step == "connect" and flow.can_continue and not self._reuse_fit())
                  or (flow.step == "fit" and flow.mode != "fit" and not flow.auto_start and not self.env.has_mapping()))
-        scoped = hasattr(controller, "fit_plan")
-        self.scope.setVisible(offer and scoped and self.env.display_count() > 1 and not self.reviewing)
+        self.scope.setVisible(offer and self.env.display_count() > 1 and not self.reviewing)
         check = intro and self.env.has_mapping() and self.env.assignment_confirmed() and not controller._full_retry
         key = (self._layout, self.fit_scope, controller.runtime_id, self.env.fit_suspect(), controller._full_retry,
                check, controller.calibration_store, default_scope)
-        if scoped and key != self._plan_key and flow.screen_phase != "running":
+        if key != self._plan_key and flow.screen_phase != "running":
             self._plan_key = key
             self._can_reuse = False
             self._plan = self._plan_error = None
             try:
                 if self._layout:
                     self._plan = controller.fit_plan(self.fit_scope, check=check)
-                    if check and self.fit_scope != default_scope and hasattr(controller, "can_use_saved_fit"):
+                    if check and self.fit_scope != default_scope:
                         self._can_reuse = controller.can_use_saved_fit(self.fit_scope)
             except ValueError as error:
                 self._plan_error = str(error)
@@ -672,21 +670,14 @@ class SetupWindow(QWidget):
             return "Connect a screen to continue"
         if self._plan_error:
             return self._plan_error
-        if self._plan:
-            plan = self._plan
-            screens = ("1 screen" if count == 1 else "Main screen" if self.fit_scope == "main"
-                       else f"{count} screens")
-            if self.quick_check:
-                return f"{screens}  ·  {plan.check_targets} dots  ·  about {plan.check_seconds} seconds"
-            if self.env.fit_suspect() and plan.check_targets:
-                return (f"{screens}  ·  Up to {plan.targets} dots  ·  "
-                        f"about {plan.check_seconds}–{plan.seconds} seconds")
-            return f"{screens}  ·  {plan.targets} dots  ·  about {plan.seconds} seconds"
-        if count == 1:
-            if self.env.fit_suspect() and not self.env.controller._full_retry:
-                return "1 screen  ·  Up to 10 dots  ·  about 20–40 seconds"
-            return "1 screen  ·  10 dots  ·  about 40 seconds"
-        return f"{count} screens  ·  {count * 10 + 1} dots  ·  about {count * 35 + 8} seconds"
+        plan = self._plan
+        screens = "1 screen" if count == 1 else "Main screen" if self.fit_scope == "main" else f"{count} screens"
+        if self.quick_check:
+            return f"{screens}  ·  {plan.check_targets} dots  ·  about {plan.check_seconds} seconds"
+        if self.env.fit_suspect() and not self.env.controller._full_retry:
+            seconds = f"{plan.check_seconds}–{plan.seconds}" if plan.check_targets else plan.seconds
+            return f"{screens}  ·  Up to {plan.targets} dots  ·  about {seconds} seconds"
+        return f"{screens}  ·  {plan.targets} dots  ·  about {plan.seconds} seconds"
 
     def _show_screen(self, now):
         page, flow = self.pages["screen"], self.flow
