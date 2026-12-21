@@ -1,0 +1,65 @@
+import importlib.util
+from pathlib import Path, PurePosixPath
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+
+path = Path(__file__).resolve().parents[2] / "tools/package_windows.py"
+spec = importlib.util.spec_from_file_location("package_windows", path)
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+
+class WindowsPackageTests(unittest.TestCase):
+    def test_only_required_wheel_files_are_selected(self):
+        for name in ("numpy/_core/core.pyd", "numpy.libs/openblas.dll", "cv2/cv2.pyd",
+                     "PySide6/plugins/platforms/qwindows.dll", "shiboken6/Shiboken.pyd"):
+            self.assertTrue(builder.include_module(PurePosixPath(name)), name)
+        for name in ("numpy/tests/test_data.py", "numpy/../personal.py", "/cv2/import.py",
+                     "cv2/opencv_videoio_ffmpeg510_64.dll", "PySide6/Qt6WebEngineCore.dll",
+                     "cv2/settings.json", "wearers/sam.json", ".local/cameras.windows.json",
+                     "numpy/__pycache__/example.pyc", "pip/__init__.py"):
+            self.assertFalse(builder.include_module(PurePosixPath(name)), name)
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="portable test ")
+        self.addCleanup(work.cleanup)
+        self.output = Path(work.name) / "EyeTrack.zip"
+        guard = patch.object(builder, "sys", platform="win32", prefix="venv",
+                             base_prefix="system", version_info=(3, 13), maxsize=2**63 - 1)
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    @staticmethod
+    def fake_build(work):
+        folder = work / "EyeTrack"
+        (folder / "runtime").mkdir(parents=True)
+        (folder / "EyeTrack.exe").write_bytes(b"mock")
+        (folder / "runtime/sdk.dll").write_bytes(b"mock")
+        (work / "local.json").write_text("excluded")
+        return folder
+
+    def test_checks_a_relocated_copy_before_delivering_only_the_staged_folder(self):
+        def check(folder, scratch):
+            self.assertFalse(self.output.exists())
+            self.assertNotEqual(folder.name, "EyeTrack")
+            self.assertEqual((folder / "EyeTrack.exe").read_bytes(), b"mock")
+            (folder / "generated.json").touch()
+
+        with patch.object(builder, "assemble", self.fake_build), patch.object(builder, "smoke_test", check):
+            builder.package(self.output)
+        with ZipFile(self.output) as archive:
+            self.assertCountEqual(archive.namelist(), ["EyeTrack.exe", "runtime/sdk.dll"])
+
+    def test_failed_launch_does_not_leave_a_zip_or_overwrite_one(self):
+        with patch.object(builder, "assemble", self.fake_build), \
+                patch.object(builder, "smoke_test", side_effect=RuntimeError("launch failed")):
+            with self.assertRaisesRegex(RuntimeError, "launch failed"):
+                builder.package(self.output)
+            self.assertEqual(list(self.output.parent.iterdir()), [])
+            self.output.write_bytes(b"previous")
+            with self.assertRaisesRegex(ValueError, "never replaced"):
+                builder.package(self.output)
+            self.assertEqual(self.output.read_bytes(), b"previous")
