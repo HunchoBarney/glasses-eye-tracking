@@ -185,6 +185,8 @@ class ConfirmDelete(QDialog):
 
 
 class SettingsWindow(QWidget):
+    closed = Signal()
+
     def __init__(self, app, page="general"):
         super().__init__(None, Qt.WindowType.Window)
         self.setObjectName("window")
@@ -241,6 +243,10 @@ class SettingsWindow(QWidget):
         self.timer.stop()
         super().hideEvent(event)
 
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        self.closed.emit()
+
     def show_page(self, key):
         if self.page:
             self.positions[self.page] = self.scroll.verticalScrollBar().value()
@@ -275,8 +281,7 @@ class SettingsWindow(QWidget):
             super().keyPressEvent(event)
 
     def refresh(self):
-        wearer = self.app.current_wearer()
-        name = wearer.name if wearer else "No wearer selected"
+        name = self.app.selected_name or "No wearer selected"
         metrics = self.identity.fontMetrics()
         width = 240 if all(metrics.horizontalAdvance(part) <= 133 for part in name.split()) else 133
         self.identity.setText(metrics.elidedText(name, Qt.TextElideMode.ElideRight, width))
@@ -354,7 +359,7 @@ class SettingsWindow(QWidget):
             setting_row("Camera setup", "Reconnect or change the glasses.", setup),
         ]))
         layout.addWidget(section("Screen fit", [
-            setting_row("Check your screen", "For a new display or a dot that stays off. Only a passing fit is saved.",
+            setting_row("Check your screen", "Check the dot or choose which screens to use. Only a passing fit is saved.",
                         fit),
         ]))
 
@@ -461,7 +466,7 @@ class SettingsWindow(QWidget):
                 elif self.app.paused:
                     detail = "Tracking paused"
                 elif self.app.has_mapping():
-                    detail = f"Screen fit in use · {self.app.mode_label()}"
+                    detail = f"{self.app.coverage() or 'Screen fit in use'} · {self.app.mode_label()}"
                 elif wearer.has_mapping:
                     detail = "Saved fit not in use"
             else:
@@ -654,7 +659,11 @@ class SettingsWindow(QWidget):
             hint = ("Opens the front camera for this session. Face the whole main screen and follow the dot. "
                     "Pointer actions stay off.")
         self.dynamic["hint"].setText(hint)
-        self.dynamic["refit"].setVisible(bool(enabled and status["action"] == "restore_mode"))
+        refit = self.dynamic["refit"]
+        other_mode = status["action"] == "restore_mode"
+        coverage = app.coverage()
+        refit.setVisible(bool(enabled and (other_mode or coverage)))
+        refit.setText(f"{coverage} · Change screens" if coverage else "Set up this mode")
         recover.setVisible(bool(command))
         if command:
             recover.setProperty("command", command[0])
