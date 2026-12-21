@@ -2,10 +2,12 @@
 fit check and the setup steps. Every camera and observation is a fixture."""
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from eyetrack_sdk import Orientation, load_camera_profile
 from eyetrack_sdk.capture import CameraInfo
+from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.onboarding import (NO_EYE_CAMERAS, TOO_MANY_PAIRS, CameraPlan, FitCheck, SetupFlow,
                                      WinkMatcher, plan_cameras, write_profile)
 from eyetrack_sdk.wearers import WearerStore
@@ -18,6 +20,48 @@ MS = 1_000_000
 
 
 class CameraPlanTests(unittest.TestCase):
+    def test_distinguish_missing_devices_and_reject_unrelated_or_duplicate_pairs(self):
+        self.assertEqual(plan_cameras((OBSBOT,)).detected, 0)
+        self.assertEqual(plan_cameras((EYE_A, OBSBOT)).detected, 1)
+        self.assertFalse(plan_cameras((EYE_A, EYE_A)).found)
+        twins = [CameraInfo(fr"USB\VID_ABCD&PID_ABCD\{index}", "Webcam", 1) for index in range(2)]
+        self.assertFalse(plan_cameras(twins).found)
+        self.assertIsNone(plan_cameras((EYE_A, EYE_B, twins[0])).world)
+
+    def test_only_compatible_scene_survives_new_ports_or_a_delayed_plug(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cameras.json"
+            write_profile(path, CameraPlan((EYE_A, EYE_B), SCENE))
+            saved = load_camera_profile(path)
+            replacement = replace(EYE_A, device_id=EYE_A.device_id + "2")
+            scene = replace(SCENE, device_id=SCENE.device_id + "2")
+            for plugged in (SCENE, scene, None):
+                with self.subTest(scene=plugged):
+                    cameras = (replacement, EYE_B, OBSBOT) + ((plugged,) if plugged else ())
+                    plan = plan_cameras(cameras, saved)
+                    self.assertFalse(plan.from_profile)
+                    self.assertEqual(plan.world, plugged)
+                    write_profile(path, plan, saved=saved)
+                    self.assertEqual(load_camera_profile(path)[2].device_instance_id, (plugged or SCENE).device_id)
+            plan = plan_cameras((EYE_A, EYE_B, scene), saved[:2])
+            self.assertTrue(plan.from_profile and plan.scene_changed)
+            self.assertEqual(plan.world, scene)
+            self.assertIsNone(plan_cameras((EYE_A, EYE_B, SCENE, scene), saved[:2]).world)
+
+    def test_previously_saved_excluded_or_missing_device_is_rejected_before_capture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cameras.json"
+            write_profile(path, CameraPlan((EYE_A, EYE_B)))
+            cameras = [EYE_A, EYE_B]
+            settings = CameraSettings(path, lambda: cameras)
+            settings.check_eye_pair()
+            cameras[1] = replace(EYE_B, name="OBSBOT")
+            with self.assertRaisesRegex(ValueError, "not found"):
+                settings.check_eye_pair()
+            cameras.pop()
+            with self.assertRaisesRegex(ValueError, "not found"):
+                settings.check_eye_pair()
+
     def test_a_disconnected_profile_cannot_be_replaced_by_an_unrelated_pair(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "cameras.json"
@@ -130,6 +174,9 @@ class FakeEnv:
     def wearer_name(self, name):
         return WearerStore.clean_name(name)
 
+    def default_wearer_name(self):
+        return "Wearer 1"
+
     def begin(self, plan, name):
         self.calls.append(("begin", plan.eyes, name))
 
@@ -176,10 +223,7 @@ class SetupFlowTests(unittest.TestCase):
     def connect(self):
         self.run_for(33)
         self.assertTrue(self.flow.plan.found)
-        self.assertFalse(self.flow.can_continue, "a name is required")
-        self.flow.proceed()
-        self.assertEqual(self.flow.step, "connect")
-        self.assertIsNotNone(self.flow.name_error)
+        self.assertTrue(self.flow.can_continue)
         self.flow.set_name("  Priya   Raman ")
         self.flow.proceed()
         self.assertEqual(self.env.calls[0], ("begin", (EYE_A, EYE_B), "Priya Raman"))
@@ -190,6 +234,9 @@ class SetupFlowTests(unittest.TestCase):
         self.run_for(1600)
         self.assertEqual(self.flow.match_phase, "waiting")
         self.run_for(700, left_eye=None)
+        self.assertEqual(self.flow.match_phase, "waiting")
+        self.assertEqual(len(self.env.calls), 1)
+        self.flow.match_left("left_eye", self.ms * MS)
         self.assertEqual(self.flow.match_phase, "matched")
         self.assertEqual(self.env.calls[1:], ["confirm"])
         self.run_for(1300, left_eye=(0.5, 0.5))
@@ -199,8 +246,9 @@ class SetupFlowTests(unittest.TestCase):
         self.connect()
         self.run_for(1600)
         self.env.points["right_eye"] = None
-        while "swap" not in self.env.calls and self.ms < 10_000:
-            self.run_for(33)
+        self.run_for(1000)
+        self.assertEqual(len(self.env.calls), 1)
+        self.flow.match_left("right_eye", self.ms * MS)
         self.assertEqual(self.env.calls[1:], ["swap"])
         self.assertEqual(self.flow.match_phase, "swapping")
         self.env.ready = False
@@ -211,6 +259,21 @@ class SetupFlowTests(unittest.TestCase):
         self.run_for(33)
         self.assertEqual(self.env.calls[1:], ["swap", "confirm"])
         self.assertEqual(self.flow.match_phase, "matched")
+
+    def test_no_typing_or_camera_activation_until_start(self):
+        self.run_for(3000)
+        self.assertEqual(self.env.calls, [])
+        self.flow.proceed()
+        self.assertEqual(self.env.calls, [("begin", (EYE_A, EYE_B), "Wearer 1")])
+
+    def test_one_sided_loss_and_recovery_never_change_assignment(self):
+        self.connect()
+        self.run_for(1500)
+        self.run_for(800, right_eye=None)
+        self.run_for(2500, right_eye=(0.5, 0.5))
+        self.assertEqual(self.flow.match_phase, "waiting")
+        self.assertEqual(len(self.env.calls), 1)
+        self.assertFalse(self.env.confirmed)
 
     def test_confirmed_cameras_skip_the_wink_and_back_skips_it_too(self):
         self.env.confirmed = True

@@ -1,5 +1,4 @@
-"""A live eye-camera view: mirrored like a selfie, with the target box, the
-pupil outline and the coverage ring. Pixels live only in this widget."""
+"""A mirrored live view with a target box and an adjustable pupil outline."""
 from __future__ import annotations
 
 import math
@@ -10,7 +9,7 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..onboarding import BOX
 from . import theme
-from .widgets import draw_icon, paint_coverage
+from .widgets import draw_icon
 
 
 class EyeViewWidget(QWidget):
@@ -22,7 +21,7 @@ class EyeViewWidget(QWidget):
         self.view = None
         self.image = None
         self.box = None
-        self.sectors = None
+        self.aim = None
         self.lid = False
         self.tag_check = False
         self.message = "Waiting for the camera"
@@ -31,16 +30,18 @@ class EyeViewWidget(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setAccessibleName(f"{label} camera view")
 
-    def set_view(self, view, *, box=None, sectors=None, lid=False, label=None, tag_check=False):
-        if (view is self.view and self.box == box and self.sectors == sectors and self.lid == lid and
+    def set_view(self, view, *, box=None, lid=False, label=None, tag_check=False):
+        if (view is self.view and self.box == box and self.lid == lid and
                 self.label == (label or self.label) and self.tag_check == tag_check):
             return
+        if view is None or self.view is None or view.generation != self.view.generation:
+            self.aim = None
         if view is not None and view is not self.view:
             image = QImage(view.rgb, view.width, view.height, view.width * 3, QImage.Format.Format_RGB888)
             self.image = image.flipped(Qt.Orientation.Horizontal)
         if view is None:
             self.image = None
-        self.view, self.box, self.sectors, self.lid = view, box, sectors, lid
+        self.view, self.box, self.lid = view, box, lid
         self.label = label or self.label
         self.setAccessibleName(f"{self.label} camera view")
         self.tag_check = tag_check
@@ -65,6 +66,30 @@ class EyeViewWidget(QWidget):
         x = max(0.0, self.view.width - 0.5 - vx) * self.view.factor
         y = max(0.0, vy - 0.5) * self.view.factor
         self.clicked.emit(self.view, min(x, self.view.view_width - 1), min(y, self.view.view_height - 1))
+
+    def keyPressEvent(self, event):
+        moves = {Qt.Key.Key_Right: (-1, 0), Qt.Key.Key_Left: (1, 0),
+                 Qt.Key.Key_Down: (0, 1), Qt.Key.Key_Up: (0, -1)}
+        view = self.view
+        if view and event.key() in moves:
+            pupil = view.pupil
+            x, y = self.aim or ((pupil["x"], pupil["y"]) if pupil else (view.view_width / 2, view.view_height / 2))
+            dx, dy = moves[event.key()]
+            scale = 1 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else view.factor * 4
+            self.aim = (max(0, min(view.view_width - 1, x + dx * scale)),
+                        max(0, min(view.view_height - 1, y + dy * scale)))
+            self.update()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if view and self.aim and not event.isAutoRepeat():
+                self.clicked.emit(view, *self.aim)
+                self.aim = None
+        else:
+            super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        self.aim = None
+        self.update()
+        super().focusOutEvent(event)
 
     def paintEvent(self, _event):
         p = theme.current()
@@ -132,10 +157,15 @@ class EyeViewWidget(QWidget):
             x += 16
         painter.setPen(QColor(p.text))
         painter.drawText(QRectF(x, tag.y(), width, 26), Qt.AlignmentFlag.AlignVCenter, self.label)
-        if self.sectors is not None:
-            centre = QPointF(self.width() - 32, 32)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p.surface))
-            painter.drawEllipse(centre, 20, 20)
-            paint_coverage(painter, centre, 13, self.sectors)
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(p.accent), 3))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 7, 7)
+            if self.aim and self.view:
+                centre = to_widget(*self.aim)
+                for color, width in (("#161616", 4), ("#ffffff", 2)):
+                    painter.setPen(QPen(QColor(color), width))
+                    painter.drawEllipse(centre, 10, 10)
+                    painter.drawLine(centre + QPointF(-4, 0), centre + QPointF(4, 0))
+                    painter.drawLine(centre + QPointF(0, -4), centre + QPointF(0, 4))
         painter.end()

@@ -22,6 +22,11 @@ EYE_ROLES = ("right_eye", "left_eye")
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
 
 
+def excluded(camera):
+    text = f"{camera.name} {camera.device_id}".casefold()
+    return "obsbot" in text or "vid_3564&pid_fef8" in text
+
+
 class _PropertyKey(ct.Structure):
     _fields_ = [("guid", ct.c_ubyte * 16), ("pid", ct.c_uint32)]
 
@@ -123,7 +128,17 @@ class CameraSettings:
                 for config in profile if config.role in EYE_ROLES}
 
     def refresh(self):
-        self.available = tuple(self.enumerate_cameras())
+        self.available = tuple(camera for camera in self.enumerate_cameras() if not excluded(camera))
+
+    def check_eye_pair(self):
+        """Run in the capture worker before opening either saved device."""
+        self.refresh()
+        for config in self.profile:
+            if config.role not in EYE_ROLES:
+                continue
+            expected = _identity(config.device_instance_id, config.platform)
+            if sum(_identity(camera.device_id, config.platform) == expected for camera in self.available) != 1:
+                raise ValueError("Eye cameras could not open. The saved pair was not found.")
 
     def begin_session(self, *, refresh=True):
         # Reconnect must read saved changes, not a profile captured by an old lambda.
