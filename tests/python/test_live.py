@@ -1013,6 +1013,20 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.fix_offset((-360, 350))
         self.assert_no_gaze_action()
 
+    def test_final_reference_and_first_frame_of_a_jump_are_not_pointer_targets(self):
+        self.complete_calibration()
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assert_no_gaze_action()
+        self.gaze((0.5, 0.5))
+        self.assertLess(math.dist(self.controller.gaze_pixel(), (-600.5, 349.5)), 1)
+        with patch.object(self.controller, "tick"):
+            self.gaze((0.8, 0.5))
+        self.assert_no_gaze_action()
+        self.controller.tick()
+        self.assert_no_gaze_action()
+        self.gaze((0.8, 0.5))
+        self.assertLess(math.dist(self.controller.gaze_pixel(), (-240.8, 349.5)), 1)
+
     def test_replay_has_no_pointer_authority(self):
         self.complete_calibration()
         self.gaze((0.5, 0.5))
@@ -1424,6 +1438,199 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.update_displays(layout)
         self.controller.tick()
         self.assertFalse(self.controller.has_mapping)
+
+    def shifted_holds(self, shift):
+        tick = self.runtime.session.tick
+
+        def displaced(pair, now):
+            return tick(tuple(replace(eye, point=(eye.point[0] + shift, eye.point[1])) for eye in pair), now)
+
+        return patch.object(self.runtime.session, "tick", side_effect=displaced)
+
+    def finish_hold(self):
+        self.capture_current()
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+
+    def test_displacement_survives_restart_cancel_and_an_independent_recheck(self):
+        store, original = self.saved_fit()
+        self.start()
+        for _ in range(self.runtime.session.probe_index):
+            self.finish_hold()
+        self.prepare_target()
+        with self.shifted_holds(12 / 319):
+            self.feed(self.time + 1_200_000_000)
+            for _ in range(30):
+                self.feed(self.time + 40_000_000)
+        self.assertIn("glasses moved", self.controller.fit_failure)
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assertNotIn("mapping", json.loads(store.path.read_text()))
+        quarantined = store.path.read_bytes()
+        for _ in range(2):
+            self.runtime, self.controller = self.restarted(CalibrationStore(store.path.parent))
+            self.gaze((0.4, 0.5))
+            self.assertFalse(self.controller.has_mapping)
+            self.assertTrue(self.controller.fit_suspect)
+            self.assertEqual(self.dot()["state"], "lost")
+            self.assert_no_gaze_action()
+            self.start()
+            self.finish_hold()
+            self.assertEqual(self.runtime.session.target_number(), (2, 5))
+            self.assertTrue(self.runtime.session.rechecking)
+            self.command("cancel")
+            self.assertTrue(self.controller.fit_suspect)
+            self.assert_no_gaze_action()
+            self.assertEqual(store.path.read_bytes(), quarantined)
+        self.start()
+        for _ in range(5):
+            self.assert_no_gaze_action()
+            self.finish_hold()
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_suspect)
+        self.assertEqual(self.runtime.session.metrics["held_out_targets"], 4)
+        self.assertNotEqual(self.runtime.session.calibration_id, original)
+        runtime, controller = self.restarted(CalibrationStore(store.path.parent))
+        self.assertTrue(controller.has_mapping)
+        self.assertEqual(runtime.session.calibration_id, self.runtime.session.calibration_id)
+        self.assertEqual(controller.gaze_offset, (0, 0))
+
+    def test_bad_first_hold_prevents_cancel_rollback_and_changed_geometry_gets_full_fit(self):
+        store, original = self.saved_fit()
+        self.start()
+        with self.shifted_holds(12 / 319):
+            self.finish_hold()
+        self.command("cancel")
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertFalse(self.controller.has_mapping)
+        self.runtime, self.controller = self.restarted(CalibrationStore(store.path.parent))
+        self.feed(self.time + 33_000_000)
+        self.start()
+        with self.shifted_holds(12 / 319):
+            self.finish_hold()
+            self.assertEqual(self.runtime.session.target_number(), (2, 10))
+            for _ in range(9):
+                self.assert_no_gaze_action()
+                self.finish_hold()
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_suspect)
+        self.assertNotEqual(self.runtime.session.calibration_id, original)
+
+    def test_sustained_conflict_and_failed_short_check_never_restore_an_old_fit(self):
+        store, _ = self.saved_fit()
+        for _ in range(15):
+            self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.gaze((0.5, 0.5))
+        self.assert_no_gaze_action()
+        self.assertFalse(self.runtime.dot.render(self.now()).status.startswith("VALID"))
+        self.runtime, self.controller = self.restarted(CalibrationStore(store.path.parent))
+        self.feed(self.time + 33_000_000)
+        self.assertTrue(self.controller.fit_suspect)
+        self.start()
+        self.finish_hold()
+        with self.shifted_holds(0.01):
+            for _ in range(4):
+                self.finish_hold()
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertFalse(self.controller.has_mapping)
+        self.assertIn("missed a check", self.controller.fit_failure)
+        self.start()
+        self.finish_hold()
+        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+
+    def test_repeated_out_of_range_recheck_offers_a_full_fit_instead_of_an_endless_pause(self):
+        store, _ = self.saved_fit()
+        store.quarantine(store.load()[0]["eyes"])
+        self.runtime, self.controller = self.restarted(CalibrationStore(store.path.parent))
+        self.feed(self.time + 33_000_000)
+        self.start()
+        self.finish_hold()
+        with self.shifted_holds(0.2):
+            for _ in range(self.runtime.session.MAX_ATTEMPTS):
+                self.prepare_target()
+                self.feed(self.time + 1_200_000_000)
+                for _ in range(30):
+                    self.feed(self.time + 40_000_000)
+        self.assertIn("missed a check", self.controller.fit_failure)
+        self.assert_no_gaze_action()
+        self.start()
+        self.finish_hold()
+        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+
+    def test_two_layouts_and_two_modes_recall_exact_fits_and_their_own_offsets(self):
+        store, wide = self.saved_fit()
+        layout = self.controller.displays
+        side = layout + (Display("side", 0, 0, 1000, 1200),)
+        self.controller.update_displays(side)
+        self.complete_calibration()
+        dual = self.runtime.session.calibration_id
+        self.controller.gaze_offset = (0.02, 0.03)
+        store.save_offset(self.controller.gaze_offset)
+        self.runtime, self.controller = self.restarted(store, eye_mode="fast", displays=layout)
+        self.assertFalse(self.controller.has_mapping)
+        self.feed(self.time + 33_000_000)
+        self.complete_calibration()
+        fast = self.runtime.session.calibration_id
+        self.runtime, self.controller = self.restarted(store, displays=layout)
+        self.assertEqual(self.runtime.session.calibration_id, wide)
+        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        self.feed(self.time + 33_000_000)
+        self.start()
+        self.command("cancel")
+        self.controller.update_displays(side)
+        self.controller.tick()
+        self.assertEqual(self.runtime.session.calibration_id, dual)
+        self.assertEqual(self.controller.gaze_offset, (0.02, 0.03))
+        self.assert_no_gaze_action()
+        self.controller.update_displays(layout)
+        self.controller.tick()
+        self.assertEqual(self.runtime.session.calibration_id, wide)
+        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        runtime, controller = self.restarted(store, eye_mode="fast", displays=layout)
+        self.assertEqual(runtime.session.calibration_id, fast)
+        self.assertEqual(controller.gaze_offset, (0, 0))
+        _, unmatched = self.restarted(store, eye_mode="fast", displays=side)
+        self.assertFalse(unmatched.has_mapping)
+        runtime, controller = self.restarted(store, displays=tuple(reversed(side)))
+        self.assertEqual(runtime.session.calibration_id, dual)
+        self.assertEqual(controller.gaze_offset, (0.02, 0.03))
+
+    def test_temporary_layout_loss_rebinds_the_right_offset_entry(self):
+        store, _ = self.saved_fit()
+        layout = self.controller.displays
+        self.controller.update_displays((Display("other", 0, 0, 1200, 700, True),))
+        self.controller.tick()
+        self.assertFalse(self.controller.has_mapping)
+        with self.assertRaises(OSError):
+            store.save_offset((0.1, 0.1))
+        self.controller.update_displays(layout)
+        self.assertTrue(self.controller.has_mapping)
+        store.save_offset((0.03, 0.05))
+        _, controller = self.restarted(CalibrationStore(store.path.parent))
+        self.assertEqual(controller.gaze_offset, (0.03, 0.05))
+
+    def test_saved_map_with_mismatched_extents_is_not_reused(self):
+        store, _ = self.saved_fit()
+        fp, mapping = store.load()
+        store.save(fp, {**mapping, "height": 1024})
+        _, controller = self.restarted(CalibrationStore(store.path.parent))
+        self.assertFalse(controller.has_mapping)
+
+    def test_pending_conflict_survives_camera_reset_before_the_controller_polls(self):
+        store, _ = self.saved_fit()
+        with patch.object(self.controller, "tick"):
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+            self.runtime.reset("Camera reset")
+        with patch.object(store, "quarantine", side_effect=OSError("busy")):
+            self.controller.tick()
+            self.assertTrue(self.controller.fit_suspect)
+            self.assertIn("busy", self.controller.notice)
+            self.controller.use_calibration_store(CalibrationStore(store.path.parent))
+            self.controller.tick()
+        _, controller = self.restarted(CalibrationStore(store.path.parent))
+        self.assertTrue(controller.fit_suspect)
+        self.assertFalse(controller.has_mapping)
 
     def test_new_pupil_lock_keeps_a_checked_mapping(self):
         self.complete_calibration()
