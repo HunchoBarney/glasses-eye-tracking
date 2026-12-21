@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -17,6 +18,7 @@ from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceK
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pupil_bench"))
 import rig_scene  # noqa: E402
+import sequence  # noqa: E402
 
 
 def eye(center=(320.0, 240.0), axes=(30.0, 24.0), angle=20.0, size=(640, 480), noise=3.0, seed=0,
@@ -35,6 +37,70 @@ def eye(center=(320.0, 240.0), axes=(30.0, 24.0), angle=20.0, size=(640, 480), n
 
 def bgr(gray):
     return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR).tobytes()
+
+
+class NativeSearchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = ExperimentalApi(Sdk(os.environ["EYETRACK_LIBRARY"]))
+
+    def test_oblique_pupil_among_split_runs_and_border_reflections(self):
+        width, height = 319, 237
+        cx, cy = 106, 79
+        y, x = np.mgrid[:height, :width]
+        radius = ((x - cx + 0.35 * (y - cy)) / 31) ** 2 + ((y - cy) / 16) ** 2
+        image = np.where(radius <= 1, 21, np.where(radius <= 5, 100, 172)).astype(np.uint8)
+        image[:, 0] = image[:, -1] = 11
+        image[0, :] = image[-1, :] = 249
+        image[cy - 5:cy + 6, cx - 8:cx - 4] = 255
+        image[cy - 3:cy + 2, cx + 3:cx + 11] = 255
+        image[::4, width * 2 // 3:] = 11
+        image[:, width - 3] = 11
+        for glare in (False, True):
+            with self.subTest(glare=glare):
+                if glare:
+                    image[:9, :] = image[:, cx + 18:cx + 21] = 249
+                args = image.tobytes(), width, height, width, PixelFormat.GRAY8
+                seed = self.api.detect(*args)
+                self.assertTrue(seed.valid)
+                for feature in (seed, self.api.refine(*args, prior=seed)):
+                    self.assertTrue(feature.valid)
+                    self.assertAlmostEqual(feature.x, cx, delta=0.2)
+                    self.assertAlmostEqual(feature.y, cy, delta=0.2)
+                    self.assertAlmostEqual(feature.radius_x, 31.5, delta=0.2)
+                    self.assertAlmostEqual(feature.radius_y, 15.2, delta=0.2)
+                    self.assertAlmostEqual(feature.quality, 0.66 if glare else 0.75, delta=0.02)
+                    self.assertAlmostEqual(feature.edge_support, 0.886 if glare else 1, delta=0.01)
+
+    def test_fragmented_border_and_saturated_rows_cannot_confirm_a_prior(self):
+        width, height = 321, 239
+        image = eye((160, 120), size=(width, height))
+        seed = self.api.detect(image.tobytes(), width, height, width, PixelFormat.GRAY8)
+        self.assertTrue(seed.valid)
+        for background, line in ((160, 11), (21, 255)):
+            with self.subTest(background=background):
+                image.fill(background)
+                image[::2, :] = line
+                image[1::2, ::2] = line
+                args = image.tobytes(), width, height, width, PixelFormat.GRAY8
+                self.assertFalse(self.api.detect(*args).valid)
+                self.assertFalse(self.api.refine(*args, prior=seed).valid)
+
+    def test_recovery_bench_counts_wrong_locks_and_unfinished_recovery(self):
+        visible = rig_scene.Truth(True, 320, 240, 30, 24, 1)
+        closed = rig_scene.Truth(False, 320, 240, 30, 24, 0)
+        pupil = eye()
+        blank = np.full_like(pupil, 170)
+        stream = [(pupil, visible), (pupil, visible), (blank, closed),
+                  (pupil, rig_scene.Truth(True, 335, 240, 30, 24, 1)), (pupil, visible),
+                  (blank, closed), (blank, visible)]
+        with patch.object(sequence, "frames", return_value=iter(stream)):
+            rows = sequence.run(os.environ["EYETRACK_LIBRARY"], ["v9"], ["nominal"], len(stream), 1,
+                                fps=120, fast_crop=True, tolerance=5)
+        result = rows["nominal", "v9"]
+        self.assertEqual(result["recovery_ms"], [8.33, None])
+        self.assertEqual((result["correct"], result["wrong"], result["missed"]), (2, 1, 2))
+        self.assertEqual((result["absent"], result["false_positive"]), (2, 0))
 
 
 class PureDetectorTests(unittest.TestCase):
