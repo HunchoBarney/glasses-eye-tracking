@@ -1,5 +1,4 @@
-"""EyeTrack: system font, warm surfaces, one signal accent, light
-and dark following the system. Every widget reads colours from current()."""
+"""System typography and neutral surfaces for the desktop app."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -38,14 +37,14 @@ class Palette:
                 "info": self.accent, "accent": self.accent}.get(name, self.neutral)
 
 
-LIGHT = Palette(False, bg="#f3f2ee", surface="#fffefa", raised="#faf9f5", hover="#eae9e3",
-                border="#d9d8d1", text="#1c1d1a", muted="#565852", faint="#666861",
-                accent="#b83f08", on_accent="#ffffff", success="#176349", warning="#835000",
-                danger="#ad2922", neutral="#61645e")
-DARK = Palette(True, bg="#1c1d1b", surface="#272825", raised="#222320", hover="#373934",
-               border="#42443f", text="#f9f8f2", muted="#c4c6be", faint="#a5a79e",
-               accent="#ff9058", on_accent="#24180e", success="#76dab0", warning="#ffce78",
-               danger="#ff9d94", neutral="#b7b9b2")
+LIGHT = Palette(False, bg="#fafafa", surface="#ffffff", raised="#eff0f1", hover="#e5e6e8",
+                border="#dadcdf", text="#161719", muted="#555960", faint="#656970",
+                accent="#ba4100", on_accent="#ffffff", success="#087255", warning="#944500",
+                danger="#bc3026", neutral="#60656a")
+DARK = Palette(True, bg="#17181a", surface="#252629", raised="#202124", hover="#343539",
+               border="#3d3f43", text="#f7f8fa", muted="#bdc0c6", faint="#a1a5ac",
+               accent="#ff824a", on_accent="#18191a", success="#6ce2b1", warning="#ffb175",
+               danger="#ff9489", neutral="#b5b8be")
 
 _current = LIGHT
 _forced = None
@@ -86,6 +85,8 @@ def font(pixels=14, weight=QFont.Weight.Normal, display=False):
     value = QFont(family) if family else QFont()
     value.setPixelSize(pixels)
     value.setWeight(weight)
+    if display:
+        value.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -pixels * .035)
     value.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     return value
 
@@ -104,26 +105,33 @@ def stylesheet(p=None):
     QLabel[role="accent"] {{ color: {p.accent}; }}
     QLabel[role="key"] {{ border: 1px solid {p.border}; border-bottom: 2px solid {p.border};
                          border-radius: 5px; padding: 3px 8px; background: {p.raised}; }}
-    QWidget#rail {{ background: {p.raised}; border-right: 1px solid {p.border}; }}
-    QFrame[role="card"] {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 8px; }}
+    QWidget#rail {{ background: {p.raised}; }}
+    QFrame[role="card"] {{ background: {p.surface}; border: none; border-radius: 14px; }}
     QFrame[role="row"] {{ background: transparent; border: none; border-top: 1px solid {p.border}; }}
     QFrame[role="row"][first="true"] {{ border-top: none; }}
     QFrame[role="divider"] {{ background: {p.border}; border: none; max-height: 1px; min-height: 1px; }}
-    QFrame[role="footer"] {{ background: {p.raised}; border-top: 1px solid {p.border}; }}
-    QFrame[role="steps"] {{ background: {p.bg}; border-bottom: 1px solid {p.border}; }}
-    QPushButton {{ background: {p.surface}; color: {p.text}; border: 1px solid {p.border};
-                   border-radius: 6px; padding: 7px 13px; min-height: 20px; }}
+    QPushButton {{ background: {p.raised}; color: {p.text}; border: 2px solid transparent; outline: none;
+                   border-radius: 10px; padding: 5px 13px; min-height: 20px; }}
     QPushButton:hover {{ background: {p.hover}; }}
-    QPushButton:pressed {{ background: {p.bg}; }}
+    QPushButton:pressed {{ background: {p.border}; }}
     QPushButton:disabled {{ color: {p.faint}; }}
-    QPushButton:focus {{ border: 1px solid {p.accent}; }}
-    QPushButton[kind="accent"] {{ background: {p.accent}; color: {p.on_accent}; border: 1px solid {p.accent}; }}
-    QPushButton[kind="accent"]:hover {{ background: {QColor(p.accent).lighter(108).name()}; }}
-    QPushButton[kind="accent"]:disabled {{ background: {p.hover}; border-color: {p.border}; color: {p.muted}; }}
-    QPushButton[kind="ghost"] {{ background: transparent; border: 1px solid transparent; }}
-    QPushButton[kind="ghost"]:hover {{ background: {p.hover}; }}
-    QPushButton[kind="danger"] {{ background: {p.danger}; color: {p.on_accent}; border: 1px solid {p.danger}; }}
-    QPushButton[kind]:focus, QComboBox:focus {{ border: 2px solid {p.text}; }}
+    QPushButton[kind="accent"] {{ background: {p.text}; color: {p.bg}; border-radius: 17px; }}
+    QPushButton[kind="accent"]:hover {{ background: {"#dedfe2" if p.dark else "#33363b"}; }}
+    QPushButton[kind="accent"]:pressed {{ background: {"#c1c4c8" if p.dark else "#494d54"}; }}
+    QPushButton[kind="accent"][counting="true"] {{ background: {p.raised}; color: {p.text}; }}
+    QPushButton[kind="accent"][counting="true"]:hover {{ background: {p.hover}; }}
+    QPushButton[kind="accent"][counting="true"]:pressed {{ background: {p.border}; }}
+    QPushButton[kind="choice"] {{ padding: 6px 45px 6px 14px; min-height: 26px; border-radius: 12px; }}
+    QPushButton[kind="choice"] QLabel {{ background: {p.surface}; padding: 0; color: {p.text}; }}
+    QPushButton[kind="choice"]:hover {{ background: {p.text}; color: {p.bg}; }}
+    QPushButton[kind="choice"]:pressed {{ background: {p.muted}; color: {p.bg}; }}
+    QPushButton[kind="accent"]:disabled {{ background: {p.hover}; color: {p.faint}; }}
+    QPushButton[kind="ghost"] {{ background: transparent; color: {p.muted}; }}
+    QPushButton[kind="ghost"]:hover {{ background: {p.hover}; color: {p.text}; }}
+    QPushButton[kind="ghost"]:pressed {{ background: {p.border}; }}
+    QPushButton[kind="danger"] {{ background: {p.danger}; color: {p.on_accent}; }}
+    QPushButton[kind="danger"]:hover {{ background: {QColor(p.danger).darker(110).name()}; }}
+    QPushButton:focus, QPushButton[kind]:focus, QComboBox:focus {{ border: 2px solid {p.accent}; }}
     QLineEdit {{ background: {p.surface}; border: 1px solid {p.border}; border-bottom: 1px solid {p.faint};
                  border-radius: 6px; padding: 6px 10px; selection-background-color: {p.accent}; selection-color: {p.on_accent}; }}
     QLineEdit:focus {{ border-bottom: 2px solid {p.accent}; }}

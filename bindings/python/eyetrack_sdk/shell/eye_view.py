@@ -1,4 +1,4 @@
-"""A mirrored live view with a target box and an adjustable pupil outline."""
+"""Mirrored viewfinder with an adjustable pupil outline."""
 from __future__ import annotations
 
 import math
@@ -25,7 +25,7 @@ class EyeViewWidget(QWidget):
         self.lid = False
         self.tag_check = False
         self.message = "Waiting for the camera"
-        self.setMinimumSize(235, 140)
+        self.setMinimumSize(198, 116)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setAccessibleName(f"{label} camera view")
@@ -96,11 +96,11 @@ class EyeViewWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        clip = QPainterPath()
-        clip.addRoundedRect(QRectF(self.rect()), 8, 8)
-        painter.setClipPath(clip)
-        painter.fillRect(self.rect(), QColor("#3c3c3c"))
         rect, scale = self._frame()
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 14, 14)
+        painter.setClipPath(clip)
+        painter.fillRect(self.rect(), QColor("#212327"))
         if self.image is not None:
             painter.drawImage(rect, self.image)
             view = self.view
@@ -112,19 +112,24 @@ class EyeViewWidget(QWidget):
             if self.box:
                 corner_a = to_widget(BOX[0] * (view.view_width - 1), BOX[1] * (view.view_height - 1))
                 corner_b = to_widget(BOX[2] * (view.view_width - 1), BOX[3] * (view.view_height - 1))
-                color = {"success": QColor(p.success if p.dark else "#2fbf4a"),
-                         "warning": QColor("#f2b233")}.get(self.box, QColor(255, 255, 255, 150))
-                pen = QPen(color, 2)
-                pen.setDashPattern([3, 2.5])
-                painter.setPen(pen)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(QRectF(corner_a, corner_b).normalized(), 6, 6)
+                target = QRectF(corner_a, corner_b).normalized()
+                color = {"success": "#65ffbc", "warning": "#ffbd58"}.get(self.box, "#ffffff")
+                corners = QPainterPath()
+                for x, dx in ((target.left(), 1), (target.right(), -1)):
+                    for y, dy in ((target.top(), 1), (target.bottom(), -1)):
+                        corners.moveTo(x + dx * 12, y)
+                        corners.lineTo(x + dx * 4, y)
+                        corners.quadTo(x, y, x, y + dy * 4)
+                        corners.lineTo(x, y + dy * 12)
+                for ink, weight in ((QColor(0, 0, 0, 135), 4), (QColor(color), 2)):
+                    painter.setPen(QPen(ink, weight, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.drawPath(corners)
             pupil = view.pupil
-            if pupil is not None:
+            if self.box and pupil is not None:
                 centre = to_widget(pupil["x"], pupil["y"])
                 rx = (pupil["radius_x"] + 2) / view.factor * scale
                 ry = (pupil["radius_y"] + 2) / view.factor * scale
-                green = QColor("#2fbf4a")
+                green = QColor("#65ffbc")
                 painter.save()
                 painter.translate(centre)
                 painter.rotate(-math.degrees(pupil["angle"]))
@@ -134,33 +139,34 @@ class EyeViewWidget(QWidget):
                     painter.setPen(pen)
                     painter.drawArc(QRectF(-rx, -ry, 2 * rx, 2 * ry), 0, 180 * 16)
                 else:
-                    painter.setPen(QPen(green, 2))
+                    painter.setPen(QPen(QColor(0, 0, 0, 130), 3))
+                    painter.drawEllipse(QRectF(-rx, -ry, 2 * rx, 2 * ry))
+                    painter.setPen(QPen(green, 1.5))
                     painter.drawEllipse(QRectF(-rx, -ry, 2 * rx, 2 * ry))
                 painter.restore()
-                painter.setPen(QPen(green, 1.5))
-                painter.drawLine(centre + QPointF(-5, 0), centre + QPointF(5, 0))
-                painter.drawLine(centre + QPointF(0, -5), centre + QPointF(0, 5))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(green)
+                painter.drawEllipse(centre, 2, 2)
         else:
             painter.setPen(QColor(255, 255, 255, 170))
             painter.setFont(theme.font(13))
             painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self.message)
-        painter.setFont(theme.font(13, QFont.Weight.DemiBold))
-        metrics = painter.fontMetrics()
-        width = metrics.horizontalAdvance(self.label) + (34 if self.tag_check else 20)
-        tag = QRectF(12, 12, width, 26)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.surface))
-        painter.drawRoundedRect(tag, 6, 6)
-        x = tag.x() + 10
+        painter.setClipping(False)
         if self.tag_check:
-            draw_icon(painter, "check", QRectF(x, tag.y() + 6, 14, 14), p.success)
-            x += 16
-        painter.setPen(QColor(p.text))
-        painter.drawText(QRectF(x, tag.y(), width, 26), Qt.AlignmentFlag.AlignVCenter, self.label)
-        if self.hasFocus():
-            painter.setPen(QPen(QColor(p.accent), 3))
+            painter.setFont(theme.font(14, QFont.Weight.DemiBold))
+            tag = QRectF(rect.center().x() - 50, rect.bottom() - 38, 100, 28)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#161719"))
+            painter.drawRoundedRect(tag, 14, 14)
+            draw_icon(painter, "check", tag.adjusted(10, 6, -74, -6), "#65ffbc")
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(tag.adjusted(31, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, self.label)
+        choice = self.focusProxy()
+        hover = choice and choice.isEnabled() and (self.underMouse() or choice.underMouse())
+        if self.hasFocus() or hover:
+            painter.setPen(QPen(QColor(p.accent), 2.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 7, 7)
+            painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 13, 13)
             if self.aim and self.view:
                 centre = to_widget(*self.aim)
                 for color, width in (("#161616", 4), ("#ffffff", 2)):

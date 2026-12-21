@@ -14,11 +14,11 @@ import sys
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout, QWidget
 
 from .. import dot_style
 from . import theme
-from .widgets import Label, button
+from .widgets import Label
 
 SIZES = {"small": 13 / 16, "medium": 1.0, "large": 22 / 16}
 OPACITIES = {"low": 0.5, "medium": 0.8, "high": 1.0}
@@ -285,6 +285,26 @@ class DotOverlay:
         self.visible = False
 
 
+class Cross(QPushButton):
+    def paintEvent(self, _event):
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.rect().center())
+        if not self.isEnabled():
+            painter.setOpacity(.36)
+        ring = p.accent if self.hasFocus() or self.underMouse() else p.border
+        painter.setPen(QPen(QColor(ring), 2))
+        painter.drawEllipse(QPointF(), 28, 28)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.text))
+        radius = 19 if self.isDown() else 22
+        painter.drawEllipse(QPointF(), radius, radius)
+        painter.setPen(QPen(QColor(p.bg), 2))
+        painter.drawLine(QPointF(-8, 0), QPointF(8, 0))
+        painter.drawLine(QPointF(0, -8), QPointF(0, 8))
+
+
 class OffsetTarget(QDialog):
     """A deliberate target, independent of the mouse position that opened the menu."""
     chosen = Signal(tuple)
@@ -296,19 +316,20 @@ class OffsetTarget(QDialog):
         self.setFixedSize(380, 240)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
-        title = Label("Look at the cross", size=21, weight=QFont.Weight.DemiBold)
+        title = Label("Look at the cross", size=25, weight=QFont.Weight.DemiBold, display=True)
         layout.addWidget(title, 0, Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(Label("Keep still. Click the cross or press Enter.", role="muted"),
                          0, Qt.AlignmentFlag.AlignCenter)
-        self.target = button("+", "accent")
+        self.target = Cross()
+        self.target.setCursor(Qt.CursorShape.PointingHandCursor)
         self.target.setAccessibleName("Adjust dot here")
-        self.target.setFont(theme.font(27))
-        self.target.setFixedSize(60, 60)
+        self.target.setStyleSheet("min-height: 64px; padding: 0; border: none;")
+        self.target.setFixedSize(64, 64)
         self.target.setDefault(True)
         self.target.setEnabled(False)
         self.target.clicked.connect(self._choose)
         layout.addWidget(self.target, 1, Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(Label("Esc cancels without changing your dot.", size=13, role="muted"),
+        layout.addWidget(Label("Esc to cancel", size=13, role="muted"),
                          0, Qt.AlignmentFlag.AlignCenter)
         QTimer.singleShot(450, self, lambda: self.target.setEnabled(True))
 
@@ -362,7 +383,7 @@ class AlignScreen(QWidget):
                 self.single = True
         w, h = self.width(), self.height()
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#21211f"))
+        p.fillRect(self.rect(), QColor(theme.DARK.bg))
         if tags:
             side = round(.13 * min(w, h))
             for (x, y), data in zip(((.1, .1), (.9, .1), (.9, .9), (.1, .9)), tags):
@@ -375,10 +396,11 @@ class AlignScreen(QWidget):
         p.drawEllipse(centre, 14, 14)
         p.setBrush(QColor("white"))
         p.drawEllipse(centre, 2, 2)
-        p.setFont(theme.font(16, QFont.Weight.DemiBold))
+        p.setFont(theme.font(18, QFont.Weight.DemiBold, display=True))
         p.drawText(QRectF(w*.2, h*.08, w*.6, 28), Qt.AlignmentFlag.AlignCenter,
                    "Keep still and look at the dot")
-        p.setPen(QColor("#ff9058"))
+        p.setFont(theme.font(14, QFont.Weight.DemiBold))
+        p.setPen(QColor(theme.DARK.accent))
         p.drawText(QRectF(w*.2, h*.08+28, w*.6, 24), Qt.AlignmentFlag.AlignCenter,
                    "Check saved screen" if self.single else f"Check {index + 1} of {len(motion.CHECKS)}")
         p.setPen(QColor("white"))
@@ -455,7 +477,7 @@ class StageWindow(QWidget):
                                     90 * 16, int(-360 * 16 * progress))
         if self.stage.paused:
             painter.setPen(QColor("#ffffff"))
-            painter.setFont(theme.font(26, QFont.Weight.DemiBold))
+            painter.setFont(theme.font(29, QFont.Weight.DemiBold, display=True))
             painter.drawText(self.rect().adjusted(16, -180, -16, 0), Qt.AlignmentFlag.AlignCenter,
                              self.stage.caption)
             painter.setFont(theme.font(16))
@@ -466,23 +488,23 @@ class StageWindow(QWidget):
             painter.setFont(theme.font(16, QFont.Weight.DemiBold))
             painter.drawText(self.rect().adjusted(16, 180, -16, 0), Qt.AlignmentFlag.AlignCenter, self.stage.detail)
         elif (target and target[0] == self.screen_rect) or (not target and self.primary):
-            caption = theme.font(16, QFont.Weight.DemiBold)
+            caption = theme.font(18 if self.width() >= 600 else 15, QFont.Weight.DemiBold, display=True)
             painter.setFont(caption)
             painter.setPen(QColor(255, 255, 255, 235))
             y = 24 if target and local.y() > self.height() * .66 else self.height() - 100
             bottom = QRectF(0, y, self.width(), 26)
             painter.drawText(bottom, Qt.AlignmentFlag.AlignCenter, self.stage.caption)
-            painter.setFont(theme.font(13))
+            painter.setFont(theme.font(14))
             painter.setPen(QColor(255, 255, 255, 170))
             painter.drawText(QRectF(0, y + 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
                              self.stage.detail)
-            width = 240
-            track = QRectF((self.width() - width) / 2, y + 60, width, 3)
+            width = min(288, self.width() - 40)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 50))
-            painter.drawRoundedRect(track, 1.5, 1.5)
-            painter.setBrush(QColor(theme.DARK.accent))
-            painter.drawRoundedRect(QRectF(track.x(), track.y(), width * self.stage.progress, 3), 1.5, 1.5)
+            for index in range(self.stage.total):
+                pitch = width / self.stage.total
+                painter.setBrush(QColor(theme.DARK.accent) if index < self.stage.done else QColor(255, 255, 255, 60))
+                painter.drawRoundedRect(QRectF((self.width() - width) / 2 + index * pitch + 1,
+                                               y + 60, max(1, pitch - 2), 3), 1.5, 1.5)
         painter.end()
 
 
@@ -496,6 +518,7 @@ class ScreenFitStage:
         self.windows = []
         self.target = None
         self.caption, self.detail, self.progress = self.CAPTION, "Esc stops", 0.0
+        self.done = self.total = 0
         self.paused, self.reason = False, ""
         self._progress_state = None
 
@@ -524,6 +547,7 @@ class ScreenFitStage:
         if state == self._progress_state:
             return
         self._progress_state = state
+        self.done, self.total = done, total
         self.progress = done / total if total else 0.0
         self.paused = phase == "paused"
         self.reason = message or ""

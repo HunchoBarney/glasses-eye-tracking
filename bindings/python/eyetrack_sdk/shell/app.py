@@ -37,7 +37,7 @@ from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOT
 from ..onboarding import EYE_ROLES, plan_cameras, write_profile
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
-from ..status import eye_meters, tray_status
+from ..status import tray_status
 from ..tracking import CalibrationSession
 from ..wearers import AppSettings, WearerDraft, WearerStore
 from . import theme
@@ -422,11 +422,10 @@ class TrayApp(QObject):
 
     def flyout_model(self):
         wearer = self._draft.wearer if self._draft else self.current_wearer()
-        cameras = self.controller.state.get("cameras") if self.controller.connection_state == "connected" else {}
-        return {"status": self.status(), "meters": eye_meters(cameras or {}),
+        return {"status": self.status(),
                 "wearer_name": wearer.name if wearer else None,
                 "has_mapping": self.has_mapping(),
-                "mode": self.mode_label(), "motion": bool(self.head_motion()),
+                "motion": bool(self.head_motion()),
                 "can_undo": self.can_undo_offset(),
                 "can_point": self.can_point(), "failed": self.hotkey_failures(),
                 "paused": self.paused, "show_dot": self.settings["show_dot"],
