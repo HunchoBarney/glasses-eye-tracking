@@ -6,7 +6,7 @@ import re
 from functools import lru_cache
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
 
@@ -159,24 +159,66 @@ class Icon(QWidget):
         draw_icon(painter, self.name, QRectF(self.rect()), theme.current().color(self.color or "muted"), 1.35)
 
 
+_DOTS = {
+    "E": (63, 32, 32, 62, 32, 32, 63),
+    "Y": (65, 34, 20, 8, 8, 8, 8),
+    "T": (127, 8, 8, 8, 8, 8, 8),
+    "R": (62, 33, 33, 62, 36, 34, 33),
+    "A": (8, 20, 34, 65, 127, 65, 65),
+    "C": (30, 33, 64, 64, 64, 33, 30),
+    "K": (33, 34, 36, 56, 36, 34, 33),
+    "1": (4, 12, 20, 4, 4, 4, 31),
+    "2": (14, 17, 1, 2, 4, 8, 31),
+    "3": (31, 2, 4, 14, 1, 17, 14),
+}
+
+
+def matrix(painter, text, centre, pitch, ink):
+    glyphs = [_DOTS[letter] for letter in text]
+    widths = [max(rows).bit_length() for rows in glyphs]
+    x = centre.x() - (sum(widths) + 2 * len(text) - 3) * pitch / 2
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(ink))
+    radius = pitch * .45
+    for rows, width in zip(glyphs, widths):
+        for row, bits in enumerate(rows):
+            for col in range(width):
+                if bits & (1 << (width - 1 - col)):
+                    painter.drawEllipse(QPointF(x + col * pitch, centre.y() + (row - 3) * pitch), radius, radius)
+        x += (width + 2) * pitch
+
+
+def app_image():
+    image = QImage(128, 128, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#101010"))
+    painter.drawRoundedRect(QRectF(4, 4, 120, 120), 32, 32)
+    painter.setBrush(QColor("#f5f5f5"))
+    for sign in (-1, 1):
+        for x, y in enumerate((0, 1, 2, 3, 3.6, 4, 4.1, 4, 3.6, 3, 2, 1, 0)):
+            painter.drawEllipse(QPointF(16 + x * 8, 64 + sign * y * 8), 3.35, 3.35)
+    painter.setBrush(QColor(theme.SIGNAL))
+    painter.drawEllipse(QPointF(64, 64), 17, 17)
+    painter.end()
+    return image
+
+
 class Wordmark(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedSize(132, 34)
+        self.setFixedSize(146, 34)
         self.setAccessibleName("EyeTrack")
 
     def paintEvent(self, _event):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(p.text), 2.5))
-        painter.drawEllipse(QPointF(12, 17), 10, 10)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#ff6326"))
-        painter.drawEllipse(QPointF(14, 15), 4.5, 4.5)
-        painter.setFont(theme.font(19, QFont.Weight.Bold, display=True))
-        painter.setPen(QColor(p.text))
-        painter.drawText(QRectF(32, 0, 100, 33), Qt.AlignmentFlag.AlignVCenter, "EyeTrack")
+        matrix(painter, "EYETRACK", QPointF(67, 17), 2.03, p.text)
+        painter.setBrush(QColor(theme.SIGNAL))
+        painter.drawEllipse(QPointF(141, 12), 4, 4)
 
 
 class Label(QLabel):
@@ -202,7 +244,7 @@ class Button(QPushButton):
     def _refresh_icon(self):
         if self.icon_name:
             p = theme.current()
-            self.setIcon(icon(self.icon_name, p.bg if self.property("kind") == "accent" else p.muted))
+            self.setIcon(icon(self.icon_name, "#ffffff" if self.property("kind") == "accent" else p.muted))
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -212,7 +254,7 @@ class Button(QPushButton):
 
 def button(text, kind=None, icon_name=None):
     widget = Button(text, kind, icon_name)
-    widget.setFont(theme.font(14, QFont.Weight.DemiBold))
+    widget.setFont(theme.font(14))
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     return widget
 
@@ -261,7 +303,7 @@ class Switch(QCheckBox):
         rect = QRectF(5, 7, 40, 22)
         checked = self.isChecked()
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.text if checked else "#63676d" if p.dark else "#b0b3b8"))
+        painter.setBrush(QColor(p.text if checked else "#707070" if p.dark else "#868686"))
         painter.drawRoundedRect(rect, 11, 11)
         x = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else 35 if checked else 15
         painter.setBrush(QColor(p.bg if checked else "#ffffff"))
@@ -282,9 +324,7 @@ class Segmented(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFont(theme.font(13))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        metrics = self.fontMetrics()
-        self.widths = [metrics.horizontalAdvance(label) + 24 for _, label in self.options]
-        self.setFixedSize(sum(self.widths) + 4, 36)
+        self._size()
         self.setMouseTracking(True)
         self.hover = None
         self.slide = QVariantAnimation(self)
@@ -292,6 +332,11 @@ class Segmented(QWidget):
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.slide.valueChanged.connect(lambda _: self.update())
         self.set_value(value)
+
+    def _size(self):
+        metrics = self.fontMetrics()
+        self.widths = [metrics.horizontalAdvance(label) + 24 for _, label in self.options]
+        self.setFixedSize(sum(self.widths) + 4, 36)
 
     def _positions(self):
         x = 2
@@ -347,18 +392,18 @@ class Segmented(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(p.accent), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.raised))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 17, 17)
         selected = self._selected().adjusted(2, 0, -2, 0)
         for key, label, rect in self._positions():
             if self.hover == key:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(p.hover))
-                painter.drawRoundedRect(rect.adjusted(2, 0, -2, 0), 7, 7)
+                painter.drawRoundedRect(rect.adjusted(2, 0, -2, 0), 14, 14)
             painter.setPen(QColor(p.muted))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.text))
-        painter.drawRoundedRect(selected, 7, 7)
+        painter.drawRoundedRect(selected, 14, 14)
         painter.setClipRect(selected)
         painter.setPen(QColor(p.bg))
         for _, label, rect in self._positions():
@@ -436,7 +481,7 @@ def setting_row(title, detail=None, control=None, first=False):
     layout.setSpacing(12)
     text = QVBoxLayout()
     text.setSpacing(2)
-    text.addWidget(Label(title, size=15, weight=QFont.Weight.DemiBold, wrap=True))
+    text.addWidget(Label(title, size=16, wrap=True))
     if detail:
         text.addWidget(Label(detail, size=13, role="muted", wrap=True))
     layout.addLayout(text, 1)
@@ -454,7 +499,7 @@ def section(title, rows, note=None):
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
-    layout.addWidget(Label(title, size=16, weight=QFont.Weight.DemiBold, display=True))
+    layout.addWidget(Label(title, size=14))
     if note:
         layout.addWidget(Label(note, size=13, role="muted", wrap=True))
     frame = card()

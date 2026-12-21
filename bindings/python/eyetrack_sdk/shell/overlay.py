@@ -443,17 +443,17 @@ class StageWindow(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor(12, 14, 18, 214))
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 228))
         target = self.stage.target
         if target and target[0] == self.screen_rect:
             _, centre, kind, radius, progress = target
             local = centre - QPointF(self.geometry().topLeft())
-            accent = QColor(theme.DARK.accent)
+            accent = QColor(theme.SIGNAL)
             if kind == "confirmed":
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(accent)
                 painter.drawEllipse(local, 14, 14)
-                pen = QPen(QColor(theme.DARK.on_accent), 2.2)
+                pen = QPen(QColor("#ffffff"), 2.2)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 path = QPainterPath(local + QPointF(-5.5, 0.5))
@@ -498,13 +498,12 @@ class StageWindow(QWidget):
             painter.setPen(QColor(255, 255, 255, 170))
             painter.drawText(QRectF(0, y + 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
                              self.stage.detail)
-            width = min(288, self.width() - 40)
+            width = min(self.stage.total * 14, self.width() - 40)
             painter.setPen(Qt.PenStyle.NoPen)
             for index in range(self.stage.total):
                 pitch = width / self.stage.total
-                painter.setBrush(QColor(theme.DARK.accent) if index < self.stage.done else QColor(255, 255, 255, 60))
-                painter.drawRoundedRect(QRectF((self.width() - width) / 2 + index * pitch + 1,
-                                               y + 60, max(1, pitch - 2), 3), 1.5, 1.5)
+                painter.setBrush(QColor(theme.SIGNAL) if index < self.stage.done else QColor(255, 255, 255, 75))
+                painter.drawEllipse(QPointF((self.width() - width) / 2 + (index + .5) * pitch, y + 62), 3, 3)
         painter.end()
 
 

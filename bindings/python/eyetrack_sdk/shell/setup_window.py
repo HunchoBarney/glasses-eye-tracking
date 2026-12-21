@@ -8,8 +8,8 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
@@ -17,7 +17,7 @@ from ..onboarding import EYE_ROLES, STEPS, TOO_MANY_PAIRS, SetupFlow
 from . import theme
 from .eye_view import EyeViewWidget
 from .instrument import Illustration
-from .widgets import Icon, Kbd, Label, Wordmark, button
+from .widgets import Icon, Label, Wordmark, button, card, matrix
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 
@@ -33,35 +33,35 @@ class Pages(QStackedWidget):
 class Countdown(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedSize(42, 42)
-        self.progress = self.remaining = 0
+        self.setFixedSize(48, 48)
+        self.progress = 0
+        self.remaining = 3
 
     def paintEvent(self, _event):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        ring = QRectF(3, 3, 36, 36)
-        painter.setPen(QPen(QColor(p.border), 3))
-        painter.drawEllipse(ring)
-        painter.setPen(QPen(QColor("#ff6326"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawArc(ring, 90 * 16, int(-360 * 16 * self.progress))
-        painter.setPen(QColor(p.text))
-        painter.setFont(theme.font(18, QFont.Weight.DemiBold))
-        painter.drawText(ring, Qt.AlignmentFlag.AlignCenter, str(self.remaining))
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index in range(24):
+            angle = math.tau * index / 24
+            painter.setBrush(QColor(theme.SIGNAL if index < self.progress * 24 else p.border))
+            painter.drawEllipse(QPointF(24 + 21 * math.sin(angle), 24 - 21 * math.cos(angle)), 2, 2)
+        matrix(painter, str(self.remaining), QPointF(24, 24), 2.8, p.text)
 
 
 def _page(subject=None):
     page = QWidget()
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(32, 6, 32, 0)
+    layout.setContentsMargins(24, 4, 24, 0)
     layout.setSpacing(8)
     if subject:
         layout.addWidget(Illustration(subject), 1)
         layout.addSpacing(4)
-    heading = Label("", size=32, weight=QFont.Weight.DemiBold, display=True, wrap=True)
+    heading = Label("", size=32, display=True, wrap=True)
     lead = Label("", size=16, role="muted", wrap=True)
     for label in heading, lead:
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if subject:
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(label)
     return page, layout, heading, lead
 
@@ -70,7 +70,8 @@ class EyeCard(QFrame):
     def __init__(self, role, *, meta=True):
         super().__init__()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        self.setProperty("role", "tile")
+        layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
         self.view = EyeViewWidget(SIDE_LABEL[role])
         layout.addWidget(self.view, 1)
@@ -82,7 +83,7 @@ class EyeCard(QFrame):
             guide.setSpacing(8)
             self.arrow = Icon("eye", 18)
             self.guide = Label("", size=14, wrap=True)
-            self.guide.setMinimumHeight(40)
+            self.guide.setMinimumHeight(34)
             guide.addStretch()
             guide.addWidget(self.arrow)
             guide.addWidget(self.guide)
@@ -104,7 +105,7 @@ class SetupWindow(QWidget):
                              "match": "EyeTrack · Match eyes", "screen": "EyeTrack · Fit to screen"}[mode])
         self.setMinimumSize(544, 360)
         area = self.screen().availableGeometry()
-        self.resize(min(704, area.width() - 32), min(500, area.height() - 60))
+        self.resize(min(704, area.width() - 32), min(544, area.height() - 60))
         self._session = None
         self._recovery = None
         self._success_since = None
@@ -142,20 +143,21 @@ class SetupWindow(QWidget):
         self.note = Label("", size=13, role="muted", wrap=True)
         self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.next = button("Continue", "accent")
-        self.next.setStyleSheet("min-height: 32px; border-radius: 21px; padding: 5px 26px;")
+        self.next.setStyleSheet("min-height: 34px; border-radius: 24px; padding: 5px 26px;")
         self.next.setMinimumWidth(166)
-        self.next.setFont(theme.font(16, QFont.Weight.DemiBold))
+        action_font = theme.font(14, QFont.Weight.DemiBold)
+        action_font.setCapitalization(QFont.Capitalization.AllUppercase)
+        action_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
+        self.next.setFont(action_font)
         action = QHBoxLayout()
         action.setSpacing(12)
         self.countdown = Countdown()
         self.starting = Label("Starting soon", size=16, weight=QFont.Weight.DemiBold)
-        action.addStretch()
         action.addWidget(self.countdown)
         action.addWidget(self.starting)
         action.addWidget(self.next)
-        action.addStretch()
-        self.footer.addLayout(action)
         self.footer.addWidget(self.note)
+        self.footer.addLayout(action)
         root.addLayout(self.footer)
         self.back.clicked.connect(self._back)
         self.next.clicked.connect(self._next)
@@ -165,12 +167,17 @@ class SetupWindow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         compact = self.height() < 450
-        self.top.setContentsMargins(22, 5 if compact else 14, 20, 2 if compact else 8)
-        self.footer.setContentsMargins(24, 4 if compact else 18, 24, 8 if compact else 22)
+        self.top.setContentsMargins(24, 5 if compact else 14, 16, 2 if compact else 8)
+        self.footer.setContentsMargins(24, 4 if compact else 14, 24, 8 if compact else 22)
         self.footer.setSpacing(4 if compact else 12)
-        for page in self.pages.values():
-            page["heading"].setFont(theme.font(25 if compact else 32, QFont.Weight.DemiBold, display=True))
-            page["lead"].setFont(theme.font(14 if compact else 16))
+        self._size_note()
+        for step, page in self.pages.items():
+            if step == "connect":
+                for tile in page["tiles"]:
+                    tile.layout().setContentsMargins(14, 7 if compact else 16, 14, 7 if compact else 16)
+            else:
+                page["heading"].setFont(theme.font(26 if compact else 34, display=True))
+                page["lead"].setFont(theme.font(14 if compact else 16))
             page["page"].layout().setSpacing(4 if compact else 8)
 
     # Pages ---------------------------------------------------------------
@@ -183,7 +190,7 @@ class SetupWindow(QWidget):
         line.addStretch()
         mark = Icon("check", 16)
         line.addWidget(mark)
-        status = Label("", size=14, weight=QFont.Weight.DemiBold)
+        status = Label("", size=22, display=True)
         line.addWidget(status)
         retry = button("Scan again", "ghost", "refresh")
         retry.clicked.connect(self._rescan)
@@ -191,8 +198,21 @@ class SetupWindow(QWidget):
         line.addStretch()
         layout.insertLayout(1, line)
         hint = Label("", size=14, role="muted", wrap=True)
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(hint)
+        tiles = QHBoxLayout()
+        tiles.setSpacing(4)
+        instructions, privacy = card(), card()
+        heading.setFont(theme.font(17))
+        lead.setFont(theme.font(14))
+        for tile, title, detail in ((instructions, heading, lead), (privacy, Label("Eye cameras", size=17), hint)):
+            tile.setProperty("role", "tile")
+            tile.layout().setSpacing(6)
+            tile.layout().setContentsMargins(14, 16, 14, 16)
+            for label in title, detail:
+                label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                tile.layout().addWidget(label)
+            tile.layout().addStretch()
+            tiles.addWidget(tile, 1)
+        layout.addLayout(tiles)
         name = QLineEdit(self.flow.name)
         name.setPlaceholderText(self.flow.default_name)
         name.setAccessibleName("Wearer name")
@@ -207,7 +227,8 @@ class SetupWindow(QWidget):
         name_error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(name_error)
         return {"page": page, "heading": heading, "lead": lead, "status": status, "mark": mark,
-                "retry": retry, "hint": hint, "picture": picture, "name": name, "name_error": name_error}
+                "retry": retry, "hint": hint, "picture": picture, "name": name, "name_error": name_error,
+                "tiles": (instructions, privacy)}
 
     def _edit_name(self):
         name = self.pages["connect"]["name"]
@@ -226,8 +247,8 @@ class SetupWindow(QWidget):
 
     def _eye_pair(self, layout, meta):
         grid = QHBoxLayout()
-        layout.addSpacing(6)
-        grid.setSpacing(14)
+        layout.addSpacing(2)
+        grid.setSpacing(4)
         cards = {}
         for role in ("left_eye", "right_eye"):
             cards[role] = EyeCard(role, meta=meta)
@@ -241,20 +262,19 @@ class SetupWindow(QWidget):
         page, layout, heading, lead = _page()
         cards = self._eye_pair(layout, meta=False)
         for number, (role, panel) in enumerate(cards.items(), 1):
-            panel.choose = button("Choose picture", "choice")
-            panel.choose.setFont(theme.font(15, QFont.Weight.DemiBold))
-            key = Kbd(str(number), panel.choose)
+            panel.choose = button("Choose", "choice")
+            panel.choose.setFont(theme.font(15))
+            key = Label(str(number), size=16, parent=panel.choose)
             key.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             key.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            width = panel.choose.fontMetrics().horizontalAdvance(panel.choose.text()) + 66
-            panel.choose.setFixedSize(width, 42)
-            key.setGeometry(width - 35, 8, 26, 26)
+            panel.choose.setFixedHeight(42)
+            key.setGeometry(7, 6, 30, 30)
             panel.view.setFocusProxy(panel.choose)
             panel.choose.setAccessibleName(f"Picture {number} is my left eye")
             panel.choose.clicked.connect(lambda _=False, selected=role: self._choose(selected))
             panel.view.setCursor(Qt.CursorShape.PointingHandCursor)
             panel.view.clicked.connect(lambda *_, selected=role: self._choose(selected))
-            panel.layout().addWidget(panel.choose, 0, Qt.AlignmentFlag.AlignCenter)
+            panel.layout().addWidget(panel.choose)
         message = Label("", size=13, role="error", wrap=True)
         message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(message)
@@ -365,8 +385,13 @@ class SetupWindow(QWidget):
                       "We need two live pictures. One or both cameras aren’t sending images.")
             page["lead"].setText("Resume when you’re ready." if self.env.paused else detail)
 
+    def _size_note(self):
+        self.note.setFixedHeight(self.note.heightForWidth(self.width() - 48))
+
     def _footer(self, note, *, back=True, next_text="Continue", enabled=True):
-        self.note.setText(note)
+        if note != self.note.text():
+            self.note.setText(note)
+            self._size_note()
         self.back.setVisible(back and self.flow.step != self.flow.steps[0] and not self.flow.return_to)
         self.next.setVisible(bool(next_text))
         self.next.setText(next_text or "")
@@ -399,7 +424,7 @@ class SetupWindow(QWidget):
             title = "Both eye cameras found" if plan.from_profile else "Two matching cameras found"
             pair = ", ".join(dict.fromkeys(camera.name for camera in plan.eyes))
             page["status"].setToolTip(f"{pair}\nUnplug the glasses to check that this pair disappears.")
-            hint = ("Your eye cameras are on." if active else "Start turns on both eye cameras.")
+            hint = ("Your eye cameras are on." if active else "Start turns them on.")
             hint += " No video is saved."
             if self._login_enabled:
                 hint += " EyeTrack also opens them at sign-in."
@@ -480,7 +505,7 @@ class SetupWindow(QWidget):
         page["lead"].setText(status["lead"])
         if not all(eye["box"] == "success" for eye in status["eyes"].values()):
             page["heading"].setText("Center your pupils")
-            page["lead"].setText("Adjust the cameras until both boxes turn green. Click a pupil to correct its outline.")
+            page["lead"].setText("Move the cameras until both eyes say clear. Click a pupil to fix its outline.")
         self._views(page["cards"], fit=status)
         aiming = any(panel.view.hasFocus() for panel in page["cards"].values())
         if aiming:

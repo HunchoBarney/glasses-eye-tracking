@@ -104,20 +104,9 @@ def copy_python(runtime):
 
 
 def make_icon(build):
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QImage, QPainter
-    from eyetrack_sdk.shell.widgets import draw_icon
+    from eyetrack_sdk.shell.widgets import app_image
 
-    image = QImage(128, 128, QImage.Format.Format_ARGB32)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#202020"))
-    painter.drawRoundedRect(QRectF(4, 4, 120, 120), 28, 28)
-    draw_icon(painter, "eye", QRectF(14, 14, 100, 100), "#ffffff", 1.25)
-    painter.end()
-    if not image.save(str(build / "eye.ico")):
+    if not app_image().save(str(build / "eye.ico")):
         raise RuntimeError("Could not build EyeTrack icon")
     (build / "icon.rc").write_text('1 ICON "eye.ico"\n', encoding="ascii")
 

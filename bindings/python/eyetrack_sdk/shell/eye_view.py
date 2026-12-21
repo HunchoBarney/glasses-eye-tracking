@@ -92,15 +92,14 @@ class EyeViewWidget(QWidget):
         super().focusOutEvent(event)
 
     def paintEvent(self, _event):
-        p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         rect, scale = self._frame()
         clip = QPainterPath()
-        clip.addRoundedRect(rect, 14, 14)
+        clip.addRoundedRect(rect, 8, 8)
         painter.setClipPath(clip)
-        painter.fillRect(self.rect(), QColor("#212327"))
+        painter.fillRect(self.rect(), QColor("#292929"))
         if self.image is not None:
             painter.drawImage(rect, self.image)
             view = self.view
@@ -113,7 +112,7 @@ class EyeViewWidget(QWidget):
                 corner_a = to_widget(BOX[0] * (view.view_width - 1), BOX[1] * (view.view_height - 1))
                 corner_b = to_widget(BOX[2] * (view.view_width - 1), BOX[3] * (view.view_height - 1))
                 target = QRectF(corner_a, corner_b).normalized()
-                color = {"success": "#65ffbc", "warning": "#ffbd58"}.get(self.box, "#ffffff")
+                color = "#ffffff" if self.box == "success" else theme.SIGNAL
                 corners = QPainterPath()
                 for x, dx in ((target.left(), 1), (target.right(), -1)):
                     for y, dy in ((target.top(), 1), (target.bottom(), -1)):
@@ -129,23 +128,23 @@ class EyeViewWidget(QWidget):
                 centre = to_widget(pupil["x"], pupil["y"])
                 rx = (pupil["radius_x"] + 2) / view.factor * scale
                 ry = (pupil["radius_y"] + 2) / view.factor * scale
-                green = QColor("#65ffbc")
+                outline = QColor("#ffffff")
                 painter.save()
                 painter.translate(centre)
                 painter.rotate(-math.degrees(pupil["angle"]))
                 if self.lid:
-                    pen = QPen(QColor("#f2b233"), 2)
+                    pen = QPen(QColor(theme.SIGNAL), 2)
                     pen.setDashPattern([2, 1.5])
                     painter.setPen(pen)
                     painter.drawArc(QRectF(-rx, -ry, 2 * rx, 2 * ry), 0, 180 * 16)
                 else:
                     painter.setPen(QPen(QColor(0, 0, 0, 130), 3))
                     painter.drawEllipse(QRectF(-rx, -ry, 2 * rx, 2 * ry))
-                    painter.setPen(QPen(green, 1.5))
+                    painter.setPen(QPen(outline, 1.5))
                     painter.drawEllipse(QRectF(-rx, -ry, 2 * rx, 2 * ry))
                 painter.restore()
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(green)
+                painter.setBrush(outline)
                 painter.drawEllipse(centre, 2, 2)
         else:
             painter.setPen(QColor(255, 255, 255, 170))
@@ -156,17 +155,17 @@ class EyeViewWidget(QWidget):
             painter.setFont(theme.font(14, QFont.Weight.DemiBold))
             tag = QRectF(rect.center().x() - 50, rect.bottom() - 38, 100, 28)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#161719"))
+            painter.setBrush(QColor("#111111"))
             painter.drawRoundedRect(tag, 14, 14)
-            draw_icon(painter, "check", tag.adjusted(10, 6, -74, -6), "#65ffbc")
+            draw_icon(painter, "check", tag.adjusted(10, 6, -74, -6), "#ffffff")
             painter.setPen(QColor("#ffffff"))
             painter.drawText(tag.adjusted(31, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, self.label)
         choice = self.focusProxy()
         hover = choice and choice.isEnabled() and (self.underMouse() or choice.underMouse())
         if self.hasFocus() or hover:
-            painter.setPen(QPen(QColor(p.accent), 2.5))
+            painter.setPen(QPen(QColor(theme.SIGNAL), 2.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 13, 13)
+            painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 7, 7)
             if self.aim and self.view:
                 centre = to_widget(*self.aim)
                 for color, width in (("#161616", 4), ("#ffffff", 2)):
