@@ -12,12 +12,13 @@ import ctypes as ct
 import math
 import sys
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
 from .. import dot_style
 from . import theme
+from .widgets import Label, button
 
 SIZES = {"small": 13 / 16, "medium": 1.0, "large": 22 / 16}
 OPACITIES = {"low": 0.5, "medium": 0.8, "high": 1.0}
@@ -172,7 +173,7 @@ class DotWindow(QWidget):
                           Qt.WidgetAttribute.WA_TransparentForMouseEvents, Qt.WidgetAttribute.WA_NoSystemBackground):
             self.setAttribute(attribute)
         self.setScreen(screen)
-        self.screen_ref = screen
+        self.screen_rect = physical_rect(screen)
         self.look = None
         self.hide_from_capture = hide_from_capture
         self._native = False
@@ -195,7 +196,7 @@ class DotWindow(QWidget):
             self.capture_excluded = native.exclude_from_capture(int(self.winId()), value)
 
     def place(self, centre, look):
-        size = window_size(look["halo"] / self.screen_ref.devicePixelRatio(), look["scale"])
+        size = window_size(look["halo"] / look["ratio"], look["scale"])
         self.look = look
         left, top = round(centre.x() - size / 2), round(centre.y() - size / 2)
         if self.geometry().getRect() != (left, top, size, size):
@@ -215,7 +216,7 @@ class DotWindow(QWidget):
         painter.setOpacity(self.look["opacity"])
         look = self.look
         paint_dot(painter, QPointF(self.width() / 2, self.height() / 2), look["state"],
-                  look["halo"] / self.screen_ref.devicePixelRatio(), edge=look["edge"], test=look["test"],
+                  look["halo"] / look["ratio"], edge=look["edge"], test=look["test"],
                   scale=look["scale"], style=look["style"])
         painter.end()
 
@@ -246,7 +247,7 @@ class DotOverlay:
     def _window(self, screen):
         key = screen.name()
         window = self.windows.get(key)
-        if window is None or window.screen_ref is not screen:
+        if window is None or window.screen_rect != physical_rect(screen):
             if window is not None:
                 window.close()
             window = self.windows[key] = DotWindow(screen, self.hide_from_capture)
@@ -263,7 +264,7 @@ class DotOverlay:
             if other is not window and other.isVisible():
                 other.hide()
         window.place(to_logical(screen, point), {
-            "state": state, "halo": halo_px, "edge": edge, "test": test,
+            "state": state, "halo": halo_px, "edge": edge, "test": test, "ratio": screen.devicePixelRatio(),
             "opacity": opacity * (OPACITIES[self.opacity] if state != "motion" else 1.0),
             "scale": SIZES[self.size], "style": self.style})
         self.visible = True
@@ -284,6 +285,45 @@ class DotOverlay:
         self.visible = False
 
 
+class OffsetTarget(QDialog):
+    """A deliberate target, independent of the mouse position that opened the menu."""
+    chosen = Signal(tuple)
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
+        self.setObjectName("window")
+        self.setWindowTitle("Adjust the dot")
+        self.setFixedSize(380, 240)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        title = Label("Look at the cross", size=21, weight=QFont.Weight.DemiBold)
+        layout.addWidget(title, 0, Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(Label("Keep still. Click the cross or press Enter.", role="muted"),
+                         0, Qt.AlignmentFlag.AlignCenter)
+        self.target = button("+", "accent")
+        self.target.setAccessibleName("Adjust dot here")
+        self.target.setFont(theme.font(27))
+        self.target.setFixedSize(60, 60)
+        self.target.setDefault(True)
+        self.target.setEnabled(False)
+        self.target.clicked.connect(self._choose)
+        layout.addWidget(self.target, 1, Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(Label("Esc cancels without changing your dot.", size=13, role="muted"),
+                         0, Qt.AlignmentFlag.AlignCenter)
+        QTimer.singleShot(450, self, lambda: self.target.setEnabled(True))
+
+    def _choose(self):
+        point = self.target.mapToGlobal(self.target.rect().center())
+        screen = QGuiApplication.screenAt(point)
+        if screen is None:
+            self.reject()
+            return
+        origin = screen.geometry().topLeft()
+        delta = (QPointF(point) - QPointF(origin)) * screen.devicePixelRatio()
+        self.chosen.emit((origin.x() + delta.x(), origin.y() + delta.y()))
+        self.accept()
+
+
 class AlignScreen(QWidget):
     """An intentional, temporary screen identity and saved-fit check."""
 
@@ -291,6 +331,7 @@ class AlignScreen(QWidget):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool)
         self.runtime, self.motion, self.cancel = runtime, motion, cancel
+        self.single = motion.index == len(motion.CHECKS) - 1
         self.setWindowTitle("EyeTrack · Align main display")
         screen = QGuiApplication.primaryScreen()
         self.setScreen(screen)
@@ -317,9 +358,11 @@ class AlignScreen(QWidget):
         with self.runtime.lock:
             motion = self.motion
             index, target, text, tags = motion.index, motion.target, motion.problem, motion.tags
+            if self.last and self.last[0] == len(motion.CHECKS) - 1 and motion.saved is not None:
+                self.single = True
         w, h = self.width(), self.height()
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#20242b"))
+        p.fillRect(self.rect(), QColor("#21211f"))
         if tags:
             side = round(.13 * min(w, h))
             for (x, y), data in zip(((.1, .1), (.9, .1), (.9, .9), (.1, .9)), tags):
@@ -333,11 +376,18 @@ class AlignScreen(QWidget):
         p.setBrush(QColor("white"))
         p.drawEllipse(centre, 2, 2)
         p.setFont(theme.font(16, QFont.Weight.DemiBold))
-        p.drawText(QRectF(0, h*.14, w, 28), Qt.AlignmentFlag.AlignCenter, "Look at the dot · Keep your head still")
+        p.drawText(QRectF(w*.2, h*.08, w*.6, 28), Qt.AlignmentFlag.AlignCenter,
+                   "Keep still and look at the dot")
+        p.setPen(QColor("#ff9058"))
+        p.drawText(QRectF(w*.2, h*.08+28, w*.6, 24), Qt.AlignmentFlag.AlignCenter,
+                   "Check saved screen" if self.single else f"Check {index + 1} of {len(motion.CHECKS)}")
+        p.setPen(QColor("white"))
         p.setFont(theme.font(14))
+        if "synchronized" in text:
+            text = "Hold still while the cameras catch up."
         p.drawText(QRectF(w*.2, h*.82, w*.6, h*.11), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                    text or "Keep the monitor edges in view.")
-        p.drawText(QRectF(0, h*.93, w, 23), Qt.AlignmentFlag.AlignCenter, "Esc returns to head-still tracking")
+        p.drawText(QRectF(0, h*.93, w, 23), Qt.AlignmentFlag.AlignCenter, "Esc cancels and uses eyes only")
         p.end()
         with self.runtime.lock:
             if tags and index == motion.index and motion.presented is None:
@@ -352,7 +402,7 @@ class StageWindow(QWidget):
                          Qt.WindowType.Tool)
         self.setWindowTitle("EyeTrack fit to screen")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.stage, self.screen_ref, self.primary = stage, screen, primary
+        self.stage, self.screen_rect, self.primary = stage, physical_rect(screen), primary
         self.setScreen(screen)
         self.setGeometry(screen.geometry())
         self.setCursor(Qt.CursorShape.BlankCursor)
@@ -372,17 +422,16 @@ class StageWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(12, 14, 18, 214))
-        p = theme.current()
         target = self.stage.target
-        if target and target[0] is self.screen_ref:
+        if target and target[0] == self.screen_rect:
             _, centre, kind, radius, progress = target
             local = centre - QPointF(self.geometry().topLeft())
-            accent = QColor(p.accent if not p.dark else p.accent)
+            accent = QColor(theme.DARK.accent)
             if kind == "confirmed":
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(accent)
                 painter.drawEllipse(local, 14, 14)
-                pen = QPen(QColor("#ffffff"), 2.2)
+                pen = QPen(QColor(theme.DARK.on_accent), 2.2)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 path = QPainterPath(local + QPointF(-5.5, 0.5))
@@ -416,22 +465,23 @@ class StageWindow(QWidget):
                              self.stage.reason)
             painter.setFont(theme.font(16, QFont.Weight.DemiBold))
             painter.drawText(self.rect().adjusted(16, 180, -16, 0), Qt.AlignmentFlag.AlignCenter, self.stage.detail)
-        elif self.primary:
+        elif (target and target[0] == self.screen_rect) or (not target and self.primary):
             caption = theme.font(16, QFont.Weight.DemiBold)
             painter.setFont(caption)
             painter.setPen(QColor(255, 255, 255, 235))
-            bottom = QRectF(0, self.height() - 120, self.width(), 26)
+            y = 24 if target and local.y() > self.height() * .66 else self.height() - 100
+            bottom = QRectF(0, y, self.width(), 26)
             painter.drawText(bottom, Qt.AlignmentFlag.AlignCenter, self.stage.caption)
             painter.setFont(theme.font(13))
             painter.setPen(QColor(255, 255, 255, 170))
-            painter.drawText(QRectF(0, self.height() - 90, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
+            painter.drawText(QRectF(0, y + 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
                              self.stage.detail)
             width = 240
-            track = QRectF((self.width() - width) / 2, self.height() - 60, width, 3)
+            track = QRectF((self.width() - width) / 2, y + 60, width, 3)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 255, 255, 50))
             painter.drawRoundedRect(track, 1.5, 1.5)
-            painter.setBrush(QColor(255, 255, 255, 220))
+            painter.setBrush(QColor(theme.DARK.accent))
             painter.drawRoundedRect(QRectF(track.x(), track.y(), width * self.stage.progress, 3), 1.5, 1.5)
         painter.end()
 
@@ -469,16 +519,17 @@ class ScreenFitStage:
         main.activateWindow()
         main.setFocus()
 
-    def set_progress(self, done, total, phase, message=None, retry=None):
-        state = done, total, phase, message, retry
+    def set_progress(self, done, total, phase, message=None, retry=None, *, rechecking=False):
+        state = done, total, phase, message, retry, rechecking
         if state == self._progress_state:
             return
         self._progress_state = state
         self.progress = done / total if total else 0.0
         self.paused = phase == "paused"
         self.reason = message or ""
-        self.caption = ("Screen fit paused" if self.paused else "Waiting for both pupils" if phase == "waiting"
+        self.caption = ("Screen fit paused" if self.paused else "Waiting for both eyes" if phase == "waiting"
                         else "Try this dot again" if retry else "Checking the fit" if phase == "validation_intro"
+                        else "Checking your saved fit · Keep looking at the dot" if rechecking
                         else self.CAPTION)
         counter = f"{done} of {total} complete   ·   " if total else ""
         self.detail = counter + ("Space resumes   ·   Esc stops" if self.paused else "Esc stops")
@@ -494,13 +545,13 @@ class ScreenFitStage:
 
     def show(self, point, *, kind="target", radius=14, progress=0.0, label=""):
         screen = screen_at(point)
-        target = (screen, to_logical(screen, point), kind, radius, progress) if screen else None
+        target = (physical_rect(screen), to_logical(screen, point), kind, radius, progress) if screen else None
         if self.target == target:
             return
         previous = self.target[0] if self.target else None
         self.target = target
         for window in self.windows:
-            if window.screen_ref is screen or window.screen_ref is previous:
+            if window.screen_rect == (target[0] if target else None) or window.screen_rect == previous:
                 window.repaint()
 
     def hide(self):

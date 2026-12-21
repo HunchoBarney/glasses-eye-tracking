@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import tempfile
 import unicodedata
 
 from .calibration_store import CalibrationStore, app_data_dir
@@ -74,8 +75,9 @@ class WearerStore:
         return name
 
     def find(self, name):
-        name = self.clean_name(name).casefold()
-        return next((wearer for wearer in self.list() if wearer.name.casefold() == name), None)
+        name = unicodedata.normalize("NFKC", self.clean_name(name)).casefold()
+        return next((wearer for wearer in self.list()
+                     if unicodedata.normalize("NFKC", wearer.name).casefold() == name), None)
 
     def create(self, name):
         """A new wearer, or the existing one with the same name."""
@@ -83,11 +85,14 @@ class WearerStore:
         existing = self.find(name)
         if existing is not None:
             return existing
+        return self._create(name, self.root)
+
+    def _create(self, name, folder):
         base = _slug(name)
         wearer_id, number = base, 2
         while self.store(wearer_id).path.exists():
             wearer_id, number = f"{base}-{number}", number + 1
-        store = self.store(wearer_id)
+        store = CalibrationStore(folder, wearer=wearer_id)
         store.update_metadata(name=name, created=_now(), used=_now())
         return Wearer(store)
 
@@ -101,6 +106,33 @@ class WearerStore:
         if wearer is None:
             raise ValueError("That wearer is no longer saved on this PC")
         wearer.store.delete()
+
+
+class WearerDraft:
+    """Keep a new person's setup outside the list until it passes and is saved."""
+
+    def __init__(self, wearers, name):
+        wearers.root.mkdir(parents=True, exist_ok=True)
+        self.folder = tempfile.TemporaryDirectory(dir=wearers.root)
+        self.wearer = wearers._create(wearers.clean_name(name), self.folder.name)
+        self.destination = wearers.store(self.wearer.id).path
+
+    def commit(self, settings):
+        store = self.wearer.store
+        if not store.load():
+            raise OSError("No saved screen fit")
+        if self.destination.exists():
+            raise FileExistsError("Wearer already exists")
+        store.path.rename(self.destination)
+        try:
+            settings.set(wearer=self.wearer.id)
+        except OSError:
+            self.destination.rename(store.path)
+            raise
+        store.path = self.destination
+
+    def close(self):
+        self.folder.cleanup()
 
 
 DEFAULT_SETTINGS = {
@@ -155,6 +187,7 @@ class AppSettings:
                 raise KeyError(key)
             if key in CHOICES and value not in CHOICES[key]:
                 raise ValueError(f"Unknown {key}")
-        self.values.update(changes)
+        values = {**self.values, **changes}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_json(self.path, self.values)
+        _atomic_json(self.path, values)
+        self.values = values

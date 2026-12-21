@@ -2,14 +2,14 @@
 diagnostics. Only what works today; every change applies at once."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
 from . import theme
 from .overlay import OPACITIES, SIZES, paint_dot
-from .widgets import (Badge, Icon, Kbd, Label, Segmented, Switch, button, card, clear_layout, section,
+from .widgets import (Badge, Icon, Kbd, Label, Segmented, Switch, button, card, section,
                       setting_row)
 
 PAGES = (("general", "General", "gear"), ("dot", "Gaze dot", "eye"), ("shortcuts", "Shortcuts", "keyboard"),
@@ -23,7 +23,7 @@ class NavItem(QWidget):
     def __init__(self, key, text, icon_name):
         super().__init__()
         self.key, self.selected, self._hover = key, False, False
-        self.setFixedHeight(40)
+        self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(text)
@@ -42,12 +42,16 @@ class NavItem(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event):
-        if _event.button() == Qt.MouseButton.LeftButton:
+        if _event.button() == Qt.MouseButton.LeftButton and self.rect().contains(_event.pos()):
             self.clicked.emit(self.key)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space, Qt.Key.Key_Enter):
             self.clicked.emit(self.key)
+        elif event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            keys = [key for key, _, _ in PAGES]
+            index = keys.index(self.key) + (1 if event.key() == Qt.Key.Key_Down else -1)
+            self.clicked.emit(keys[index % len(keys)])
         else:
             super().keyPressEvent(event)
 
@@ -58,7 +62,7 @@ class NavItem(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QColor(p.accent) if self.hasFocus() else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.hover if not self.selected else p.surface))
+        painter.setBrush(QColor(p.hover))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(4, 2, -4, -2), 6, 6)
         if self.selected:
             painter.setBrush(QColor(p.accent))
@@ -66,28 +70,37 @@ class NavItem(QWidget):
 
 
 class DotPreview(QWidget):
-    """Text-like lines with the dot tracking and with one eye, in the
-    current style, size and opacity."""
+    """Same painter as the overlay, including the frozen state."""
 
     def __init__(self, settings):
         super().__init__()
         self.settings = settings
-        self.setFixedHeight(150)
+        self.setFixedHeight(109)
+        self.setAccessibleName("Examples: both eyes, one eye, last position on hold")
 
     def paintEvent(self, _event):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setPen(QPen(QColor(p.border), 1))
         painter.setBrush(QColor(p.surface))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
-        painter.setBrush(QColor(p.border))
-        for index, width in enumerate((0.92, 0.78, 0.88, 0.64, 0.84)):
-            painter.drawRoundedRect(QRectF(24, 22 + index * 24, (self.width() - 48) * width, 8), 4, 4)
         scale = SIZES[self.settings["dot_size"]]
-        for x, state, halo in ((0.34, "tracking", 26), (0.68, "one_eye", 40)):
+        painter.setFont(theme.font(13))
+        width = self.width() / 3
+        for index, (state, halo, label) in enumerate((("tracking", 22, "Both eyes"), ("one_eye", 29, "One eye"),
+                                                        ("lost", 34, "On hold"))):
+            x = (index + .5) * width
+            painter.setOpacity(1)
+            painter.setPen(QColor(p.muted))
+            painter.drawText(QRectF(index * width, 77, width, 20), Qt.AlignmentFlag.AlignCenter, label)
+            painter.setPen(QColor(p.border))
+            if index:
+                painter.drawLine(QPointF(index * width, 18), QPointF(index * width, 91))
+            for i in range(-2, 3):
+                painter.drawLine(QPointF(x - width * .32, 42 + i * 9), QPointF(x + width * .32, 42 + i * 9))
             painter.setOpacity(OPACITIES[self.settings["dot_opacity"]])
-            paint_dot(painter, QPointF(self.width() * x, 72 if state == "tracking" else 92), state, halo,
+            paint_dot(painter, QPointF(x, 42), state, halo,
                       scale=scale, style=self.settings["dot_style"])
         painter.end()
 
@@ -124,17 +137,17 @@ class SettingsWindow(QWidget):
         self.setObjectName("window")
         self.app = app
         self.setWindowTitle("EyeTrack settings")
-        self.setMinimumSize(700, 430)
-        area = self.screen().availableGeometry()
+        self.setMinimumSize(650, 410)
+        area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(900, area.width() - 32), min(640, area.height() - 60))
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         nav = QVBoxLayout()
-        nav.setContentsMargins(12, 20, 8, 12)
-        nav.setSpacing(2)
-        heading = Label("Settings", size=20, weight=QFont.Weight.DemiBold, display=True)
-        heading.setContentsMargins(16, 0, 0, 14)
+        nav.setContentsMargins(10, 24, 10, 16)
+        nav.setSpacing(3)
+        heading = Label("EyeTrack", size=21, weight=QFont.Weight.Bold, display=True)
+        heading.setContentsMargins(16, 0, 0, 17)
         nav.addWidget(heading)
         self.nav = {}
         for key, text, icon_name in PAGES:
@@ -143,44 +156,90 @@ class SettingsWindow(QWidget):
             nav.addWidget(item)
             self.nav[key] = item
         nav.addStretch(1)
+        self.identity = Label("", size=13, weight=QFont.Weight.DemiBold, wrap=True)
+        self.mode = Label("", size=13, role="muted")
+        for label in (self.identity, self.mode):
+            label.setContentsMargins(16, 0, 6, 0)
+            nav.addWidget(label)
         side = QWidget()
-        side.setFixedWidth(200)
+        side.setObjectName("rail")
+        side.setFixedWidth(176)
         side.setLayout(nav)
         root.addWidget(side)
         self.scroll = QScrollArea()
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         root.addWidget(self.scroll, 1)
         self.page = None
+        self.positions = {}
         self.dynamic = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(1000)
         self.show_page(page)
 
+    def showEvent(self, event):
+        self.timer.start(500)
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
     def show_page(self, key):
+        if self.page:
+            self.positions[self.page] = self.scroll.verticalScrollBar().value()
         self.page = key
         for name, item in self.nav.items():
             item.selected = name == key
+            item.setFocusPolicy(Qt.FocusPolicy.StrongFocus if item.selected else Qt.FocusPolicy.ClickFocus)
             item.update()
+        self.nav[key].setFocus()
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(28, 24, 32, 32)
-        layout.setSpacing(24)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(16)
         title = dict((k, t) for k, t, _ in PAGES)[key]
-        layout.addWidget(Label(title, size=20, weight=QFont.Weight.DemiBold, display=True))
+        layout.addWidget(Label(title, size=24, weight=QFont.Weight.DemiBold, display=True))
         self.dynamic = {}
         getattr(self, f"_page_{key}")(layout)
         layout.addStretch(1)
+        previous = self.scroll.takeWidget()
+        if previous:
+            previous.hide()
+            previous.deleteLater()
         self.scroll.setWidget(body)
-        self.scroll.verticalScrollBar().setValue(0)
+        self.scroll.verticalScrollBar().setValue(self.positions.get(key, 0))
         self.refresh()
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and isinstance(self.focusWidget(), QPushButton):
+            if not event.isAutoRepeat():
+                self.focusWidget().click()
+        else:
+            super().keyPressEvent(event)
+
     def refresh(self):
+        wearer = self.app.current_wearer()
+        name = wearer.name if wearer else "No wearer selected"
+        self.identity.setText(self.identity.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight,
+                                                                   235 if " " in name else 132))
+        self.identity.setToolTip(name)
+        mode = "Paused" if self.app.paused else "Head preview" if self.app.head_motion() else "Eyes only"
+        self.mode.setText(f"{mode}  ·  {self.app.mode_label()}")
         for key, switch in self.dynamic.get("switches", {}).items():
             switch.setChecked(self.app.settings[key])
-        if self.page == "privacy":
+        if self.page == "dot":
+            failed = any(w.capture_excluded is False for w in self.app.overlay.windows.values())
+            self.dynamic["capture_warning"].setVisible(failed and self.app.settings["hide_from_capture"])
+        elif self.page == "privacy":
             self._fill_diagnostics()
+        elif self.page == "wearers" and self.dynamic["wearers_key"] != self._wearers_key():
+            self.show_page("wearers")
+        elif self.page == "shortcuts" and self.dynamic["shortcut_key"] != self._shortcut_key():
+            self.show_page("shortcuts")
         elif self.page in ("general", "cameras") and self.dynamic:
             self._fill_status()
 
@@ -194,6 +253,8 @@ class SettingsWindow(QWidget):
 
     def _segmented(self, key, options):
         widget = Segmented(options, self.app.settings[key])
+        widget.setAccessibleDescription({"motion": "Smoothing", "dot_opacity": "Opacity", "dot_size": "Size",
+                                         "dot_style": "Style"}[key] + ". Use left and right arrows.")
         widget.changed.connect(lambda value: (self.app.set_setting(**{key: value}), self._preview_update()))
         return widget
 
@@ -203,73 +264,111 @@ class SettingsWindow(QWidget):
             preview.update()
 
     def _page_general(self, layout):
-        login = Switch(self.app.start_at_login(), "Start with Windows")
+        panel = card()
+        body = QHBoxLayout()
+        body.setContentsMargins(18, 14, 16, 14)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        self.dynamic["state"] = Label("", size=18, weight=QFont.Weight.DemiBold, wrap=True)
+        self.dynamic["detail"] = Label("", role="muted", wrap=True)
+        words.addWidget(self.dynamic["state"])
+        words.addWidget(self.dynamic["detail"])
+        body.addLayout(words, 1)
+        action = self.dynamic["action"] = button("", "accent")
+        action.clicked.connect(lambda: self.app.do(action.property("command")))
+        body.addWidget(action)
+        panel.layout().addLayout(body)
+        layout.addWidget(panel)
+        login = self.dynamic["login"] = Switch(self.app.start_at_login(), "Start with Windows")
         login.toggled.connect(lambda value: (self.app.set_start_at_login(value),
                                              login.setChecked(self.app.start_at_login())))
         if not self.app.login_available():
             login.setEnabled(False)
-        setup = button("Run setup")
+        setup = self.dynamic["setup"] = button("Open setup")
         setup.clicked.connect(lambda: self.app.open_setup("setup"))
-        fit = button("Fit to screen")
+        fit = self.dynamic["fit"] = button("Follow dots")
         fit.clicked.connect(lambda: self.app.open_setup("screen"))
-        layout.addWidget(section("Startup", [
-            setting_row("Start with Windows", "EyeTrack waits in the tray and opens the cameras by itself", login),
-            setting_row("Run setup again", "Only needed for a new wearer or after rebuilding the glasses", setup),
+        layout.addWidget(section("On this PC", [
+            setting_row("Start with Windows", "Open the eye cameras when you sign in." if self.app.login_available()
+                        else "Unavailable in this session.", login),
+            setting_row("Camera setup", "Reconnect or change the cameras on your glasses.", setup),
         ]))
         accuracy = Badge("", "neutral")
         self.dynamic["accuracy"] = accuracy
-        layout.addWidget(section("Screen fit", [
-            setting_row("Error at check points", "RMS distance from the check dots at setup, not live accuracy.",
+        layout.addWidget(section("For this wearer", [
+            setting_row("Last screen check", "Typical distance from the check dots at setup, not live accuracy.",
                         accuracy),
-            setting_row("Fit to screen again", "Redo the dots for this wearer, for example after a new "
-                        "monitor or seating position", fit),
+            setting_row("Set up the screen again", "For a new screen or a dot that stays off. Replaces the saved "
+                        "fit only after it passes.", fit),
         ]))
 
     def _page_dot(self, layout):
         preview = DotPreview(self.app.settings)
         self.dynamic["preview"] = preview
-        box = QVBoxLayout()
-        frame = QWidget()
-        frame.setLayout(box)
-        box.setContentsMargins(0, 0, 0, 0)
-        box.addWidget(Label("Preview", size=14, weight=QFont.Weight.DemiBold))
-        box.addWidget(preview)
-        layout.addWidget(frame)
+        layout.addWidget(preview)
+        layout.addWidget(section("Visibility", [
+            setting_row("Show gaze dot", "Hiding stops pointer actions. Pause closes the cameras.",
+                        self._switch("show_dot", "Show the gaze dot")),
+            setting_row("Hide dot in screen sharing", "Only in apps that honor Windows capture protection.",
+                        self._switch("hide_from_capture", "Hide from screenshots")),
+        ]))
+        warning = self.dynamic["capture_warning"] = Label("Windows could not hide the dot. Pause before sharing.",
+                                                          size=13, role="warning", wrap=True)
+        layout.addWidget(warning)
         layout.addWidget(section("Look", [
-            setting_row("Style", "A ring with a halo shows how sure EyeTrack is. A solid dot is easier "
-                        "to spot on busy screens",
-                        self._segmented("dot_style", (("ring", "Ring and halo"), ("solid", "Solid dot")))),
+            setting_row("Style", "A larger halo means less certainty.",
+                        self._segmented("dot_style", (("ring", "Ring"), ("solid", "Solid")))),
             setting_row("Size", None, self._segmented("dot_size", (("small", "Small"), ("medium", "Medium"),
                                                                     ("large", "Large")))),
-            setting_row("Opacity", "Lower opacity makes the dot easier to ignore while reading",
+            setting_row("Opacity", None,
                         self._segmented("dot_opacity", (("low", "Low"), ("medium", "Medium"), ("high", "High")))),
-            setting_row("Motion", "Steady holds still while you read. Responsive follows quick glances sooner",
+            setting_row("Smoothing", "Steady for reading. Responsive for quick glances.",
                         self._segmented("motion", (("steady", "Steady"), ("balanced", "Balanced"),
                                                    ("responsive", "Responsive")))),
         ]))
-        layout.addWidget(section("Where it shows", [
-            setting_row("Show the gaze dot", "Ctrl+Alt+G does the same from anywhere",
-                        self._switch("show_dot", "Show the gaze dot")),
-            setting_row("Hide from screenshots and screen sharing",
-                        "Only in apps that respect Windows capture protection", self._switch("hide_from_capture",
-                                                                                   "Hide from screenshots")),
-        ]))
+
+    def _shortcut_key(self):
+        return tuple(self.app.hotkey_failures()), bool(self.app.head_motion()), self.app.paused
 
     def _page_shortcuts(self, layout):
+        self.dynamic["shortcut_key"] = self._shortcut_key()
         failed = self.app.hotkey_failures()
+        if failed:
+            retry = button("Retry", "accent")
+            retry.clicked.connect(lambda: (self.app.register_shortcuts(), self.show_page("shortcuts")))
+            layout.addWidget(setting_row("Shortcut unavailable", "Close the other app using it, then retry.", retry))
+
         def keys(action, text):
-            return ([Label(failed[action], size=13, role="warning")] if action in failed else []) + [Kbd(text)]
-        layout.addWidget(section("Shortcuts", [
-            setting_row("Fix offset", "Look at the mouse pointer and press. The dot lines up with it",
+            if action in failed:
+                return Label(f"{text} unavailable", size=13, role="warning")
+            return Kbd(text)
+
+        layout.addWidget(section("Tracking", [
+            setting_row("Show or hide the dot", "The cameras stay on.", keys("toggle_dot", "Ctrl+Alt+G")),
+            setting_row("Pause or resume", "Pause closes the cameras.", keys("pause", "Ctrl+Alt+P")),
+        ]))
+        note = ("Off during head preview." if self.app.head_motion() else "Off while paused." if self.app.paused
+                else "These need a visible dot and fresh gaze. They never click.")
+        jump = self._switch("jump_pointer", "Allow Jump pointer")
+        layout.addWidget(section("Pointer", [
+            setting_row("Adjust dot", "Look at the mouse pointer and hold still as you press.",
                         keys("fix_offset", "Ctrl+Alt+Space")),
-            setting_row("Show or hide the dot", None, keys("toggle_dot", "Ctrl+Alt+G")),
-            setting_row("Jump pointer to gaze", "Moves the mouse pointer to where you look; finish the last "
-                        "bit with the mouse", [self._switch("jump_pointer", "Jump pointer to gaze"),
-                                               *keys("jump_pointer", "Ctrl+Alt+J")]),
-            setting_row("Pause tracking", "Closes the cameras until you resume", keys("pause", "Ctrl+Alt+P")),
-        ], note="They work in every app while EyeTrack runs in the tray"))
+            setting_row("Allow Jump pointer", "Move the pointer to where you look.",
+                        [keys("jump_pointer", "Ctrl+Alt+J"), jump]),
+        ], note=note))
+
+    def _wearers_key(self):
+        return (self.app.settings["wearer"], self.app.has_mapping(), self.app.paused,
+                bool(self.app._draft), self.app.eye_mode(), getattr(self.app.controller, "fit_suspect", False))
 
     def _page_wearers(self, layout):
+        self.dynamic["wearers_key"] = self._wearers_key()
+        add = button("Add wearer", "accent", "plus")
+        add.clicked.connect(lambda: self.app.open_setup("setup", new_wearer=True))
+        heading = QHBoxLayout()
+        heading.addWidget(Label("Each person has a separate screen fit and dot adjustment.", role="muted", wrap=True), 1)
+        heading.addWidget(add)
+        layout.addLayout(heading)
         frame = card()
         wearers = self.app.wearer_list()
         active = self.app.current_wearer()
@@ -282,12 +381,22 @@ class SettingsWindow(QWidget):
             empty.addWidget(Label("Run setup to save the first one", size=13, role="muted"),
                             0, Qt.AlignmentFlag.AlignHCenter)
             frame.layout().addLayout(empty)
-        for index, wearer in enumerate(wearers):
+        for index, wearer in enumerate(sorted(wearers, key=lambda w: w.id != current)):
             controls = []
+            detail = "Screen fit saved" if wearer.has_mapping else "Needs screen setup"
             if wearer.id == current:
-                controls.append(Badge("Wearing now", "info"))
+                controls.append(Badge("Selected", "info"))
+                if self.app._draft:
+                    detail = "Kept until new setup finishes"
+                elif self.app.paused:
+                    detail = "Tracking paused"
+                elif self.app.has_mapping():
+                    detail = f"Screen fit in use · {self.app.mode_label()}"
+                elif wearer.has_mapping:
+                    detail = "Saved fit not in use"
             else:
-                use = button("Use", "ghost")
+                use = button("Use")
+                use.setAccessibleName(f"Use {wearer.name}")
                 use.clicked.connect(lambda _=False, w=wearer.id: (self.app.use_wearer(w), self.show_page("wearers")))
                 controls.append(use)
             delete = button("", "ghost", "trash")
@@ -295,21 +404,17 @@ class SettingsWindow(QWidget):
             delete.setAccessibleName(f"Delete {wearer.name}")
             delete.clicked.connect(lambda _=False, w=wearer: self._delete(w))
             controls.append(delete)
-            detail = "Fitted to screen" if wearer.has_mapping else "Not fitted to screen yet"
-            frame.layout().addWidget(setting_row(wearer.name, detail, controls, first=index == 0))
-        add = button("Add wearer", None, "plus")
-        add.clicked.connect(lambda: self.app.open_setup("setup", new_wearer=True))
-        box = QVBoxLayout()
-        box.setSpacing(8)
-        box.addWidget(Label("Saved wearers", size=14, weight=QFont.Weight.DemiBold))
-        box.addWidget(Label("Each wearer's setup, screen fit and offset are saved separately. "
-                            "Numbers only, never images", size=13, role="muted", wrap=True))
-        box.addWidget(frame)
-        box.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
-        holder = QWidget()
-        holder.setLayout(box)
-        box.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(holder)
+            name = self.identity.fontMetrics().elidedText(wearer.name, Qt.TextElideMode.ElideRight, 190)
+            row = setting_row(name, detail, controls, first=index == 0)
+            row.setToolTip(wearer.name)
+            frame.layout().addWidget(row)
+        layout.addWidget(frame)
+        if current and not self.app._draft and not self.app.has_mapping():
+            status = self.app.status()
+            if status["action"]:
+                fix = button(status["action_label"])
+                fix.clicked.connect(lambda: self.app.do(status["action"]))
+                layout.addWidget(setting_row(status["title"], status["detail"], fix))
 
     def _delete(self, wearer):
         dialog = ConfirmDelete(wearer.name, self)
@@ -323,37 +428,48 @@ class SettingsWindow(QWidget):
         self.show_page("wearers")
 
     def _page_cameras(self, layout):
+        motion = self.dynamic["motion"] = button("Start preview", "accent")
+        motion.clicked.connect(lambda: self.app.stop_motion() if motion.property("stopping") else self.app.start_motion())
+        align = self.dynamic["realign"] = button("Try again", "accent")
+        align.clicked.connect(self.app.realign_motion)
+        panel = card()
+        body = QVBoxLayout()
+        body.setContentsMargins(16, 12, 16, 12)
+        body.setSpacing(8)
+        top = QHBoxLayout()
+        top.addWidget(Label("Head movement", size=16, weight=QFont.Weight.DemiBold))
+        top.addWidget(Badge("Preview", "neutral"))
+        top.addStretch(1)
+        body.addLayout(top)
+        self.dynamic["hint"] = Label("", size=13, role="muted", wrap=True)
+        body.addWidget(self.dynamic["hint"])
+        actions = QHBoxLayout()
+        actions.addWidget(align)
+        actions.addWidget(motion)
+        recover = self.dynamic["recover"] = button("", "accent")
+        recover.clicked.connect(lambda: self.app.do(recover.property("command")))
+        actions.addWidget(recover)
+        actions.addStretch(1)
+        body.addLayout(actions)
+        panel.layout().addLayout(body)
+        layout.addWidget(panel)
         table = card()
         self.dynamic["cameras"] = {}
         for index, role in enumerate(("left_eye", "right_eye", "world")):
             badge = Badge("", "neutral")
             device = Label("", size=13, role="muted")
-            name = {"left_eye": "Left eye", "right_eye": "Right eye", "world": "Scene camera"}[role]
+            name = {"left_eye": "Left eye", "right_eye": "Right eye", "world": "Front camera"}[role]
             row = setting_row(name, None, [device, badge], first=index == 0)
             self.dynamic["cameras"][role] = (device, badge)
             table.layout().addWidget(row)
-        box = QVBoxLayout()
-        box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(8)
-        box.addWidget(Label("Cameras", size=14, weight=QFont.Weight.DemiBold))
-        box.addWidget(table)
-        holder = QWidget()
-        holder.setLayout(box)
-        layout.addWidget(holder)
-        motion = self.dynamic["motion"] = button("Align screen")
-        motion.clicked.connect(lambda: self.app.stop_motion() if self.app.head_motion() else self.app.start_motion())
-        align = self.dynamic["realign"] = button("Align again")
-        align.clicked.connect(self.app.realign_motion)
-        layout.addWidget(section("Head movement · Preview", [
-            setting_row("Small turns and nods", "Uses the scene camera for this session only. "
-                        "Sit as you did for screen fit. Keep all four edges of the main display visible. "
-                        "Follow the dot to check alignment. Pointer actions are off.", [align, motion]),
-        ]))
-        fit, match = button("Check fit"), button("Match eyes")
+        layout.addWidget(table)
+        fit, match = button("Check eye views"), button("Match eyes")
+        self.dynamic["eye_actions"] = fit, match
         fit.clicked.connect(lambda: self.app.open_setup("fit"))
         match.clicked.connect(lambda: self.app.open_setup("match"))
-        mode = QComboBox()
+        mode = self.dynamic["mode"] = QComboBox()
         mode.setFont(theme.font(14))
+        mode.setAccessibleName("Eye camera mode")
         mode.addItem("Wide · 640 × 480 · 30 Hz", "detail")
         mode.addItem("Fast · 320 × 240 · up to 120 Hz", "fast")
         mode.setCurrentIndex(0 if self.app.eye_mode() == "detail" else 1)
@@ -365,19 +481,17 @@ class SettingsWindow(QWidget):
             mode.setCurrentIndex(mode.findData(self.app.eye_mode()))
             mode.blockSignals(False)
 
-        mode.currentIndexChanged.connect(select_mode)
-        layout.addWidget(section("Adjust", [
-            setting_row("Check fit", "Shows both eye views with their boxes. Use it after adjusting a camera arm",
-                        fit),
-            setting_row("Match eyes again", "Only if you swapped the cameras between arms", match),
-            setting_row("Eye camera mode", "Fast crops the view. Changing mode may require a new screen fit.", mode),
-        ]))
+        mode.activated.connect(select_mode)
+        table.layout().addWidget(setting_row("Eye cameras", None, [fit, match]))
+        table.layout().addWidget(setting_row("Camera mode", "Changing mode restarts the cameras. Fast crops "
+                                             "the image and may need a new screen fit.", mode))
+        self.dynamic["refit"] = button("Set up this mode")
+        self.dynamic["refit"].clicked.connect(lambda: self.app.open_setup("screen"))
+        layout.addWidget(self.dynamic["refit"], 0, Qt.AlignmentFlag.AlignLeft)
 
     def _page_privacy(self, layout):
-        layout.addWidget(section("Privacy", [
-            setting_row("Camera images stay in memory", "Frames are processed and dropped. EyeTrack never "
-                        "saves eye or scene images", Badge("Always", "success")),
-        ]))
+        summary = self.dynamic["summary"] = Label("", size=14, wrap=True)
+        layout.addWidget(summary)
         grid_card = card()
         grid = QGridLayout()
         grid.setContentsMargins(16, 12, 16, 12)
@@ -392,7 +506,6 @@ class SettingsWindow(QWidget):
         box = QVBoxLayout()
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
-        box.addWidget(Label("Diagnostics", size=14, weight=QFont.Weight.DemiBold))
         box.addWidget(Label("Live numbers from the eye cameras. Detection is the share of recent frames "
                             "with a pupil, blinks included; it is not accuracy.", size=13, role="muted",
                             wrap=True))
@@ -406,27 +519,93 @@ class SettingsWindow(QWidget):
         holder = QWidget()
         holder.setLayout(box)
         layout.addWidget(holder)
+        layout.addWidget(Label("Camera images stay in memory. The report contains status and measurements, "
+                               "not images, names or device IDs.", size=13, role="muted", wrap=True))
 
     # Live values -------------------------------------------------------------
 
     def _fill_status(self):
+        status = self.app.status()
         if "motion" in self.dynamic:
-            motion = self.app.head_motion()
-            self.dynamic["motion"].setText("Turn off" if motion else "Align screen")
-            self.dynamic["realign"].setVisible(bool(motion and not motion.registering and not motion.error))
+            self._fill_motion(status)
         if "accuracy" in self.dynamic:
+            self.dynamic["setup"].setEnabled(not self.app.head_motion())
+            self.dynamic["login"].setChecked(self.app.start_at_login())
+            self.dynamic["state"].setText(status["title"])
+            detail = status["detail"]
+            if status["title"] == "Tracking" and self.app.settings["show_dot"]:
+                detail += " · Keep your head still."
+            self.dynamic["detail"].setText(detail)
+            action = self.dynamic["action"]
+            command = status["action"] or ("stop_motion" if self.app.head_motion() else "pause")
+            action.setProperty("command", command)
+            action.setText(status["action_label"] or ("Use eyes only" if self.app.head_motion() else "Pause tracking"))
+            action.setVisible(not self.app.stage.active)
+            self.dynamic["fit"].setEnabled(not self.app.paused and not self.app.setup_needed and
+                                           not self.app.head_motion() and self.app.assignment_confirmed())
             error = self.app.fit_error()
             self.dynamic["accuracy"].set(f"{error:.1f} px" if error is not None else "Unavailable",
                                          "info" if error is not None else "neutral")
         for role, (device, badge) in self.dynamic.get("cameras", {}).items():
             text, status, color = self.app.camera_row(role)
-            device.setText(text)
+            device.setToolTip(text)
+            device.setText(text.partition(" · ")[2])
             badge.set(status, color)
+
+    def _fill_motion(self, status):
+        app = self.app
+        motion = app.head_motion()
+        start, retry, recover = (self.dynamic[key] for key in ("motion", "realign", "recover"))
+        mode = self.dynamic["mode"]
+        enabled = (not motion and not app.paused and app.camera_settings and not app.setup_needed
+                   and app.controller.connection_state == "connected" and app.setup_window is None)
+        mode.setEnabled(bool(enabled))
+        with QSignalBlocker(mode):
+            mode.setCurrentIndex(mode.findData(app.eye_mode()))
+        for control in self.dynamic["eye_actions"]:
+            control.setEnabled(bool(enabled))
+        command = None
+        if motion:
+            hint = app.motion_problem() or ("Checking the main screen…" if app.alignment else
+                                            "Main screen only. Pointer actions are off. Keep all four edges in view.")
+        elif status["action"]:
+            hint = status["detail"]
+            command = status["action"], status["action_label"]
+        elif app.camera_row("world")[1] == "Not found":
+            hint = "The front camera is missing from this setup. Connect all three cameras first."
+            command = "setup", "Open setup"
+        elif not app.settings["show_dot"]:
+            hint = "Show the gaze dot before starting a preview."
+            command = "toggle_dot", "Show gaze dot"
+        elif app.setup_window:
+            hint = "Finish setup before starting a preview."
+        else:
+            hint = ("Opens the front camera for this session. Face the whole main screen and follow the dot. "
+                    "Pointer actions stay off.")
+        self.dynamic["hint"].setText(hint)
+        self.dynamic["refit"].setVisible(bool(enabled and status["action"] == "restore_mode"))
+        recover.setVisible(bool(command))
+        if command:
+            recover.setProperty("command", command[0])
+            recover.setText(command[1])
+        retry.setVisible(bool(motion and not app.alignment))
+        retry.setEnabled(not (motion and motion.error and motion.thread.is_alive()))
+        retry.setText("Try again" if app.motion_problem() else "Check again")
+        start.setVisible(not command)
+        start.setEnabled(bool(motion or enabled and app.has_mapping()))
+        start.setText("Use eyes only" if motion else "Start preview")
+        start.setProperty("stopping", bool(motion))
+        kind = "normal" if motion else "accent"
+        if start.property("kind") != kind:
+            start.setProperty("kind", kind)
+            start.style().unpolish(start)
+            start.style().polish(start)
 
     def _fill_diagnostics(self):
         grid = self.dynamic.get("diag")
         if grid is None:
             return
+        self.dynamic["summary"].setText(f"Gaze dot: {self.app.dot_summary()}\n{self.app.status()['detail']}")
         rows = self.app.diagnostics()
         for row, (name, left, right) in enumerate(rows, start=1):
             for column, text in enumerate((name, left, right)):
@@ -439,4 +618,4 @@ class SettingsWindow(QWidget):
 
     def _copy(self):
         QApplication.clipboard().setText(self.app.report_text())
-        self.dynamic["copied"].setText("Copied. Numbers only, no images")
+        self.dynamic["copied"].setText("Copied without images or names.")
