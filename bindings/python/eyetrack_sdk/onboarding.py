@@ -464,15 +464,18 @@ class SetupFlow:
         elif self.step == "match":
             self._tick_match(now_ns)
         elif self.step == "fit":
-            for role, point in self._observations(now_ns):
-                self.fit.observe(role, point, now_ns)
-            self.fit_status = self.fit.status(now_ns)
+            self.update_fit(now_ns)
         elif self.step == "screen" and self.screen_phase == "running":
             phase, message = self.env.screen_fit_state()
             if phase in ("passed", "failed"):
                 self.screen_phase, self.screen_message = phase, message
                 if phase == "passed" and self.mode == "setup":
                     self.step = "done"
+
+    def update_fit(self, now_ns):
+        for role, point in self._observations(now_ns):
+            self.fit.observe(role, point, now_ns)
+        self.fit_status = self.fit.status(now_ns)
 
     def _tick_match(self, now_ns):
         if not self._force_match and self.match_phase != "matched" and self.env.assignment_confirmed():

@@ -1,0 +1,217 @@
+"""Device journeys with a temporary wearer and the synthetic rig only."""
+from dataclasses import replace
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import test_guided_setup as setup
+import test_tray_app as rig
+
+
+@unittest.skipIf(rig.QApplication is None, "PySide6 is not installed")
+class ShellRecoveryTests(unittest.TestCase):
+    shell = rig.TrayAppSimulationTests.shell
+    everyday = rig.TrayAppSimulationTests.everyday
+
+    @classmethod
+    def setUpClass(cls):
+        rig.setUpModule()
+
+    def setUp(self):
+        setup.ReturningSetupTests.setUp(self)
+
+    def test_closing_eye_views_discards_both_previews_and_the_window(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        shell = self.everyday()
+        for _ in range(3):
+            window = shell.open_setup("fit")
+            cards = window.pages["fit"]["cards"].values()
+            self.assertTrue(rig.pump(lambda: all(card.view.image for card in cards), 4))
+            destroyed = []
+            window.destroyed.connect(lambda: destroyed.append(True))
+            window.close()
+            self.assertTrue(all(card.view.image is None and card.view.view is None for card in cards))
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertEqual(destroyed, [True])
+            self.assertIsNone(shell.setup_window)
+        self.assertTrue(rig.pump(shell.can_point, 3))
+
+    def test_settings_reopen_before_deferred_deletion_and_no_profile_polling(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        shell = self.everyday()
+        first = shell.open_settings()
+        first.close()
+        second = shell.open_settings("cameras")
+        self.assertIsNot(first, second)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertIs(shell.settings_window, second)
+        self.assertTrue(second.isVisible())
+        with patch.object(rig.CalibrationStore, "_document", side_effect=AssertionError("profile poll")):
+            second.refresh()
+            self.assertEqual(second.identity.text(), self.wearer.name)
+            self.assertEqual(shell.flyout_model()["wearer_name"], self.wearer.name)
+
+    def test_recovering_the_old_layout_dismisses_only_an_automatic_prompt(self):
+        shell = self.everyday()
+        shell._next_displays = time.monotonic() + 30
+        controller = shell.controller
+        original = controller.displays
+        changed = [replace(original[0], width=original[0].width + 64)]
+        controller.update_displays(changed)
+        self.assertTrue(rig.pump(lambda: shell.setup_window is not None, 3))
+        self.assertFalse(shell.can_point())
+        controller.update_displays(original)
+        self.assertTrue(rig.pump(lambda: shell.can_point() and shell.setup_window is None, 4))
+        manual = shell.open_setup("screen")
+        controller.update_displays(changed)
+        controller.update_displays(original)
+        self.assertTrue(rig.pump(shell.can_point, 4))
+        self.assertIs(shell.setup_window, manual)
+        self.assertFalse(shell.stage.active)
+
+    def test_new_warning_replaces_a_success_screen_before_automatic_dismissal(self):
+        shell = self.everyday()
+        window = shell.open_setup("screen")
+        window.flow.screen_phase = "running"
+        now = time.monotonic_ns()
+        window.tick(now)
+        self.assertTrue(window.flow.successful)
+        shell.controller.fit_suspect = True
+        window.tick(now + 3_000_000_000)
+        self.assertFalse(window.flow.successful)
+        self.assertNotEqual(shell.screen_fit_state()[0], "passed")
+        self.assertIn("may have moved", window.pages["screen"]["message"].text())
+        self.assertFalse(shell.can_point())
+        self.assertFalse(shell.stage.active)
+
+    def test_reconnected_pair_retires_the_fault_action_before_matching(self):
+        shell = self.everyday()
+        self.world.plugged = False
+        self.assertTrue(rig.pump(lambda: shell.toast.isVisible() and
+                                 shell.controller.connection_state == "error", 4))
+        self.world.connection = lambda config: "replug-" + config.device_instance_id[-4:]
+        shell.camera_settings.read_connection = self.world.connection
+        self.world.plugged = True
+        self.assertTrue(rig.pump(lambda: shell.setup_window and
+                                 shell.setup_window.flow.match_phase == "waiting", 6))
+        self.assertFalse(shell.toast.isVisible())
+        self.assertFalse(shell.can_point())
+        self.assertIn("saved fit", shell.setup_window.pages["match"]["message"].text())
+        shell.setup_window.close()
+        shell._prompt_for_match()
+        self.assertIsNone(shell.setup_window)
+        shell.reveal()
+        self.assertEqual(shell.setup_window.flow.step, "match")
+
+    def test_missing_pupil_can_be_inspected_without_leaving_the_check_or_starting_dots(self):
+        shell = self.everyday()
+        self.world.detection["left"] = 0
+        window = shell.open_setup("screen")
+        self.assertTrue(rig.pump(lambda: "left eye" in window.note.text(), 6))
+        self.assertFalse(window.next.isEnabled())
+        window.review.click()
+        self.assertTrue(window.reviewing)
+        self.assertEqual(window.stack.currentWidget(), window.pages["fit"]["page"])
+        self.assertFalse(shell.stage.active)
+        self.world.detection["left"] = 1
+        self.assertTrue(rig.pump(window.next.isEnabled, 6))
+        window.review.click()
+        self.assertEqual(window.stack.currentWidget(), window.pages["screen"]["page"])
+        self.assertFalse(shell.stage.active)
+        self.assertTrue(all(c.view.view is None for c in window.pages["fit"]["cards"].values()))
+
+    def test_quick_check_is_opt_in_and_failure_needs_an_explicit_full_fit(self):
+        from PySide6.QtTest import QTest
+        shell = self.everyday()
+        self.assertIsNone(shell.setup_window)
+        controller = shell.controller
+        plan = SimpleNamespace(targets=10, seconds=33, check_targets=5, check_seconds=18)
+        with patch.object(controller, "fit_plan", return_value=plan, create=True):
+            settings = shell.open_settings()
+            settings.dynamic["fit"].click()
+            window = shell.setup_window
+            self.assertTrue(rig.pump(window.next.isEnabled, 5))
+            self.assertFalse(window.scope.isVisible())
+            self.assertTrue(window.method.isVisible())
+            self.assertIn("5 dots", window.note.text())
+            self.assertIn("18 seconds", window.note.text())
+            QTest.keyClick(window.method, rig.Qt.Key.Key_Right)
+            self.assertIn("10 dots", window.note.text())
+            self.assertFalse(shell.stage.active)
+            QTest.keyClick(window.method, rig.Qt.Key.Key_Left)
+            with (patch.object(controller, "run") as run, patch.object(shell, "has_mapping", return_value=False),
+                  patch.object(shell, "screen_fit_state", return_value=("running", None))):
+                window.next.click()
+                run.assert_called_once_with("calibrate", world=False, scope="main", check=True)
+            controller._full_retry = controller.fit_suspect = True
+            with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
+                shell.stage.close()
+                window.tick(time.monotonic_ns())
+            self.assertFalse(window.quick_check)
+            self.assertFalse(window.method.isVisible())
+            self.assertEqual(window.next.text(), "Start full fit")
+            self.assertFalse(shell.stage.active)
+            self.assertFalse(shell.can_point())
+
+    def test_saved_scope_switch_rechecks_at_click_and_never_starts_an_unrequested_fit(self):
+        from PySide6.QtTest import QTest
+        from eyetrack_sdk.app_controller import CommandError
+        shell = self.everyday()
+        controller = shell.controller
+        first = controller.displays[0]
+        second = replace(first, identity="other", left=first.width, primary=False)
+        plan = SimpleNamespace(targets=21, seconds=76, check_targets=None, check_seconds=None)
+        with (patch.object(controller, "displays", (first, second)),
+              patch.object(type(controller), "fit_scope", "main", create=True),
+              patch.object(type(controller), "fit_displays", (first,), create=True),
+              patch.object(controller, "fit_plan", return_value=plan, create=True),
+              patch.object(controller, "can_use_saved_fit", return_value=True, create=True) as lookup,
+              patch.object(controller, "run", side_effect=CommandError("Connection changed")) as run):
+            window = shell.open_setup("screen")
+            QTest.keyClick(window.scope, rig.Qt.Key.Key_Right)
+            self.assertEqual(window.next.text(), "Use saved fit")
+            self.assertIn("Main screen only", window.note.text())
+            window.tick(time.monotonic_ns())
+            lookup.assert_called_once_with("all")
+            lookup.side_effect = [True, False]
+            window.next.click()
+            run.assert_called_once_with("use_saved_fit", scope="all")
+            self.assertIs(shell.setup_window, window)
+            self.assertIn("Connection changed", window.pages["screen"]["message"].text())
+            self.assertFalse(window.using_saved)
+            self.assertFalse(shell.stage.active)
+
+
+@unittest.skipIf(rig.QApplication is None, "PySide6 is not installed")
+class ScopeTests(unittest.TestCase):
+    def test_first_run_keyboard_scope_precedes_camera_consent(self):
+        from PySide6.QtTest import QTest
+        setup.GuidedSetupTests.setUp(self)
+        shell = self.shell
+        controller = shell.controller
+        first = controller.displays[0]
+        second = replace(first, identity="other", left=first.width, primary=False)
+
+        def plan(scope, *, check):
+            self.assertFalse(check)
+            return SimpleNamespace(targets=21 if scope == "all" else 10, seconds=72 if scope == "all" else 35,
+                                   check_targets=None, check_seconds=None)
+
+        with patch.object(controller, "fit_plan", side_effect=plan, create=True), \
+                patch.object(type(controller), "fit_scope", "main", create=True):
+            controller.update_displays([first, second])
+            self.window.resize(544, 360)
+            self.window.tick(time.monotonic_ns())
+            self.app.processEvents()
+            self.assertTrue(self.window.scope.isVisible())
+            self.assertIn("10 dots", self.window.note.text())
+            self.assertEqual(self.window.scroll.horizontalScrollBar().maximum(), 0)
+            QTest.keyClick(self.window.scope, rig.Qt.Key.Key_Right)
+            self.assertIn("21 dots", self.window.note.text())
+            self.assertIn("72 seconds", self.window.note.text())
+            self.assertIsNone(controller.runtime)
+            QTest.keyClick(self.window.scope, rig.Qt.Key.Key_Return)
+            self.assertEqual(self.flow.step, "match")
+            self.assertEqual(self.window.fit_scope, "all")
+            self.assertFalse(shell.stage.active)

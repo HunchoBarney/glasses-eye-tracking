@@ -15,6 +15,8 @@ def tray_status(ctx):
     Returns title, color (success, warning, danger, info, neutral), detail
     and an optional (action, label) fix."""
     def result(title, color, detail, action=None):
+        if ctx.get("coverage") and title == "Tracking":
+            detail = f"{detail} · {ctx['coverage']}"
         return {"title": title, "color": color, "detail": detail,
                 "action": action[0] if action else None, "action_label": action[1] if action else None}
 
@@ -41,13 +43,13 @@ def tray_status(ctx):
     if connection in ("starting", "stopping", "stopped"):
         return result("Connecting", "neutral", "Opening the eye cameras")
     if not ctx.get("confirmed", True):
-        return result("Match your eyes", "info", "Check which camera sees your left eye.",
+        return result("Match your eyes", "info", "Choose the picture of your closed left eye.",
                       ("match", "Match eyes"))
     if ctx.get("calibrating"):
-        return result("Fitting to screen", "info", "Look at each dot until it fills. Esc stops")
+        title = "Checking your fit" if ctx.get("checking_fit") else "Fitting to screen"
+        return result(title, "info", "Look at each dot until it fills. Esc stops")
     if ctx.get("fit_suspect"):
-        dots = "up to 10 dots" if ctx.get("single_screen") else "the dots"
-        return result("Check your fit", "warning", f"The glasses may have moved. Settle them, then follow {dots}.",
+        return result("Check your fit", "warning", "The glasses may have moved. Settle them, then check the dot.",
                       ("fit_screen", "Check with dots"))
     if ctx.get("other_mode"):
         mode = ctx["other_mode"]
