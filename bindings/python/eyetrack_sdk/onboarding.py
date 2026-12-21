@@ -1,5 +1,5 @@
-"""First-run logic without widgets: find the cameras, match the eyes by a
-wink, check the fit, and step through setup.
+"""First-run logic without widgets: find the cameras, confirm the left
+picture, check the fit, and step through setup.
 
 Nothing here opens a camera. Camera discovery reads only the enumeration list,
 which never activates a feed. The OBSBOT is excluded by name before anything
@@ -14,11 +14,11 @@ from pathlib import Path
 
 from . import Orientation
 from .app_controller import _Steady
-from .camera_settings import _atomic_json
+from .camera_settings import _atomic_json, excluded
 
 EYE_ROLES = ("right_eye", "left_eye")
 SIDES = {"right_eye": "right", "left_eye": "left"}
-EXCLUDED_CAMERAS = ("obsbot",)
+RIG_FAMILIES = {"vid_32e4&pid_9230", "vid_0c45&pid_6366"}
 # This rig's mounted transforms, confirmed by the owner: right eye upright,
 # left eye and scene camera turned 180 degrees. An existing profile wins.
 RIG_ORIENTATIONS = {"right_eye": Orientation.IDENTITY, "left_eye": Orientation.ROTATE_180,
@@ -40,9 +40,8 @@ def _family(device_id, name=None):
     return tuple(parts[:2]) if len(parts) >= 2 and parts[0] == "usb" else ((name or "").casefold(),)
 
 
-def excluded(camera):
-    text = f"{camera.name} {camera.device_id}".casefold()
-    return any(word in text for word in EXCLUDED_CAMERAS)
+def _rig_product(family):
+    return family[1].split("&mi_")[0] if family[0] == "usb" and len(family) == 2 else None
 
 
 @dataclass(frozen=True)
@@ -51,6 +50,9 @@ class CameraPlan:
     world: object = None
     problem: str | None = None
     from_profile: bool = False
+    detected: int = 0
+    scene_changed: bool = False
+    missing_scene: object = None
 
     @property
     def found(self):
@@ -64,43 +66,59 @@ TOO_MANY_PAIRS = "More than two matching cameras are plugged in"
 def plan_cameras(cameras, saved=None):
     """Pick the two eye cameras and the scene camera from an enumeration.
 
-    A saved profile whose eye cameras are all present is kept as it is. Else
-    the eyes are the only pair of cameras with the same USB vendor and
-    product; which one is left is decided later by the wink, never here.
+    The order of a new pair is provisional. Only the wearer can assign
+    sides. Never treat an unrelated leftover webcam as the scene camera.
     """
     candidates = [camera for camera in cameras if not excluded(camera)]
     by_id = {_key(camera.device_id): camera for camera in candidates}
+    configs = {config.role: config for config in saved or ()}
+    scene = configs.get("world")
+    world = by_id.get(_key(scene.device_instance_id)) if scene else None
+
+    def pair(eyes, from_profile=False):
+        products = {_rig_product(camera_family(camera)) for camera in eyes}
+        compatible = [camera for camera in candidates if camera not in eyes and
+                      products | {_rig_product(camera_family(camera))} == RIG_FAMILIES]
+        replacement = None
+        if not world and len(products) == 1 and len(compatible) == 1:
+            if not scene or camera_family(compatible[0]) == _family(scene.device_instance_id):
+                replacement = compatible[0]
+        return CameraPlan(eyes, world or replacement, from_profile=from_profile,
+                          detected=2, scene_changed=replacement is not None and from_profile,
+                          missing_scene=scene if not world and not replacement else None)
+
     if saved:
-        configs = {config.role: config for config in saved}
         eyes = tuple(by_id.get(_key(configs[role].device_instance_id)) for role in EYE_ROLES
                      if role in configs)
         if len(eyes) == 2 and all(eyes):
-            world = configs.get("world")
-            return CameraPlan(eyes, by_id.get(_key(world.device_instance_id)) if world else None,
-                              from_profile=True)
+            return pair(eyes, from_profile=True)
         families = {_family(config.device_instance_id) for config in saved if config.role in EYE_ROLES}
-        candidates = [camera for camera in candidates if camera_family(camera) in families]
+        eligible = [camera for camera in candidates if camera_family(camera) in families and camera != world]
+    else:
+        eligible = candidates
     groups = {}
-    for camera in candidates:
+    for camera in eligible:
         groups.setdefault(camera_family(camera), []).append(camera)
     pairs = [group for group in groups.values() if len(group) == 2]
-    if len(pairs) > 1:
-        same_name = [group for group in pairs if group[0].name == group[1].name]
-        pairs = same_name if len(same_name) == 1 else pairs
-    if any(len(group) > 2 for group in groups.values()):
+    if not saved:
+        pairs = [group for group in pairs if _rig_product(camera_family(group[0])) in RIG_FAMILIES or
+                 group[0].name == group[1].name]
+    if any(len(group) > 2 for group in groups.values()) or len(pairs) > 1:
         return CameraPlan(problem=TOO_MANY_PAIRS)
+    if not saved:
+        pairs = [group for group in pairs if _rig_product(camera_family(group[0])) in RIG_FAMILIES]
     if not pairs:
-        return CameraPlan(problem=NO_EYE_CAMERAS)
-    if len(pairs) > 1:
-        return CameraPlan(problem=TOO_MANY_PAIRS)
+        detected = sum(1 for camera in eligible if saved or _rig_product(camera_family(camera)) in RIG_FAMILIES)
+        return CameraPlan(problem=NO_EYE_CAMERAS, detected=detected)
     eyes = tuple(sorted(pairs[0], key=lambda camera: _key(camera.device_id)))
-    rest = [camera for camera in candidates if camera not in eyes]
-    return CameraPlan(eyes, rest[0] if len(rest) == 1 else None)
+    if _key(eyes[0].device_id) == _key(eyes[1].device_id):
+        return CameraPlan(problem=TOO_MANY_PAIRS)
+    return pair(eyes)
 
 
 def write_profile(path, plan, platform="windows", saved=None):
     """Save the plan as a schema 3 camera profile. The first eye is a
-    provisional right eye until the wink says otherwise."""
+    provisional right eye until the wearer confirms the pictures."""
     previous = {config.role: config for config in saved or ()}
     cameras = []
     for role, camera in ((*zip(EYE_ROLES, plan.eyes),) + ((("world", plan.world),) if plan.world else ())):
@@ -108,8 +126,17 @@ def write_profile(path, plan, platform="windows", saved=None):
         orientation = old.orientation if old else RIG_ORIENTATIONS[role]
         entry = {"role": role, "device_instance_id": camera.device_id,
                  "orientation": Orientation(orientation).name.lower()}
-        if old and old.intrinsics is not None and _key(old.device_instance_id) == _key(camera.device_id):
-            entry["intrinsics"] = asdict(old.intrinsics)
+        sensor = next((config for config in previous.values()
+                       if _key(config.device_instance_id) == _key(camera.device_id)), None)
+        if sensor and sensor.intrinsics is not None:
+            entry["intrinsics"] = asdict(sensor.intrinsics)
+        cameras.append(entry)
+    if plan.missing_scene:
+        scene = plan.missing_scene
+        entry = {"role": "world", "device_instance_id": scene.device_instance_id,
+                 "orientation": scene.orientation.name.lower()}
+        if scene.intrinsics is not None:
+            entry["intrinsics"] = asdict(scene.intrinsics)
         cameras.append(entry)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,9 +144,7 @@ def write_profile(path, plan, platform="windows", saved=None):
 
 
 class WinkMatcher:
-    """Which camera is the left eye? Ask the wearer to close the left eye: the
-    stream that loses its pupil for WINK_NS while the other keeps tracking is
-    the left eye. A blink (both lost) decides nothing."""
+    """A one-sided gap can help check a picture selection, never assign a side."""
     WINK_NS = 500_000_000
     BASELINE_NS = 1_500_000_000
     OTHER_TRACKED = 0.8
@@ -148,7 +173,7 @@ class WinkMatcher:
         return any(tracked and now_ns - stamp <= within_ns for stamp, tracked in self.samples[role])
 
     def closed_eye(self, now_ns):
-        """The role whose eye closed, or None while undecided."""
+        """The stream with sustained pupil loss, not proof of a wink."""
         if any(not rows or now_ns - rows[-1][0] > self.MAX_GAP_NS for rows in self.samples.values()):
             return None
         for role in EYE_ROLES:
@@ -248,7 +273,7 @@ class EyeFit:
     def status(self, now_ns):
         rate = self.rate(now_ns)
         place, point = self._where(now_ns)
-        good = self.good.value and place != "none"
+        good = self.good.value and place == "in" and now_ns - self.last_point_ns <= 250_000_000
         if good:
             candidate = ("Clear view", "success")
         else:
@@ -257,7 +282,7 @@ class EyeFit:
                          "far": ("Pupil near the edge", "danger"),
                          "near": ("Almost there", "warning"),
                          "in": ("Almost there", "warning")}[place]
-        if self.label is None or good:
+        if self.label is None or good or self.label[1] == "success":
             self.label = candidate
         elif candidate != self.label:
             if candidate != self._candidate:
@@ -274,10 +299,10 @@ class EyeFit:
 
     def guide(self, good, place, point):
         side = self.side
-        if good and self.covered:
-            return "check", "All directions checked"
         if good:
-            return "eye", f"Look toward the gaps in the ring · {self.sectors} of {SECTORS}"
+            return "check", "Pupil inside the box"
+        if place == "in":
+            return "eye", "Look straight ahead for a moment."
         if point is None:
             return "eye", f"Check the {side} camera view. Click the pupil if you can see it."
         centre = ((BOX[0] + BOX[2]) / 2, (BOX[1] + BOX[3]) / 2)
@@ -294,9 +319,9 @@ class EyeFit:
 
 
 class FitCheck:
-    """Both eyes. Continue unlocks once both have been seen in all eight
-    directions and detection has held at or above CONFIDENCE for HOLD_NS."""
+    """Steady detection with both pupils inside the boxes, not a gaze test."""
     CONFIDENCE = 0.75
+    SETTLE_NS = 350_000_000
     HOLD_NS = 2_000_000_000
 
     def __init__(self):
@@ -308,24 +333,27 @@ class FitCheck:
 
     def status(self, now_ns):
         eyes = {role: fit.status(now_ns) for role, fit in self.eyes.items()}
-        confident = all(fit.rate(now_ns, 1_000_000_000) >= self.CONFIDENCE and
+        confident = all(eyes[role]["box"] == "success" and
+                        fit.rate(now_ns, 1_000_000_000) >= self.CONFIDENCE and
                         fit.last_point_ns is not None and now_ns - fit.last_point_ns <= 250_000_000
-                        for fit in self.eyes.values())
+                        for role, fit in self.eyes.items())
         if not confident:
             self._confident_since = None
         elif self._confident_since is None:
             self._confident_since = now_ns
-        held = self._confident_since is not None and now_ns - self._confident_since >= self.HOLD_NS
+        elapsed = now_ns - self._confident_since if self._confident_since is not None else 0
+        held = elapsed >= self.HOLD_NS
         covered = all(eye["covered"] for eye in eyes.values())
         both_good = all(eye["box"] == "success" for eye in eyes.values())
         heading, lead = (
-            ("Both eyes look good", "Keep your head still. Follow each dot until it fills. Esc stops the screen fit.")
-            if covered and held else
-            ("Look around the screen", "Keep your head still. Look toward the gaps in each ring to check your view.")
+            ("Both eyes look good", "Both cameras can see your pupils. This checks the view, not where you look.")
+            if both_good and held else
+            ("Look straight ahead", "Keep your head still while we check both eyes.")
             if both_good else
             ("Get each pupil inside its box", "Adjust each camera arm until its box turns green. "
              "Click the pupil if the outline is on something else."))
         return {"eyes": eyes, "ready": covered and held, "steady": both_good and held,
+                "both_visible": elapsed >= self.SETTLE_NS,
                 "heading": heading, "lead": lead}
 
 
@@ -339,17 +367,18 @@ class SetupFlow:
     env (cameras, runtime, wearer store), so the flow runs in tests unchanged.
 
     mode "setup" walks every step; "fit" is the tray's Check fit; "match"
-    re-runs the wink; "screen" re-runs Fit to screen.
+    rechecks the pictures; "screen" re-runs Fit to screen.
     """
     POLL_NS = 1_000_000_000
     MATCHED_NS = 1_200_000_000
-    HINT_NS = 5_000_000_000
+    COUNTDOWN_NS = 3_000_000_000
 
     def __init__(self, env, *, mode="setup", name=""):
         self.env, self.mode = env, mode
         self.steps = {"setup": STEPS, "fit": ("fit",), "match": ("match",), "screen": ("screen",)}[mode]
         self.step = self.steps[0]
         self.name, self.name_error = name, None
+        self.default_name = env.default_wearer_name() if not name else name
         self.plan, self._polled_ns = None, None
         self.matcher, self.fit = WinkMatcher(), FitCheck()
         self.match_phase, self._phase_ns = "starting", None
@@ -361,6 +390,10 @@ class SetupFlow:
         self._force_match = False
         self.match_skipped = False
         self.pending_swap = None
+        self.return_to = None
+        self.auto_start = mode == "setup"
+        self.ready_since = None
+        self.successful = False
         if self.step == "match":
             self._enter_match(force=True)
 
@@ -371,7 +404,7 @@ class SetupFlow:
     @property
     def can_continue(self):
         if self.step == "connect":
-            return self.plan is not None and self.plan.found and bool(self.name.strip())
+            return self.plan is not None and self.plan.found
         if self.step == "match":
             return self.match_phase == "matched"
         if self.step == "fit":
@@ -381,15 +414,28 @@ class SetupFlow:
         return True
 
     def set_name(self, name):
-        self.name, self.name_error = name, None
+        self.name, self.name_error, self.error = name, None, None
 
     def proceed_from_profile(self):
         self._enter_match()
+
+    def recover_identity(self):
+        self.return_to = self.step
+        self.ready_since = None
+        self._enter_match(force=True)
+
+    def reconnect_pair(self, plan):
+        self.reset_camera_evidence()
+        self.mode, self.steps, self.step = "setup", STEPS, "connect"
+        self.screen_phase, self.return_to = "intro", None
+        self.plan, self._polled_ns = plan, None
+        self.error = "The camera connections changed. Start to check the new pair."
 
     def reset_camera_evidence(self, *, restarting_swap=False):
         self.matcher.reset()
         self._sequences.clear()
         self.fit, self.fit_status = FitCheck(), None
+        self.ready_since = None
         if self.step == "match" and not (restarting_swap and self.match_phase == "swapping"):
             self._enter_match(force=self._force_match)
 
@@ -402,6 +448,7 @@ class SetupFlow:
 
     def _enter_match(self, force=False):
         self.step, self.match_phase, self._phase_ns = "match", "starting", None
+        self.match_skipped = False
         self.matcher.reset()
         self._sequences.clear()
         self.pending_swap = None
@@ -433,8 +480,8 @@ class SetupFlow:
             self._advance()
             return
         if self.match_phase == "matched":
-            if self.mode == "setup" and now_ns - self._phase_ns >= self.MATCHED_NS:
-                self._advance()
+            if now_ns - self._phase_ns >= self.MATCHED_NS:
+                self.proceed()
             return
         if not self.env.views_ready():
             if self.match_phase == "waiting":
@@ -445,7 +492,7 @@ class SetupFlow:
         if self.match_phase == "swapping":
             if self.pending_swap is not None and not self.env.swap_matches(self.pending_swap):
                 self._enter_match(force=True)
-                self.error = "The cameras changed. Open both eyes, then wink again."
+                self.error = "We couldn’t verify the new connection. Choose your left picture again."
                 return
             self._confirm(now_ns)
             return
@@ -453,9 +500,6 @@ class SetupFlow:
             self.match_phase, self._phase_ns = "waiting", now_ns
         for role, point in self._observations(now_ns):
             self.matcher.observe(role, point is not None, now_ns)
-        closed = self.matcher.closed_eye(now_ns)
-        if closed:
-            self.match_left(closed, now_ns)
 
     def match_left(self, role, now_ns):
         if self.match_phase != "waiting" or not self.env.views_ready():
@@ -478,14 +522,26 @@ class SetupFlow:
         self.error = self.pending_swap = None
         self.match_phase, self._phase_ns = "matched", now_ns
 
-    @property
-    def match_hint(self):
-        return self.match_phase == "waiting" and self._phase_ns is not None
-
-    def hint_due(self, now_ns):
-        return self.match_hint and now_ns - self._phase_ns >= self.HINT_NS
-
     def _advance(self):
+        if self.step == "match":
+            if self.return_to:
+                self.step, self.return_to = self.return_to, None
+                if self.step == "fit" and self.mode == "fit" and not self.env.has_mapping():
+                    self.mode, self.steps = "match", ("match", "fit", "screen")
+            elif self.mode == "match":
+                if self.env.fit_suspect():
+                    self.steps = ("match", "screen")
+                    self.step = "screen"
+                    return
+                if self.env.has_mapping():
+                    self.finished = self.successful = True
+                    return
+                self.steps = ("match", "fit", "screen")
+                self.step = "fit"
+            else:
+                self.step = "fit"
+            self.fit, self.fit_status, self._sequences = FitCheck(), None, {}
+            return
         position = self.steps.index(self.step)
         if position + 1 >= len(self.steps):
             self.finished = True
@@ -501,7 +557,7 @@ class SetupFlow:
         to screen fit; the full sweep is optional, never the screen checks."""
         if self.step == "connect":
             try:
-                self.name = self.env.wearer_name(self.name)
+                self.name = self.env.wearer_name(self.name.strip() or self.default_name)
             except ValueError as error:
                 self.name_error = str(error)
                 return
@@ -514,9 +570,14 @@ class SetupFlow:
             return
         self._advance()
         if self.finished:
+            self.successful = True
             self.env.finish()
 
     def back(self):
+        self.ready_since = None
+        self.auto_start = False
+        if self.return_to:
+            return
         position = self.steps.index(self.step)
         if position == 0:
             return
@@ -535,7 +596,7 @@ class SetupFlow:
     def start_screen_fit(self):
         try:
             self.env.start_screen_fit()
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, OSError) as error:
             self.screen_phase, self.screen_message = "failed", str(error)
             return
         self.screen_phase, self.screen_message = "running", None
