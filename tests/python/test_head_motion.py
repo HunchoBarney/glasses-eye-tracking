@@ -5,16 +5,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from eyetrack_sdk import Orientation
 from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
 from eyetrack_sdk.samples import SourceKind
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from head_motion_bench import DISPLAY, Scene, eyes, fit, timestamp, trial
+from head_motion_bench import DISPLAY, FRAME, Scene, eyes, fit, screen_corners, timestamp, trial
 
 
 class ScreenTests(unittest.TestCase):
@@ -39,6 +41,98 @@ class ScreenTests(unittest.TestCase):
         for n, case in enumerate(("eyes", "scroll", "video")):
             gray = scene_image(scene.render(case, .22, n), Orientation.IDENTITY)
             self.assertIsNone(tracker.read(gray, n, registering=True))
+
+    def test_alignment_recovers_active_surface_not_rounded_marker_corners(self):
+        tracker, scene = ScreenTracker(), Scene(93)
+        panel = np.float32([[0, 0], [986, 0], [986, 579], [0, 579]])
+        surface = np.float32([[[13, 13], [973, 13], [973, 553], [13, 553]]]) - .5
+        errors = []
+        for n in range(16):
+            frame = scene.render("both", n/8, n*FRAME, True)
+            quad = tracker.read(scene_image(frame, Orientation.IDENTITY), n*FRAME, registering=True)
+            self.assertIsNotNone(quad)
+            transform = cv2.getPerspectiveTransform(panel, screen_corners("both", n/8))
+            expected = (cv2.perspectiveTransform(surface, transform)[0] + .5)*.75 - .5
+            errors.append(np.max(np.abs(quad - expected)))
+        self.assertLess(np.mean(errors), .4)
+
+    def test_three_sides_follow_motion_but_only_two_full_frames_resume(self):
+        scene = Scene(91)
+        tracker = ScreenTracker()
+        for n in range(30):
+            gray = scene_image(scene.render("partial", n/30, n*FRAME, n == 0), Orientation.IDENTITY)
+            quad = tracker.read(gray, n*FRAME, registering=n == 0)
+            if 10 <= n <= 28:
+                self.assertIsNone(quad, n)
+            else:
+                self.assertIsNotNone(quad, n)
+        np.testing.assert_allclose(tracker.rim, .75*screen_corners("partial", 29/30), atol=1)
+
+    def test_partial_continuity_is_bounded_and_cannot_survive_a_second_lost_edge(self):
+        scene = Scene()
+        tagged = scene_image(scene.render("still", 0, 1, True), Orientation.IDENTITY)
+        whole = scene_image(scene.render("still", 0, 2), Orientation.IDENTITY)
+        partial = whole.copy()
+        partial[120:190, 310:650] = 110
+        for interruption in ("second side", "camera stall", "too long"):
+            with self.subTest(interruption=interruption):
+                tracker = ScreenTracker()
+                self.assertIsNotNone(tracker.read(tagged, 0, registering=True))
+                stop = 33 if interruption == "too long" else 13
+                for n in range(1, stop):
+                    self.assertIsNone(tracker.read(partial, n*FRAME, registering=False))
+                if interruption == "second side":
+                    self.assertIsNone(tracker.read(np.zeros_like(whole), stop*FRAME, registering=False))
+                first = stop + (2 if interruption == "camera stall" else 1)
+                for n in range(first, stop+6):
+                    self.assertIsNone(tracker.read(whole, n*FRAME, registering=False))
+                self.assertIn("Screen lock lost", tracker.problem)
+                self.assertIsNotNone(tracker.read(tagged, (stop+6)*FRAME, registering=True))
+
+    def test_brief_cover_at_reversal_does_not_require_another_alignment(self):
+        scene = Scene(77)
+        tracker = ScreenTracker()
+        for n in range(18):
+            gray = scene_image(scene.render("reverse", n/30, n*FRAME, n == 0), Orientation.IDENTITY)
+            quad = tracker.read(gray, n*FRAME, registering=n == 0)
+            if 10 <= n <= 16:
+                self.assertIsNone(quad, n)
+        self.assertIsNotNone(quad)
+        np.testing.assert_allclose(tracker.rim, .75*screen_corners("reverse", 17/30), atol=1)
+
+    def test_neighbor_content_is_not_the_primary_rim(self):
+        scene = Scene()
+        tracker = ScreenTracker()
+        gray = scene_image(scene.render("touching", 0, 0, True), Orientation.IDENTITY)
+        self.assertIsNone(tracker.read(gray, 0, registering=True))
+        gray = scene_image(scene.render("adjacent", 0, 0, True), Orientation.IDENTITY)
+        self.assertIsNotNone(tracker.read(gray, 0, registering=True))
+        for n in range(1, 8):
+            gray = scene_image(scene.render("adjacent", n/30, n*FRAME), Orientation.IDENTITY)
+            self.assertIsNotNone(tracker.read(gray, n*FRAME, registering=False))
+            np.testing.assert_allclose(tracker.rim, .75*screen_corners("adjacent", n/30), atol=1)
+
+    def test_neighbor_cannot_replace_an_occluded_side(self):
+        scene = Scene()
+        tracker = ScreenTracker()
+        tagged = scene_image(scene.render("still", 0, 0, True), Orientation.IDENTITY)
+        self.assertIsNotNone(tracker.read(tagged, 0, registering=True))
+        covered = scene_image(scene.render("still", 0, 1), Orientation.IDENTITY)
+        covered[175:410, 680:760] = 110
+        for n in range(1, 16):
+            self.assertIsNone(tracker.read(covered, n*FRAME, registering=False))
+        touching = scene_image(scene.render("touching", 0, 2), Orientation.IDENTITY)
+        for n in range(16, 19):
+            self.assertIsNone(tracker.read(touching, n*FRAME, registering=False))
+
+    def test_gap_without_frames_needs_confirmation_too(self):
+        scene = Scene()
+        tracker = ScreenTracker()
+        tagged = scene_image(scene.render("still", 0, 0, True), Orientation.IDENTITY)
+        whole = scene_image(scene.render("still", 0, 1), Orientation.IDENTITY)
+        self.assertIsNotNone(tracker.read(tagged, 0, registering=True))
+        self.assertIsNone(tracker.read(whole, 4*FRAME, registering=False))
+        self.assertIsNotNone(tracker.read(whole, 5*FRAME, registering=False))
 
     def test_motion_reduces_error_on_independently_rendered_fixation(self):
         for case in ("turn", "nod"):
@@ -120,6 +214,77 @@ class MotionTests(unittest.TestCase):
         result = self.motion.correct(pred, self.now)
         self.assertAlmostEqual(result[0][0][0], .5, places=5)
         self.assertAlmostEqual(result[1][0][0], .5 + 20/480, places=5)
+
+    def test_exact_matches_do_not_inherit_age_from_an_unused_pose(self):
+        self.motion.observe(self.quad - [8, 0], timestamp(self.now.value_ns - 32_000_000), self.now)
+        self.motion.observe(self.quad, self.now, self.now)
+        sample = self.session.estimate(self.pair, self.now)
+        self.assertTrue(sample.valid)
+        self.assertEqual(sample.sample_time, self.now)
+
+    def waiting_runtime(self):
+        runtime = SimpleNamespace(session=self.session, generation=1, dot=Mock(),
+                                  assignment_confirmed=True, stop_event=Mock())
+        runtime.stop_event.is_set.return_value = False
+        self.motion.observe(self.quad, timestamp(self.now.value_ns - 32_000_000), self.now)
+        signature = TrackingRuntime._submit_gaze(runtime, self.pair, self.now, None)
+        self.assertFalse(runtime.dot.submit.call_args.args[0].valid)
+        runtime.dot.submit.reset_mock()
+        return runtime, signature
+
+    def test_scene_wake_retries_only_the_skew_rejection_once_with_original_eye_times(self):
+        runtime, signature = self.waiting_runtime()
+        for _ in range(5):
+            TrackingRuntime._submit_gaze(runtime, self.pair, self.now, signature)
+        self.motion.observe(self.quad, timestamp(self.now.value_ns - 27_000_000), self.now)
+        TrackingRuntime._submit_gaze(runtime, self.pair, self.now, signature)
+        runtime.dot.submit.assert_not_called()
+        for ms in (0, 7, 18, 32):
+            stamp = timestamp(self.now.value_ns + ms*1_000_000)
+            now = timestamp(stamp.value_ns + 5_000_000)
+            self.motion.observe(self.quad, stamp, now)
+            TrackingRuntime._submit_gaze(runtime, self.pair, now, signature)
+        runtime.dot.submit.assert_called_once()
+        sample = runtime.dot.submit.call_args.args[0]
+        self.assertTrue(sample.valid)
+        self.assertEqual(sample.sample_time, self.now)
+        self.assertEqual(self.motion.sample_pose, self.now)
+
+    def test_scene_wake_cannot_add_repeated_alignment_holds(self):
+        self.motion.realign()
+        self.motion.index = 3
+        self.motion.presented = self.now.value_ns - 1_000_000_000
+        runtime, signature = self.waiting_runtime()
+        for n in range(10):
+            now = timestamp(self.now.value_ns + n*4_000_000)
+            self.motion.observe(self.quad, now, now)
+            TrackingRuntime._submit_gaze(runtime, self.pair, now, signature)
+        runtime.dot.submit.assert_called_once()
+        self.assertEqual(self.motion.hold, [self.now.value_ns])
+
+    def test_scene_wake_cannot_replay_across_loss_cancellation_or_staleness(self):
+        for case in ("loss", "realign", "stop", "unconfirmed", "stale", "changed time"):
+            with self.subTest(case=case):
+                self.motion = HeadMotion([DISPLAY], (0, 0))
+                self.motion.reference, self.motion.registering = self.quad, False
+                self.session.set_motion(self.motion)
+                runtime, signature = self.waiting_runtime()
+                now, pair = self.now, self.pair
+                if case == "loss":
+                    self.motion.observe(None, now, now)
+                elif case == "realign":
+                    self.motion.realign()
+                elif case == "stop":
+                    self.motion.stop.set()
+                elif case == "unconfirmed":
+                    runtime.assignment_confirmed = False
+                elif case == "stale":
+                    now = timestamp(self.now.value_ns + 110_000_000)
+                elif case == "changed time":
+                    pair = [replace(eye, timestamp=timestamp(now.value_ns-1)) for eye in pair]
+                self.motion.observe(self.quad, now, now)
+                TrackingRuntime._submit_gaze(runtime, pair, now, signature)
+                runtime.dot.submit.assert_not_called()
 
     def test_unilateral_shift_missing_eye_and_neighbor_screen_have_no_authority(self):
         self.motion.observe(self.quad, self.now, self.now)

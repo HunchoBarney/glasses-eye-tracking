@@ -38,6 +38,7 @@ class HeadMotion:
         self.hold = []
         self.fresh = False
         self.sample_pose = None
+        self.pending_pair = None
 
     @property
     def target(self):
@@ -97,8 +98,10 @@ class HeadMotion:
                             or m.origin_kind != m.source_kind):
                         raise ValueError("Unexpected scene source")
                     registering = self.registering
-                    quad = tracker.read(scene_image(frame, config.orientation),
-                                        m.received_time.value_ns, registering=registering)
+                    gray = scene_image(frame, config.orientation)
+                    del frame
+                    quad = tracker.read(gray, m.received_time.value_ns, registering=registering)
+                    del gray
                     with runtime.lock:
                         if runtime.session.motion is not self or not runtime.assignment_confirmed:
                             return
@@ -129,6 +132,7 @@ class HeadMotion:
 
     def realign(self):
         self.registering = True
+        self.pending_pair = None
         self.presented = None
         self.hold.clear()
         self.poses.clear()
@@ -141,6 +145,7 @@ class HeadMotion:
                 not 0 <= now.value_ns - stamp.value_ns <= self.MAX_AGE or
                 self.poses and stamp.value_ns <= self.poses[-1][0].value_ns):
             self.poses.clear()
+            self.pending_pair = None
             self.fresh = False
             self.hold.clear()
             self.problem = problem or "Waiting for a fresh scene image."
@@ -161,6 +166,15 @@ class HeadMotion:
         return (self.fresh and self.ready(now) and
                 0 <= now.value_ns - self.sample_pose.value_ns <= 100_000_000)
 
+    def retry_ready(self, pair, now):
+        """Only a newer scene observation matching both original eye times can retry."""
+        if self.pending_pair is None or not self.ready(now):
+            return False
+        previous, stamps = self.pending_pair
+        return (self.poses[-1][0].value_ns > previous and
+                all(eye is not None and eye.timestamp == stamp for eye, stamp in zip(pair, stamps)) and
+                all(self._at(stamp, now) is not None for stamp in stamps))
+
     def _at(self, stamp, now):
         before = None
         for time, quad in self.poses:
@@ -169,7 +183,9 @@ class HeadMotion:
             if now.value_ns - time.value_ns > self.MAX_AGE:
                 continue
             delta = time.value_ns - stamp.value_ns
-            if delta >= 0:
+            if delta == 0:
+                return quad, time
+            if delta > 0:
                 if before is not None and delta - before[0] <= 2 * self.MAX_SKEW:
                     return (before[1] * delta - quad * before[0]) / (delta - before[0]), before[2]
                 if delta <= self.MAX_SKEW:
@@ -204,6 +220,7 @@ class HeadMotion:
     def correct(self, predictions, now):
         """Project each fitted ray at its own receipt time; never select a monitor."""
         self.fresh = False
+        self.pending_pair = None
         if self.reference is None or not self.ready(now):
             return None
         from .screen_pose import UNIT, homography, project
@@ -216,6 +233,7 @@ class HeadMotion:
             match = self._at(stamp, now)
             if match is None:
                 self.problem = "Waiting for synchronized gaze."
+                self.pending_pair = self.poses[-1][0].value_ns, tuple(row[1] for row in predictions.values())
                 return None
             quad, pose_stamp = match
             if pose_stamp.value_ns < self.sample_pose.value_ns:
