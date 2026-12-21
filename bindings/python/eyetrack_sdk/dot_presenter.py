@@ -56,6 +56,8 @@ class DotPresenter:
     SETTLE_DEG_PER_S = 2.0
     NOISE_CONFIRM = 3.0
     NOISE_RATE = 0.05
+    PURSUIT_MIN_ALIGNMENT = 0.004
+    PURSUIT_MAX_NOISE_DEG = 0.5
     SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 1.0}
     RESET_GAP_NS = 200_000_000
     PAIR_SKEW_NS = 40_000_000
@@ -101,6 +103,16 @@ class DotPresenter:
 
     def _px(self, a, b):
         return math.hypot((a[0] - b[0]) * self.surface_px[0], (a[1] - b[1]) * self.surface_px[1])
+
+    def _pursuit_gain(self, point, previous, confirm):
+        """Catch up only when the lag is along an established, low-noise movement."""
+        if (not self._moving or not previous or
+                self._noise_sq >= (self.PIXELS_PER_DEGREE * self.PURSUIT_MAX_NOISE_DEG) ** 2):
+            return 1.0
+        alignment = sum((value - last) * velocity for value, last, velocity in zip(point, previous, self._filter.dx))
+        if alignment <= self.PURSUIT_MIN_ALIGNMENT:
+            return 1.0
+        return min(3.0, max(1.0, 3 * self._px(point, previous) / confirm))
 
     @staticmethod
     def _usable(estimate, now_ns):
@@ -197,6 +209,7 @@ class DotPresenter:
         else:
             elapsed = (sample_ns - self._filtered_ns) / 1e9
             previous = self._filter.x and tuple(self._filter.x)
+            self._filter.beta = self.SMOOTHING["beta"] * self._pursuit_gain(point, previous, confirm)
             filtered = self._filter.update(point, elapsed)
             speed_deg = (0.0 if previous is None else
                          self._px(filtered, previous) / elapsed / self.PIXELS_PER_DEGREE)

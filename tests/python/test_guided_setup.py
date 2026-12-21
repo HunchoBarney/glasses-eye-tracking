@@ -6,6 +6,8 @@ import time
 from types import SimpleNamespace
 import unittest
 
+import test_tray_app as rig
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
@@ -72,7 +74,7 @@ class GuidedSetupTests(unittest.TestCase):
         self.world.detection["right"] = 0
         self.until(lambda: self.flow.matcher.closed_eye(time.monotonic_ns()) == "right_eye")
         self.world.detection["right"] = 1
-        self.until(lambda: self.cards["right_eye"].view.view.pupil)
+        self.until(lambda: self.cards["right_eye"].choose.isEnabled() and self.cards["right_eye"].view.view.pupil)
         self.assertEqual(self.flow.match_phase, "waiting")
         self.assertFalse(self.shell.assignment_confirmed())
         runtime = self.shell.controller.runtime
@@ -116,28 +118,6 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertFalse(self.shell.stage.active)
         self.window.next.click()
         self.assertTrue(self.shell.stage.active)
-
-    def test_suspect_fit_has_an_explicit_start_and_a_bounded_estimate(self):
-        self.start()
-        self.choose_left()
-        self.shell.fit_suspect = lambda: True
-        self.flow.step = "screen"
-        self.until(self.window.next.isEnabled)
-        self.assertIn("may have moved", self.window.pages["screen"]["message"].text())
-        self.assertIn("Up to 10 dots", self.window.note.text())
-        self.assertFalse(self.shell.stage.active)
-        self.flow.screen_phase = "failed"
-        self.window.tick(time.monotonic_ns())
-        self.assertNotIn("Up to", self.window.note.text())
-
-    def test_a_compatible_other_mode_is_not_blocked_by_automatic_setup(self):
-        self.window.close()
-        self.shell.begin(self.flow.plan, "Alex")
-        self.shell.status_context = lambda now: {"other_mode": "Wide"}
-        self.shell.controller.connection_state = "connected"
-        self.shell.controller.runtime.assignment_confirmed = True
-        self.shell._prompt_for_match()
-        self.assertIsNone(self.shell.setup_window)
 
     def test_countdown_can_be_stopped_and_keyboard_pupil_correction_resets_readiness(self):
         self.start()
@@ -191,3 +171,89 @@ class GuidedSetupTests(unittest.TestCase):
         self.window.tick(now + 9_000_000_000)
         self.until(lambda: self.shell.setup_window is None)
         self.assertTrue(self.flow.successful)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class ReturningSetupTests(unittest.TestCase):
+    shell = rig.TrayAppSimulationTests.shell
+    everyday = rig.TrayAppSimulationTests.everyday
+
+    @classmethod
+    def setUpClass(cls):
+        rig.setUpModule()
+
+    def setUp(self):
+        rig.TrayAppSimulationTests.setUp(self)
+        self.world.gaze_override = (.5, .5)
+        self.world.detection = {"left": 1., "right": 1.}
+        self.world.autopilot = lambda *_: None
+
+    def assert_recheck(self, shell):
+        self.assertTrue(rig.pump(lambda: shell.setup_window and shell.setup_window.flow.step == "screen"
+                                 and shell.setup_window.next.isEnabled(), 6))
+        window = shell.setup_window
+        self.assertTrue(shell.controller.fit_suspect)
+        self.assertFalse(shell.has_mapping())
+        self.assertFalse(shell.can_point())
+        self.assertTrue(shell.overlay.visible)
+        self.assertIn("may have moved", window.pages["screen"]["message"].text())
+        self.assertIn("Up to 10 dots", window.note.text())
+        self.assertFalse(shell.stage.active)
+        return window
+
+    def test_suspect_fit_has_an_explicit_start_and_a_bounded_estimate(self):
+        shell = self.everyday()
+        self.world.arm["left"] = (30, 0)
+        window = self.assert_recheck(shell)
+        self.assertIsNone(self.wearer.store.load())
+        window.close()
+        self.assertTrue(shell.overlay.visible)
+        shell.quit()
+        self.world.arm["left"] = (0, 0)
+        restored = self.shell()
+        self.addCleanup(restored.quit)
+        window = self.assert_recheck(restored)
+        window.next.click()
+        self.assertTrue(restored.stage.active)
+        restored.stage.cancelled()
+        self.assertTrue(rig.pump(lambda: window.isVisible() and window.next.isEnabled(), 5))
+        self.assertIn("Up to 10 dots", window.note.text())
+        self.assertFalse(restored.can_point())
+        window.close()
+        self.assertFalse(restored.setup_needed)
+        self.assertTrue(rig.pump(lambda: restored.overlay.visible, 3))
+
+    def test_a_compatible_other_mode_is_not_blocked_by_automatic_setup(self):
+        shell = self.everyday()
+        shell.set_eye_mode("fast")
+        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        self.assertEqual(shell.saved_mode(), "detail")
+        self.assertIsNone(shell.setup_window)
+        self.assertFalse(shell.can_point())
+        shell.do("restore_mode")
+        self.assertTrue(rig.pump(shell.can_point, 6))
+        self.assertEqual(shell.eye_mode(), "detail")
+        self.assertIsNone(shell.setup_window)
+
+    def test_replug_while_in_the_other_mode_restores_after_identity_check(self):
+        shell = self.everyday()
+        shell.set_eye_mode("fast")
+        self.assertTrue(rig.pump(lambda: shell.saved_mode() == "detail", 6))
+        shell.quit()
+        self.world.connection = lambda config: "new-" + config.device_instance_id[-4:]
+        restored = self.shell()
+        self.addCleanup(restored.quit)
+        self.world.closed = {"left"}
+        self.assertTrue(rig.pump(lambda: restored.setup_window and
+                                 restored.setup_window.flow.match_phase == "waiting", 6))
+        window = restored.setup_window
+        self.assertIsNone(restored.saved_mode())
+        self.assertTrue(rig.pump(lambda: window.pages["match"]["cards"]["right_eye"].view.view
+                                 and window.pages["match"]["cards"]["right_eye"].view.view.pupil, 4))
+        QTest.keyClick(window, Qt.Key.Key_1)
+        self.world.closed.clear()
+        self.assertTrue(rig.pump(lambda: restored.setup_window is None and restored.flyout.isVisible(), 5))
+        self.assertEqual(restored.status()["action"], "restore_mode")
+        restored.do("restore_mode")
+        self.assertTrue(rig.pump(restored.can_point, 6))
+        self.assertFalse(restored.stage.active)

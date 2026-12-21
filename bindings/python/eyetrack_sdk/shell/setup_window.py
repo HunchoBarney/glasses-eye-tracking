@@ -330,10 +330,15 @@ class SetupWindow(QWidget):
         except (ValueError, RuntimeError, OSError) as error:
             flow.matcher.reset()
             flow.error = str(error)
-        if (flow.step == "fit" and flow.auto_start and self.env.assignment_confirmed()
+        if (flow.step == "fit" and flow.mode != "fit" and self.env.assignment_confirmed()
                 and self.env.fit_suspect()):
             flow.ready_since = None
-            flow.step = "screen"
+            flow.mode, flow.steps, flow.step = "screen", ("screen",), "screen"
+        if (flow.mode == "match" and flow.step == "fit" and self._shown_step == "match"
+                and self.env.saved_mode()):
+            self.close()
+            self.env.open_flyout()
+            return
         if flow.finished:
             self.close()
             return
@@ -526,7 +531,7 @@ class SetupWindow(QWidget):
         if not count:
             return "Connect a screen to continue"
         if count == 1:
-            if self.env.fit_suspect() and self.flow.screen_phase == "intro":
+            if self.env.fit_suspect() and not self.env.controller._full_retry:
                 return "1 screen  ·  Up to 10 dots  ·  about 20–40 seconds"
             return "1 screen  ·  10 dots  ·  about 40 seconds"
         return f"{count} screens  ·  {count * 10 + 1} dots  ·  about {count * 35 + 8} seconds"

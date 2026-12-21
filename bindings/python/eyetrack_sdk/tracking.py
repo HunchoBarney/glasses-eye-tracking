@@ -102,6 +102,7 @@ class CalibrationSession:
     MAX_DISAGREEMENT = 0.08
     CONFLICT_NS = 250_000_000
     MAX_RMS, MAX_ERROR, MAX_SCATTER = 0.06, 0.12, 0.05
+    RECHECK_ERROR = 0.04
     MAX_ATTEMPTS = 3
     WAIT_LIMIT_NS = 3_000_000_000
     # Screen-normalized One-Euro settings for the live dot: fixation jitter
@@ -125,6 +126,7 @@ class CalibrationSession:
         self.width, self.height = 1, 1
         self.sequence = 0
         self.motion = None
+        self.fit_warning_pending = False
         self.reset()
 
     def set_motion(self, motion):
@@ -146,6 +148,8 @@ class CalibrationSession:
         self.hold_spreads = []
         self.probe_index = None
         self._displaced = False
+        self._prior = None
+        self.rechecking = False
         self.unfiltered_point = None
         self.validation_scatter = []
         self.eye_checks = ([], [])
@@ -181,10 +185,39 @@ class CalibrationSession:
         self.feedback_until = None
         self._conflict_start = self._conflict_last = None
         self._conflict = False
+        self.quarantined = False
 
     @property
     def mapping_suspect(self):
-        return self._displaced or self._conflict
+        return self._displaced or self._conflict or self.fit_warning_pending or self.quarantined
+
+    def compare_previous(self, mapping, offset, *, recheck):
+        """Check a prior map at the first known target without activating it."""
+        if self.world_mode or self.stage != "calibrate" or self.index:
+            return
+        prior = CalibrationSession(self.api, source_kind=self.source_kind)
+        if not prior.restore(mapping) or (prior.width, prior.height) != (self.width, self.height):
+            return
+        quick = (recheck and prior.mode == self.mode == "quick" and
+                 self.train_targets[0] == (0.5, 0.5) and self.validation_targets == QUICK_VALIDATION_TARGETS and
+                 not any(target in self.validation_targets for _, target in prior.training))
+        self._prior = prior, offset, quick
+
+    def _check_previous(self, center):
+        prior, offset, quick = self._prior
+        self._prior = None
+        points = prior._predict_eyes(center)
+        if points is None or any(not self._finite_point(p) for p in points):
+            self._displaced = self.fit_warning_pending = True
+            return
+        corrected = [(x + offset[0], y + offset[1]) for x, y in points]
+        if any(math.dist(point, self.target) > self.MAX_RMS for point in corrected):
+            self._displaced = self.fit_warning_pending = True
+        if quick and all(math.dist(point, self.target) <= self.RECHECK_ERROR for point in points):
+            self.rechecking = True
+            self.train_targets = (self.target,)
+            self.training = prior.training
+            self.probe_index = None
 
     @property
     def target(self):
@@ -313,6 +346,7 @@ class CalibrationSession:
     def collection(self, now_ns: int):
         common = {"attempt": self.attempt, "target": self.target_number(), "completed": self.completed,
                   "token": self.target_token, "samples": len(self.collected),
+                  "rechecking": self.rechecking,
                   "required_samples": self.MIN_SAMPLES, "mode": self.mode,
                   "guided": self.guided, "settle_ms": self.SETTLE_NS / 1e6,
                   "retry_reason": self.retry_reason}
@@ -432,12 +466,16 @@ class CalibrationSession:
         if now.value_ns >= self.collect_end:
             self._finish_collection(now.value_ns)
 
-    def _retry(self, now_ns: int, reason: str, *, world_lock=False):
+    def _retry(self, now_ns: int, reason: str, *, world_lock=False, mismatch=False):
         self.retry_reason = reason
         self.collected, self.collected_targets, self.collected_times, self.last_collected = [], [], [], None
         self.attempt += 1
         if self.attempt >= self.MAX_ATTEMPTS:
-            self.pause(reason, world_lock=world_lock)
+            if self.rechecking and mismatch:
+                self.stage = "failed"
+                self.message = "The saved fit missed a check. Try again for a new screen fit."
+            else:
+                self.pause(reason, world_lock=world_lock)
             return
         self.presentation_generation += 1
         self.presented_token = None
@@ -504,21 +542,24 @@ class CalibrationSession:
                 return
             if self.index == self.probe_index and self._slipped(center):
                 self.stage = "failed"
-                self._displaced = True
+                self._displaced = self.fit_warning_pending = True
                 self.next_collect_at = None
                 self.message = ("The glasses moved on your face during calibration: the first point "
                                 "now reads differently. Settle them and start again.")
                 return
-            self.training.append((center, target))
-            self.training_spreads.append(self._hold_spread)
+            if self.index == 0 and self._prior is not None:
+                self._check_previous(center)
+            if not self.rechecking:
+                self.training.append((center, target))
+                self.training_spreads.append(self._hold_spread)
         else:
             centers = self._predict_eyes(center)
             if centers is None:
-                self._retry(now_ns, "Validation feature is outside the calibrated range.")
+                self._retry(now_ns, "Validation feature is outside the calibrated range.", mismatch=True)
                 return
             supported = self._screen_checks
             if len(supported) < self.MIN_SAMPLES or len(supported) / len(self.collected) < 0.8:
-                self._retry(now_ns, "Too few consistent validation predictions.")
+                self._retry(now_ns, "Too few consistent validation predictions.", mismatch=True)
                 return
             disagree = math.dist(*centers) > self.MAX_DISAGREEMENT
             if self.world_mode:
@@ -526,7 +567,7 @@ class CalibrationSession:
                 centers = [tuple(statistics.median(row[i][axis] for row in supported) for axis in range(2))
                            for i in (0, 1)]
             if disagree or math.dist(*centers) > self.MAX_DISAGREEMENT:
-                self._retry(now_ns, "The eyes disagree. Check that both cameras still see the pupils.")
+                self._retry(now_ns, "The eyes disagree. Check that both cameras still see the pupils.", mismatch=True)
                 return
             self.agreeing_samples.append(sum(math.dist(*row) <= self.MAX_DISAGREEMENT for row in supported))
             for i, checks in enumerate(self.eye_checks):
@@ -618,6 +659,10 @@ class CalibrationSession:
             ],
             "hold_spread": statistics.median(self.hold_spreads),
         }
+        if self.rechecking and any(eye["normalized_max"] > self.RECHECK_ERROR for eye in eye_metrics):
+            self.stage = "failed"
+            self.message = "The saved fit missed a check. Try again for a new screen fit."
+            return
         if not self._passed_checks(self.metrics):
             self.stage = "failed"
             self.next_collect_at = None
@@ -626,6 +671,7 @@ class CalibrationSession:
                             (" A more detailed fit may help." if self.mode == "quick" else ""))
             return
         self.stage = "live"
+        self._displaced = False
         self.calibration_id = secrets.randbits(64) or 1
         self.message = ("Screen mapping passed. Keep all four screen markers in the world camera view."
                         if self.world_mode else
@@ -659,7 +705,7 @@ class CalibrationSession:
 
     def export(self):
         """The fitted mapping's inputs as plain numbers, for saving per wearer."""
-        if self.stage != "live":
+        if self.stage != "live" or self.mapping_suspect:
             return None
         return {"mode": self.mode, "feature_mode": self.feature_mode, "world_mode": self.world_mode,
                 "width": self.width, "height": self.height, "calibration_id": self.calibration_id,
@@ -772,12 +818,12 @@ class CalibrationSession:
                     if self._conflict_last is None or stamp - self._conflict_last > 100_000_000:
                         self._conflict_start = stamp
                     self._conflict_last = stamp
-                    if stamp - self._conflict_start >= self.CONFLICT_NS:
-                        self._conflict = True
+                    if not self.quarantined and stamp - self._conflict_start >= self.CONFLICT_NS:
+                        self._conflict = self.fit_warning_pending = True
                     return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
                 self._conflict_start = self._conflict_last = None
                 self._conflict = False
-        if self._conflict:
+        if self._conflict or self.quarantined:
             self.eye_estimates.clear()
             return GazeSample(**base, invalid_reason=InvalidReason.LOW_CONFIDENCE)
         if self.motion is not None:

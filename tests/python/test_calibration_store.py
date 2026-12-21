@@ -49,6 +49,70 @@ class CalibrationStoreTests(unittest.TestCase):
                 store.update_metadata(used="today")
         self.assertEqual(store.path.read_bytes(), previous)
 
+    def test_legacy_fit_offset_and_scene_survive_other_fits_and_metadata_changes(self):
+        store = CalibrationStore(self.root, wearer="sam")
+        wide = {"eyes": {"left_eye": ["a", 1], "right_eye": ["b", 2]}, "eye_mode": "detail"}
+        fast = {**wide, "eye_mode": "fast"}
+        key = {"fit": 1, "camera": "scene"}
+        original = {"version": 1, "name": "Sam", "wearer": "sam", "created": "then", "eyes": {"left": 3},
+                    "fingerprint": wide, "mapping": {"calibration_id": 1}, "offset": [0.02, -0.03],
+                    "scene": {"key": key, "corners": [1, 2]}}
+        store.path.write_text(json.dumps(original))
+        legacy = store.path.read_bytes()
+        self.assertEqual(store.select([wide]), (wide, original["mapping"], (0.02, -0.03), False))
+        self.assertEqual(store.path.read_bytes(), legacy)
+        store.save(fast, {"calibration_id": 2})
+        store.save_offset((0.11, 0.01))
+        store.update_metadata(used="now")
+        fresh = CalibrationStore(self.root, wearer="sam")
+        self.assertEqual(fresh.select([wide]), (wide, original["mapping"], (0.02, -0.03), False))
+        self.assertEqual(fresh.scene_reference(key), [1, 2])
+        fresh.save_offset((-0.01, 0.01))
+        fresh.save_scene_reference(key, [2, 3])
+        self.assertEqual(store.offset(), (0.11, 0.01))
+        self.assertIsNone(store.scene_reference(key))
+        self.assertEqual(fresh.offset(), (-0.01, 0.01))
+        self.assertEqual(fresh.scene_reference(key), [2, 3])
+        self.assertEqual(fresh.metadata(), {"name": "Sam", "created": "then", "used": "now", "eyes": {"left": 3}})
+        store.save(wide, {"calibration_id": 3})
+        self.assertIsNone(store.scene_reference(key))
+        with self.assertRaises(OSError):
+            fresh.save_offset((0.1, 0.1))
+        self.assertEqual(store.offset(), (0, 0))
+        self.assertEqual(len(json.loads(store.path.read_text())["fits"]), 1)
+
+    def test_slip_quarantines_this_wearer_and_eye_pair_only_and_cannot_revive_other_modes(self):
+        store = CalibrationStore(self.root)
+        other = CalibrationStore(self.root, wearer="other")
+        eyes = {"left_eye": ["a", 1], "right_eye": ["b", 2]}
+        wide = {"eyes": eyes, "eye_mode": "detail"}
+        fast = {**wide, "eye_mode": "fast"}
+        separate = {**wide, "eyes": {**eyes, "left_eye": ["c", 1]}}
+        for i, fingerprint in enumerate((wide, separate, fast), 1):
+            store.save(fingerprint, {"calibration_id": i})
+        other.save(wide, {"calibration_id": 4})
+        store.quarantine(eyes)
+        store.update_metadata(name="Sam")
+        saved = CalibrationStore(self.root)
+        for key in (wide, fast):
+            self.assertTrue(saved.select([key])[3])
+            self.assertIsNone(saved.load())
+            with self.assertRaises(OSError):
+                saved.save_offset((0.02, 0.02))
+        self.assertFalse(saved.select([separate])[3])
+        self.assertFalse(other.select([wide])[3])
+        saved.save(fast, {"calibration_id": 5})
+        self.assertFalse(saved.select([fast])[3])
+        self.assertTrue(saved.select([wide])[3])
+
+    def test_unreadable_or_misfiled_profiles_are_not_replaced_on_save(self):
+        store = CalibrationStore(self.root)
+        for contents in ("{broken", '{"version":1,"wearer":"other"}', '{"version":2,"wearer":"default"}'):
+            store.path.write_text(contents)
+            with self.assertRaises(OSError):
+                store.save({"eye_mode": "fast"}, {"calibration_id": 1})
+            self.assertEqual(store.path.read_text(), contents)
+
     def test_wearer_names_cannot_escape_the_store(self):
         for wearer in ("", "../x", "a/b", "x" * 65, None):
             with self.subTest(wearer=wearer), self.assertRaises(ValueError):
