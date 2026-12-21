@@ -1632,6 +1632,40 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertTrue(controller.fit_suspect)
         self.assertFalse(controller.has_mapping)
 
+    def switch_during_quarantine_failure(self):
+        original, _ = self.saved_fit()
+        other = CalibrationStore(original.path.parent, wearer="other")
+        other.save(*original.load())
+        untouched = other.path.read_bytes()
+        with patch.object(original, "quarantine", side_effect=OSError("busy")):
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+            self.assertTrue(self.controller.fit_suspect)
+            self.controller.use_calibration_store(other)
+            self.controller.tick()
+            self.assertTrue(self.controller.has_mapping)
+            self.assertFalse(self.controller.fit_suspect)
+        return original, other, untouched
+
+    def test_quit_under_another_wearer_retries_the_original_quarantine(self):
+        original, other, untouched = self.switch_during_quarantine_failure()
+        self.controller.close()
+        self.assertEqual(other.path.read_bytes(), untouched)
+        _, restored = self.restarted(CalibrationStore(original.path.parent))
+        self.assertTrue(restored.fit_suspect)
+        self.assertFalse(restored.has_mapping)
+        self.assertIsNone(restored.gaze_pixel())
+
+    def test_pending_quarantine_retries_while_another_wearer_is_tracking(self):
+        original, other, untouched = self.switch_during_quarantine_failure()
+        self.time += 2_000_000_000
+        self.controller.tick()
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(other.path.read_bytes(), untouched)
+        _, restored = self.restarted(CalibrationStore(original.path.parent))
+        self.assertTrue(restored.fit_suspect)
+        self.assertFalse(restored.has_mapping)
+
     def test_new_pupil_lock_keeps_a_checked_mapping(self):
         self.complete_calibration()
         calibration_id = self.runtime.session.calibration_id

@@ -105,6 +105,7 @@ class AppController:
         self.calibration_store = calibration_store
         self._forget_fit()
         self._pending_quarantine = {}
+        self._next_quarantine_retry = 0
         self.reference, self.dot_marker, self.fiducials = reference, dot_marker, fiducials
         self.all_screens = all_screens
         self.displays = ()
@@ -207,8 +208,7 @@ class AppController:
     def stop(self, *, restart=False):
         self._check_owner()
         self._take_fit_warning()
-        if self.runtime is not None and self._pending_quarantine and self.calibration_store is not None:
-            self._quarantine(self._fingerprint(self.runtime, False, None)["eyes"], retry=True)
+        self._retry_quarantines()
         self._previous_fit = self.fit_failure = None
         self._restart = restart
         if not restart:
@@ -477,6 +477,8 @@ class AppController:
 
     def tick(self):
         self._check_owner()
+        if self._pending_quarantine and time.monotonic() >= self._next_quarantine_retry:
+            self._retry_quarantines()
         if self._closing_worker is not None and not self._closing_worker.is_alive():
             self._closing_worker.join()
             self._closing_worker = None
@@ -562,10 +564,14 @@ class AppController:
         self._last_dot = None
         self.notice = "The glasses may have moved. Settle them and check the screen fit."
         if self.calibration_store is not None:
-            self._quarantine(eyes)
+            self._quarantine(self.calibration_store, eyes)
 
-    def _quarantine(self, eyes, *, retry=False):
-        store = self.calibration_store
+    def _retry_quarantines(self):
+        self._next_quarantine_retry = time.monotonic() + 1
+        for store, eyes in tuple(self._pending_quarantine.values()):
+            self._quarantine(store, eyes)
+
+    def _quarantine(self, store, eyes, *, retry=False):
         if not {"left_eye", "right_eye"} <= eyes.keys():
             return False
         key = (store.path, tuple(tuple(eyes[role]) for role in ("left_eye", "right_eye")))
@@ -574,8 +580,11 @@ class AppController:
         try:
             store.quarantine(eyes)
         except OSError as error:
-            self._pending_quarantine[key] = eyes
-            self.notice = f"Could not save the fit warning. Check the screen fit before restarting: {error}"
+            if not self._pending_quarantine:
+                self._next_quarantine_retry = time.monotonic() + 1
+            self._pending_quarantine[key] = store, eyes
+            if self.calibration_store is not None and self.calibration_store.path == store.path:
+                self.notice = f"Could not save the fit warning. Check the screen fit before restarting: {error}"
             return False
         self._pending_quarantine.pop(key, None)
         return True
@@ -684,7 +693,7 @@ class AppController:
                 return
             fingerprint = self._fingerprint(runtime, mapping["world_mode"], self.calibration_display)
             try:
-                if not self._quarantine(fingerprint["eyes"], retry=True):
+                if not self._quarantine(self.calibration_store, fingerprint["eyes"], retry=True):
                     raise OSError("Could not mark the old screen fits for checking.")
                 self.calibration_store.save(fingerprint, json_safe(mapping))
             except OSError as error:
@@ -700,7 +709,7 @@ class AppController:
         candidates = [self._fingerprint(runtime, False, self.selected_display)]
         if self.fiducials is not None:
             candidates.extend(self._fingerprint(runtime, True, item) for item in self.displays)
-        if not self._quarantine(candidates[0]["eyes"], retry=True):
+        if not self._quarantine(self.calibration_store, candidates[0]["eyes"], retry=True):
             self.fit_suspect = self.output_enabled = True
             return
         saved = self.calibration_store.select(candidates)
