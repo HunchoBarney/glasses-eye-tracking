@@ -505,6 +505,8 @@ class StageWindow(QWidget):
                 painter.setBrush(QColor(theme.SIGNAL) if index < self.stage.done else QColor(255, 255, 255, 75))
                 painter.drawEllipse(QPointF((self.width() - width) / 2 + (index + .5) * pitch, y + 62), 3, 3)
         painter.end()
+        if target and target[0] == self.screen_rect and _event.region().contains(local.toPoint()):
+            self.stage.painted = target
 
 
 class ScreenFitStage:
@@ -515,7 +517,7 @@ class ScreenFitStage:
     def __init__(self, on_cancel, on_resume):
         self.on_cancel, self.on_resume = on_cancel, on_resume
         self.windows = []
-        self.target = None
+        self.target = self.painted = None
         self.caption, self.detail, self.progress = self.CAPTION, "Esc stops", 0.0
         self.done = self.total = 0
         self.paused, self.reason = False, ""
@@ -569,17 +571,24 @@ class ScreenFitStage:
     def show(self, point, *, kind="target", radius=14, progress=0.0, label=""):
         screen = screen_at(point)
         target = (physical_rect(screen), to_logical(screen, point), kind, radius, progress) if screen else None
-        if self.target == target:
-            return
-        previous = self.target[0] if self.target else None
+        if target and self.target == target and self.painted == target:
+            return True
+        previous = self.target
         self.target = target
+        self.painted = None
         for window in self.windows:
-            if window.screen_rect == (target[0] if target else None) or window.screen_rect == previous:
+            if target and window.screen_rect == target[0] and previous and previous[:2] == target[:2]:
+                centre = target[1] - QPointF(window.geometry().topLeft())
+                extent = max(previous[3], target[3]) + 10
+                window.repaint(QRectF(centre.x() - extent, centre.y() - extent,
+                                      2 * extent, 2 * extent).toAlignedRect())
+            elif (target and window.screen_rect == target[0]) or (previous and window.screen_rect == previous[0]):
                 window.repaint()
+        return target is not None and self.painted == target
 
     def hide(self):
         if self.target is not None:
-            self.target = None
+            self.target = self.painted = None
             for window in self.windows:
                 window.update()
 
@@ -587,4 +596,4 @@ class ScreenFitStage:
         windows, self.windows = self.windows, []
         for window in windows:
             window.close()
-        self.target = None
+        self.target = self.painted = None

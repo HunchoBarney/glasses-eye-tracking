@@ -931,6 +931,60 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertEqual(self.session.stage, "align")
         self.assertEqual(self.session.training, [])
         self.assertIsNone(self.session.collect_end)
+
+    def test_blink_at_end_gets_a_bounded_continuation_not_an_invented_sample(self):
+        self.start()
+        start, token, target = self.start_capture()
+        for i in range(1, 25):
+            self.feed(start + i * 40_000_000, target)
+        self.tick(start + self.session.COLLECT_NS)
+        self.assertEqual(self.session.target_token, token)
+        self.assertLess(self.session.collection(self.time)["progress"], 1)
+        self.assertEqual(self.session.completed, 0)
+        self.feed(start + 1_320_000_000, target)
+        self.assertEqual(self.session.completed, 1)
+        self.assertEqual(self.session.collection(self.time)["phase"], "captured")
+        self.assertEqual(self.session.collected_times[-1], self.time)
+
+    def test_slow_continuous_input_needs_all_twelve_fresh_pairs_and_cannot_extend_twice(self):
+        self.start()
+        start, token, target = self.start_capture()
+        for i in range(1, 10):
+            self.feed(start + i * 125_000_000, target)
+        self.tick(start + self.session.COLLECT_NS)
+        self.feed(start + 10 * 125_000_000, target)
+        self.assertEqual(self.session.target_token, token)
+        self.assertEqual(self.session.completed, 0)
+        self.feed(start + 11 * 125_000_000, target)
+        self.assertEqual(self.session.completed, 1)
+        self.assertEqual(len(self.session.collected), 12)
+        self.session.present_target(self.session.target_token, self.time)
+        self.tick(self.time + self.session.FEEDBACK_NS)
+        start, token, target = self.start_capture()
+        for i in range(1, 11):
+            self.feed(start + i * 125_000_000, target)
+        self.tick(start + 2 * self.session.COLLECT_NS)
+        self.assertNotEqual(self.session.target_token, token)
+        self.assertEqual(self.session.attempt, 1)
+        self.assertEqual(self.session.completed, 1)
+        self.assertEqual(self.session.collected, [])
+
+    def test_late_binocular_step_retries_with_more_time_and_no_old_samples(self):
+        self.start()
+        self.complete_current()
+        start, token, target = self.start_capture()
+        for i in range(1, 31):
+            self.feed(start + i * 40_000_000, (0.5, 0.5) if i < 8 else target)
+        self.assertEqual(self.session.attempt, 1)
+        self.assertEqual(self.session.completed, 1)
+        self.assertNotEqual(self.session.target_token, token)
+        self.assertEqual(self.session.training[0][1], (0.5, 0.5))
+        self.assertEqual(self.session.collected, [])
+        self.session.present_target(self.session.target_token, self.time)
+        self.feed(self.time + self.session.SETTLE_NS, target)
+        self.assertIsNone(self.session.collect_start)
+        self.feed(self.session.next_collect_at, target)
+        self.assertEqual(len(self.session.collected), 1)
         self.assert_no_gaze()
 
     def test_last_training_point_is_confirmed_before_a_distinct_check_boundary(self):
