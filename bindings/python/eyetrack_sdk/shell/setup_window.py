@@ -8,126 +8,86 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from ..onboarding import EYE_ROLES, STEP_NAMES, STEPS, TOO_MANY_PAIRS, SetupFlow
+from ..onboarding import EYE_ROLES, STEPS, TOO_MANY_PAIRS, SetupFlow
 from . import theme
 from .eye_view import EyeViewWidget
-from .widgets import Badge, Icon, Label, Meter, button, card, draw_icon
+from .instrument import Illustration
+from .widgets import Icon, Kbd, Label, Wordmark, button
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 
 
-class StepBar(QFrame):
-    def __init__(self, steps):
-        super().__init__()
-        self.setProperty("role", "steps")
-        self.steps, self.current = steps, 0
-        self.setAccessibleName(STEP_NAMES[steps[0]])
-        self.setFixedHeight(56)
-        self.setFont(theme.font(14))
+class Pages(QStackedWidget):
+    def minimumSizeHint(self):
+        return self.currentWidget().minimumSizeHint() if self.currentWidget() else super().minimumSizeHint()
 
-    def set_current(self, index):
-        if index != self.current:
-            self.current = index
-            self.setAccessibleName(f"Step {index + 1} of {len(self.steps)}: {STEP_NAMES[self.steps[index]]}")
-            self.update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        p = theme.current()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        x = 28
-        width = (self.width() - 56) / len(self.steps)
-        for index, step in enumerate(self.steps):
-            name = STEP_NAMES[step]
-            current, done = index == self.current, index < self.current
-            painter.setPen(QPen(QColor(p.accent if current else p.success if done else p.border), 3))
-            painter.drawLine(QPointF(x, 53), QPointF(x + width - 6, 53))
-            centre = QPointF(x + 9, 28)
-            painter.setPen(Qt.PenStyle.NoPen)
-            if done:
-                draw_icon(painter, "check", QRectF(x, 19, 18, 18), p.success, 2)
-            else:
-                painter.setPen(QColor(p.text if current else p.muted))
-                painter.setFont(theme.font(13, QFont.Weight.DemiBold))
-                painter.drawText(QRectF(centre.x() - 9, centre.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter,
-                                 f"{index + 1:02}")
-            painter.setFont(theme.font(14, QFont.Weight.DemiBold if current else QFont.Weight.Normal))
-            painter.setPen(QColor(p.text if current or done else p.muted))
-            painter.drawText(QRectF(x + 26, 12, width, 32), Qt.AlignmentFlag.AlignVCenter, name)
-            x += width
-        painter.end()
+    def heightForWidth(self, width):
+        return self.currentWidget().heightForWidth(width) if self.currentWidget() else -1
 
 
-class DoneMark(QWidget):
+class Countdown(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedSize(40, 40)
+        self.setFixedSize(42, 42)
+        self.progress = self.remaining = 0
 
     def paintEvent(self, _event):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        tint = QColor(p.success)
-        tint.setAlphaF(0.15)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(tint)
-        painter.drawEllipse(QRectF(0, 0, 40, 40))
-        draw_icon(painter, "check", QRectF(11, 11, 18, 18), p.success, 2)
+        ring = QRectF(3, 3, 36, 36)
+        painter.setPen(QPen(QColor(p.border), 3))
+        painter.drawEllipse(ring)
+        painter.setPen(QPen(QColor("#ff6326"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawArc(ring, 90 * 16, int(-360 * 16 * self.progress))
+        painter.setPen(QColor(p.text))
+        painter.setFont(theme.font(18, QFont.Weight.DemiBold))
+        painter.drawText(ring, Qt.AlignmentFlag.AlignCenter, str(self.remaining))
 
 
-def _page():
+def _page(subject=None):
     page = QWidget()
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(28, 20, 28, 18)
-    layout.setSpacing(6)
-    heading = Label("", size=26, weight=QFont.Weight.DemiBold, display=True, wrap=True)
-    lead = Label("", size=15, role="muted", wrap=True)
-    layout.addWidget(heading)
-    layout.addWidget(lead)
-    layout.addSpacing(10)
+    layout.setContentsMargins(32, 6, 32, 0)
+    layout.setSpacing(8)
+    if subject:
+        layout.addWidget(Illustration(subject), 1)
+        layout.addSpacing(4)
+    heading = Label("", size=32, weight=QFont.Weight.DemiBold, display=True, wrap=True)
+    lead = Label("", size=16, role="muted", wrap=True)
+    for label in heading, lead:
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(label)
     return page, layout, heading, lead
 
 
 class EyeCard(QFrame):
     def __init__(self, role, *, meta=True):
         super().__init__()
-        self.role = role
-        self.setProperty("role", "card")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setSpacing(8)
         self.view = EyeViewWidget(SIDE_LABEL[role])
         layout.addWidget(self.view, 1)
-        self.badge = self.meter = self.guide = self.arrow = None
         if meta:
             self.view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.view.setAccessibleDescription("Use the arrows to aim at the pupil, then press Enter.")
-            body = QVBoxLayout()
-            body.setContentsMargins(16, 12, 16, 14)
-            body.setSpacing(8)
-            top = QHBoxLayout()
-            top.setSpacing(12)
-            self.badge = Badge("Starting", "neutral")
-            self.meter = Meter(0, "neutral")
-            top.addWidget(self.badge)
-            top.addWidget(self.meter, 1)
-            body.addLayout(top)
             guide = QHBoxLayout()
-            guide.setSpacing(10)
-            self.arrow = Icon("eye", 16)
-            self.guide = Label("", size=13, wrap=True)
-            self.guide.setMinimumHeight(36)
-            self.guide.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-            guide.addWidget(self.arrow, 0, Qt.AlignmentFlag.AlignTop)
-            guide.addWidget(self.guide, 1)
-            body.addLayout(guide)
-            layout.addLayout(body)
+            guide.setContentsMargins(0, 0, 0, 0)
+            guide.setSpacing(8)
+            self.arrow = Icon("eye", 18)
+            self.guide = Label("", size=14, wrap=True)
+            self.guide.setMinimumHeight(40)
+            guide.addStretch()
+            guide.addWidget(self.arrow)
+            guide.addWidget(self.guide)
+            guide.addStretch()
+            layout.addLayout(guide)
 
 
 class SetupWindow(QWidget):
@@ -138,11 +98,13 @@ class SetupWindow(QWidget):
         self.setObjectName("window")
         self.env = env
         self.flow = SetupFlow(env, mode=mode, name=name)
+        self._original_name = name
+        self._login_enabled = env.login_available() and env.start_at_login()
         self.setWindowTitle({"setup": "EyeTrack setup", "fit": "EyeTrack · Check fit",
                              "match": "EyeTrack · Match eyes", "screen": "EyeTrack · Fit to screen"}[mode])
-        self.setMinimumSize(700, 360)
+        self.setMinimumSize(544, 360)
         area = self.screen().availableGeometry()
-        self.resize(min(820, area.width() - 32), min(562, area.height() - 60))
+        self.resize(min(704, area.width() - 32), min(500, area.height() - 60))
         self._session = None
         self._recovery = None
         self._success_since = None
@@ -151,11 +113,20 @@ class SetupWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        self.steps = StepBar(STEPS)
-        self.steps.setVisible(mode == "setup")
-        root.addWidget(self.steps)
-        self.stack = QStackedWidget()
+        top = self.top = QHBoxLayout()
+        top.setContentsMargins(26, 14, 20, 8)
+        top.addWidget(Wordmark())
+        top.addStretch()
+        self.back = button("Back", "ghost", "left")
+        top.addWidget(self.back)
+        self.rename = button("Add name", "ghost", "person")
+        self.rename.setAccessibleName("Add an optional wearer name")
+        self.rename.clicked.connect(self._edit_name)
+        top.addWidget(self.rename)
+        root.addLayout(top)
+        self.stack = Pages()
         self.scroll = QScrollArea()
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setWidget(self.stack)
@@ -165,54 +136,63 @@ class SetupWindow(QWidget):
             builder = getattr(self, f"_build_{step}")
             self.pages[step] = builder()
             self.stack.addWidget(self.pages[step]["page"])
-        footer = QFrame()
-        footer.setProperty("role", "footer")
-        bar = QHBoxLayout(footer)
-        bar.setContentsMargins(24, 14, 24, 14)
-        bar.setSpacing(8)
+        self.footer = QVBoxLayout()
+        self.footer.setContentsMargins(26, 18, 26, 22)
+        self.footer.setSpacing(12)
         self.note = Label("", size=13, role="muted", wrap=True)
-        self.back = button("Back", "ghost")
+        self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.next = button("Continue", "accent")
-        self.next.setMinimumWidth(132)
-        self.countdown = Meter(0, "accent")
-        self.countdown.setVisible(False)
-        root.addWidget(self.countdown)
-        bar.addWidget(self.note, 1)
-        for widget in (self.back, self.next):
-            widget.setStyleSheet("min-height: 28px;")
-            bar.addWidget(widget)
-        root.addWidget(footer)
+        self.next.setStyleSheet("min-height: 32px; border-radius: 21px; padding: 5px 26px;")
+        self.next.setMinimumWidth(166)
+        self.next.setFont(theme.font(16, QFont.Weight.DemiBold))
+        action = QHBoxLayout()
+        action.setSpacing(12)
+        self.countdown = Countdown()
+        self.starting = Label("Starting soon", size=16, weight=QFont.Weight.DemiBold)
+        action.addStretch()
+        action.addWidget(self.countdown)
+        action.addWidget(self.starting)
+        action.addWidget(self.next)
+        action.addStretch()
+        self.footer.addLayout(action)
+        self.footer.addWidget(self.note)
+        root.addLayout(self.footer)
         self.back.clicked.connect(self._back)
         self.next.clicked.connect(self._next)
         self._shown_step = None
         self.tick(time.monotonic_ns())
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.height() < 450
+        self.top.setContentsMargins(22, 5 if compact else 14, 20, 2 if compact else 8)
+        self.footer.setContentsMargins(24, 4 if compact else 18, 24, 8 if compact else 22)
+        self.footer.setSpacing(4 if compact else 12)
+        for page in self.pages.values():
+            page["heading"].setFont(theme.font(25 if compact else 32, QFont.Weight.DemiBold, display=True))
+            page["lead"].setFont(theme.font(14 if compact else 16))
+            page["page"].layout().setSpacing(4 if compact else 8)
+
     # Pages ---------------------------------------------------------------
 
     def _build_connect(self):
-        page, layout, heading, lead = _page()
-        heading.setText("Put on your glasses")
-        lead.setText("Sit about an arm’s length from the screen. Start opens the two eye cameras.")
-        found = card()
+        page, layout, heading, lead = _page("glasses")
+        picture = layout.itemAt(0).widget()
         line = QHBoxLayout()
-        line.setContentsMargins(20, 20, 20, 20)
-        line.setSpacing(16)
-        mark = Icon("camera", 24)
+        line.setSpacing(7)
+        line.addStretch()
+        mark = Icon("check", 16)
         line.addWidget(mark)
-        text = QVBoxLayout()
-        text.setSpacing(5)
-        status = Label("", size=16, weight=QFont.Weight.DemiBold, wrap=True)
-        hint = Label("", size=14, role="muted", wrap=True)
-        text.addWidget(status)
-        text.addWidget(hint)
-        line.addLayout(text, 1)
-        retry = button("Scan again", None, "refresh")
+        status = Label("", size=14, weight=QFont.Weight.DemiBold)
+        line.addWidget(status)
+        retry = button("Scan again", "ghost", "refresh")
         retry.clicked.connect(self._rescan)
         line.addWidget(retry)
-        found.layout().addLayout(line)
-        layout.addWidget(found)
-        layout.addSpacing(12)
-        layout.addWidget(Label("Your name  ·  Optional", size=14, weight=QFont.Weight.DemiBold))
+        line.addStretch()
+        layout.insertLayout(1, line)
+        hint = Label("", size=14, role="muted", wrap=True)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hint)
         name = QLineEdit(self.flow.name)
         name.setPlaceholderText(self.flow.default_name)
         name.setAccessibleName("Wearer name")
@@ -221,22 +201,24 @@ class SetupWindow(QWidget):
         name.setFixedWidth(360)
         name.textChanged.connect(self.flow.set_name)
         name.setMinimumHeight(38)
-        layout.addWidget(name)
-        help_text = Label("Your fit stays on this PC. No video is saved.",
-                          size=13, role="muted", wrap=True)
-        name_error = Label("", size=13, role="error", wrap=True)
-        layout.addWidget(help_text)
+        layout.addWidget(name, 0, Qt.AlignmentFlag.AlignCenter)
+        name.hide()
+        name_error = Label("", size=14, role="error", wrap=True)
+        name_error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(name_error)
-        plan = Label("", size=14, wrap=True)
-        layout.addWidget(plan)
-        layout.addStretch(1)
-        if self.env.login_available():
-            login = ("EyeTrack opens the cameras at sign-in." if self.env.start_at_login() else
-                     "EyeTrack won’t start when you sign in.")
-            layout.addWidget(Label(f"{login} Change this in Settings → General.", size=13, role="muted", wrap=True))
         return {"page": page, "heading": heading, "lead": lead, "status": status, "mark": mark,
-                "retry": retry, "hint": hint,
-                "name": name, "name_error": name_error, "plan": plan}
+                "retry": retry, "hint": hint, "picture": picture, "name": name, "name_error": name_error}
+
+    def _edit_name(self):
+        name = self.pages["connect"]["name"]
+        name.setVisible(not name.isVisible())
+        if name.isVisible():
+            name.setFocus()
+            name.selectAll()
+        else:
+            name.setText(self._original_name)
+            self.next.setFocus()
+        self.tick(time.monotonic_ns())
 
     def _rescan(self):
         self.flow.plan = self.flow._polled_ns = None
@@ -244,7 +226,8 @@ class SetupWindow(QWidget):
 
     def _eye_pair(self, layout, meta):
         grid = QHBoxLayout()
-        grid.setSpacing(20)
+        layout.addSpacing(6)
+        grid.setSpacing(14)
         cards = {}
         for role in ("left_eye", "right_eye"):
             cards[role] = EyeCard(role, meta=meta)
@@ -258,14 +241,22 @@ class SetupWindow(QWidget):
         page, layout, heading, lead = _page()
         cards = self._eye_pair(layout, meta=False)
         for number, (role, panel) in enumerate(cards.items(), 1):
-            panel.choose = button(f"Choose picture {number}")
-            panel.choose.setStyleSheet("min-height: 30px;")
+            panel.choose = button("Choose picture", "choice")
+            panel.choose.setFont(theme.font(15, QFont.Weight.DemiBold))
+            key = Kbd(str(number), panel.choose)
+            key.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            key.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            width = panel.choose.fontMetrics().horizontalAdvance(panel.choose.text()) + 66
+            panel.choose.setFixedSize(width, 42)
+            key.setGeometry(width - 35, 8, 26, 26)
+            panel.view.setFocusProxy(panel.choose)
             panel.choose.setAccessibleName(f"Picture {number} is my left eye")
             panel.choose.clicked.connect(lambda _=False, selected=role: self._choose(selected))
             panel.view.setCursor(Qt.CursorShape.PointingHandCursor)
             panel.view.clicked.connect(lambda *_, selected=role: self._choose(selected))
-            panel.layout().addWidget(panel.choose)
+            panel.layout().addWidget(panel.choose, 0, Qt.AlignmentFlag.AlignCenter)
         message = Label("", size=13, role="error", wrap=True)
+        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(message)
         return {"page": page, "heading": heading, "lead": lead, "cards": cards, "message": message}
 
@@ -275,36 +266,18 @@ class SetupWindow(QWidget):
         return {"page": page, "heading": heading, "lead": lead, "cards": cards}
 
     def _build_screen(self):
-        page, layout, heading, lead = _page()
-        heading.setText("Fit the dot to your screen")
-        lead.setText("Sit about an arm’s length away. Keep your head still, even after setup.")
-        tips = card()
-        for index, (icon_name, text) in enumerate((
-                ("eye", "Move only your eyes. Look at each dot until it fills."),
-                ("target", "The last dots check how close the fit is."),
-                ("person", "If it pauses, press Space to continue. Esc stops the fit."))):
-            row = QFrame()
-            row.setProperty("role", "row")
-            row.setProperty("first", "true" if index == 0 else "false")
-            line = QHBoxLayout(row)
-            line.setContentsMargins(16, 11, 16, 11)
-            line.setSpacing(12)
-            line.addWidget(Icon(icon_name, 16))
-            line.addWidget(Label(text, size=14, wrap=True), 1)
-            tips.layout().addWidget(row)
-        layout.addWidget(tips)
-        layout.addSpacing(12)
-        message = Label("", size=14, role="warning", wrap=True)
+        page, layout, heading, lead = _page("screen")
+        message = Label("", size=15, role="warning", wrap=True)
+        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(message)
-        layout.addStretch(1)
-        return {"page": page, "heading": heading, "lead": lead, "message": message}
+        return {"page": page, "heading": heading, "lead": lead, "message": message,
+                "picture": layout.itemAt(0).widget()}
 
     def _build_done(self):
-        page, layout, heading, lead = _page()
-        layout.insertWidget(0, DoneMark())
-        layout.insertSpacing(1, 10)
-        layout.addWidget(Label("For controls, reopen EyeTrack or click the eye near the clock.", size=15, wrap=True))
-        layout.addStretch(1)
+        page, layout, heading, lead = _page("done")
+        tip = Label("Click the eye near the clock for controls.", size=15, role="muted", wrap=True)
+        tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(tip)
         return {"page": page, "heading": heading, "lead": lead}
 
     # Updates -------------------------------------------------------------
@@ -349,17 +322,26 @@ class SetupWindow(QWidget):
             self._shown_step = flow.step
             self.stack.setCurrentWidget(self.pages[flow.step]["page"])
             self.scroll.verticalScrollBar().setValue(0)
-            if flow.step == "connect":
-                self.pages["connect"]["name"].setFocus()
-            elif flow.step == "fit":
+            self.stack.updateGeometry()
+            self.stack.setFocus()
+            if flow.step == "fit":
                 flow.fit_status = flow.fit.status(now_ns)
             if flow.step != "screen" and not self.isVisible() and self.env.setup_window is self:
                 self.show()
-        self.steps.setVisible(flow.mode == "setup")
-        self.steps.set_current(STEPS.index(flow.step))
+        self.rename.setVisible(flow.step == "connect")
         self._recovery = None
         getattr(self, f"_show_{flow.step}")(now_ns)
-        self.countdown.setVisible(flow.ready_since is not None)
+        counting = flow.ready_since is not None
+        self.countdown.setVisible(counting)
+        self.starting.setVisible(counting)
+        if self.next.property("counting") != counting:
+            self.next.setProperty("counting", counting)
+            self.next.setMinimumWidth(116 if counting else 166)
+            self.next.style().unpolish(self.next)
+            self.next.style().polish(self.next)
+        if flow.step in ("match", "screen"):
+            message = self.pages[flow.step]["message"]
+            message.setVisible(bool(message.text()))
         if self.env.views_ready() or interrupted or self._session is None or flow.step not in ("match", "fit", "screen"):
             self._waiting_since = None
         elif self._waiting_since is None:
@@ -396,9 +378,8 @@ class SetupWindow(QWidget):
         count = self.env.display_count()
         active = self.env.controller.connection_state == "connected"
         page["heading"].setText("Put on your glasses" if plan and plan.found else "Connect your glasses")
-        page["lead"].setText("The eye cameras are already on. Start checks your setup." if active else
-                             "Sit about an arm’s length from the screen. Start opens the two eye cameras."
-                             if plan and plan.found else "EyeTrack checks for the cameras without opening them.")
+        page["lead"].setText("Sit an arm’s length from your screen." if plan and plan.found else
+                             "EyeTrack looks for the two eye cameras without opening them.")
         page["retry"].setVisible(plan is not None and not plan.found)
         if plan is None:
             title, hint = "Looking for glasses…", "Plug the glasses into a USB port on this PC."
@@ -417,19 +398,27 @@ class SetupWindow(QWidget):
         else:
             title = "Both eye cameras found" if plan.from_profile else "Two matching cameras found"
             pair = ", ".join(dict.fromkeys(camera.name for camera in plan.eyes))
-            hint = ("The front camera is available again. It stays off during setup." if plan.scene_changed else
-                    "The front camera stays off during setup." if plan.from_profile else
-                    f"{pair}  ·  If you’re unsure, unplug the glasses and check that this pair goes away.")
+            page["status"].setToolTip(f"{pair}\nUnplug the glasses to check that this pair disappears.")
+            hint = ("Your eye cameras are on." if active else "Start turns on both eye cameras.")
+            hint += " No video is saved."
+            if self._login_enabled:
+                hint += " EyeTrack also opens them at sign-in."
+            if plan.scene_changed:
+                hint += " The front camera is back and stays off."
             page["mark"].set("check", p.success)
         page["status"].setText(title)
+        if not plan or not plan.found:
+            page["status"].setToolTip("")
+        page["picture"].set_signal("success" if plan and plan.found else "warning" if plan else None)
         page["hint"].setText(hint)
         page["name_error"].setText(self.flow.name_error or self.flow.error or self.env.profile_problem or "")
+        page["name_error"].setVisible(bool(page["name_error"].text()))
+        editing = not page["name"].isHidden()
+        caption = "Cancel name" if editing else "Change wearer" if self._original_name else "Add name"
+        self.rename.setText(caption)
+        self.rename.setAccessibleName(caption)
         reuse = (plan and plan.from_profile and self.env.has_mapping() and not self.env._adding_wearer
                  and not self.flow.name_error)
-        next_step = ("We’ll check both eyes." if self.env.assignment_confirmed() else
-                     "First, show us which picture is your left eye.")
-        page["plan"].setText(f"{next_step} When both eyes are clear, the dots start after a countdown."
-                             if plan and plan.found and not reuse and self.flow.auto_start else "")
         note = ("Checking automatically…" if not plan or not plan.found else
                 "Connect a screen to continue" if not count else
                 "We’ll check your saved fit" if reuse else self._duration())
@@ -446,10 +435,14 @@ class SetupWindow(QWidget):
             status = fit["eyes"][role]
             card_widget.view.set_view(view, box=status["box"],
                                       lid=status["label"] == "Pupil behind the lower lid", label=label)
-            card_widget.badge.set(status["label"], status["color"])
-            card_widget.meter.set(status["meter"], status["color"])
-            card_widget.arrow.set(status["guide"][0], theme.current().muted)
-            card_widget.guide.setText(status["guide"][1])
+            clear = status["color"] == "success"
+            card_widget.arrow.set("check" if clear else status["guide"][0], theme.current().status(status["color"]))
+            guide = status["guide"][1]
+            if status["guide"][0] == "eye" and status["color"] == "warning":
+                guide = f"{label} · Look straight ahead."
+            card_widget.guide.setText(f"{label} clear" if clear else guide)
+            card_widget.view.setAccessibleDescription(
+                f"{status['label']}. Use the arrows to aim at the pupil, then press Enter.")
 
     def _show_match(self, now):
         page, flow = self.pages["match"], self.flow
@@ -463,14 +456,14 @@ class SetupWindow(QWidget):
                                  "Got it. Switching the two cameras round…")
         else:
             page["heading"].setText("Close your left eye")
-            page["lead"].setText("Choose the picture that closes. Can’t wink? Cover the camera under your left eye.")
+            page["lead"].setText("Click the picture that closes, or press 1 or 2.")
         self._views(page["cards"], match_done=done)
         manual = flow.match_phase == "waiting" and all(panel.view.view is not None for panel in page["cards"].values())
         for panel in page["cards"].values():
             panel.choose.setVisible(not done)
             panel.choose.setEnabled(manual)
         page["message"].setText(flow.error or "")
-        self._footer("Eyes matched" if done else "Click a picture or press 1 or 2" if manual else
+        self._footer("Open both eyes now" if done else "Can’t wink? Cover the camera under your left eye." if manual else
                      "Waiting for both pictures…", next_text=None, enabled=False,
                      back=flow.mode == "setup" and not done and flow.match_phase != "swapping")
 
@@ -485,6 +478,9 @@ class SetupWindow(QWidget):
             return
         page["heading"].setText(status["heading"])
         page["lead"].setText(status["lead"])
+        if not all(eye["box"] == "success" for eye in status["eyes"].values()):
+            page["heading"].setText("Center your pupils")
+            page["lead"].setText("Adjust the cameras until both boxes turn green. Click a pupil to correct its outline.")
         self._views(page["cards"], fit=status)
         aiming = any(panel.view.hasFocus() for panel in page["cards"].values())
         if aiming:
@@ -510,12 +506,15 @@ class SetupWindow(QWidget):
                     if flow.ready_since is None:
                         flow.ready_since = now
                     elapsed = now - flow.ready_since
-                    self.countdown.set(elapsed / flow.COUNTDOWN_NS, "accent")
+                    self.countdown.progress = min(1, elapsed / flow.COUNTDOWN_NS)
+                    self.countdown.update()
                     remaining = math.ceil((flow.COUNTDOWN_NS - elapsed) / 1e9)
+                    self.countdown.remaining = max(1, remaining)
                     if remaining <= 0 and ready:
                         self._begin_fit()
                         return
-                    self._footer(f"Starting in {max(1, remaining)} s   ·   {self._duration()}", next_text="Not yet")
+                    self.countdown.setAccessibleName(f"Starting in {max(1, remaining)} seconds")
+                    self._footer(self._duration(), next_text="Not yet")
                     return
             self._footer(self._duration() if ready else "Waiting for two steady pupils",
                          enabled=ready, next_text="Start screen fit" if not flow.auto_start or ready else None)
@@ -552,7 +551,9 @@ class SetupWindow(QWidget):
                 reason = "Both cameras are back. Try again to restart the dots from the beginning."
             page["message"].setText(reason.replace(" A more detailed fit may help.", " Keep your head still and retry."))
         elif flow.screen_phase == "passed":
-            page["heading"].setText("The dot is fitted to your screen")
+            page["picture"].subject = "done"
+            page["heading"].setText("Screen fit complete")
+            page["lead"].setText("Click the eye near the clock for controls.")
             page["message"].setText("")
             self._success(now=_now)
             return
@@ -563,7 +564,8 @@ class SetupWindow(QWidget):
                       "Your saved fit doesn’t match this setup. Check the dot again."
                       if not self.env.has_mapping() else "")
             page["message"].setText(reason)
-        page["lead"].setText("Sit about an arm’s length away. Keep your head still, even after setup.")
+        page["picture"].subject = "screen"
+        page["lead"].setText("Keep your head still. Look at each dot until it fills. Esc stops the fit.")
         ready = self._can_start()
         self._footer(self._duration() if ready else "Look straight ahead so both cameras can see your eyes.",
                      next_text="Try again" if flow.screen_phase == "failed" else "Start",

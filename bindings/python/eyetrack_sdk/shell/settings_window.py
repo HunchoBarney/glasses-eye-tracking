@@ -8,11 +8,12 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLa
                                QScrollArea, QVBoxLayout, QWidget)
 
 from . import theme
+from .instrument import Illustration
 from .overlay import OPACITIES, SIZES, paint_dot
-from .widgets import (Badge, Icon, Kbd, Label, Segmented, Switch, button, card, section,
-                      setting_row)
+from .widgets import (Badge, Icon, Kbd, Label, Segmented, Switch, Wordmark, button, card,
+                      section, setting_row)
 
-PAGES = (("general", "General", "gear"), ("dot", "Gaze dot", "eye"), ("shortcuts", "Shortcuts", "keyboard"),
+PAGES = (("general", "General", "sliders"), ("dot", "Gaze dot", "orbit"), ("shortcuts", "Shortcuts", "keyboard"),
          ("wearers", "Wearers", "person"), ("cameras", "Cameras", "camera"),
          ("privacy", "Diagnostics", "shield"))
 
@@ -23,15 +24,24 @@ class NavItem(QWidget):
     def __init__(self, key, text, icon_name):
         super().__init__()
         self.key, self.selected, self._hover = key, False, False
-        self.setFixedHeight(44)
+        self.setFixedHeight(42)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(text)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 0, 12, 0)
+        layout.setContentsMargins(14, 0, 12, 0)
         layout.setSpacing(12)
-        layout.addWidget(Icon(icon_name, 16))
-        layout.addWidget(Label(text, size=14), 1)
+        self.icon = Icon(icon_name, 20)
+        self.label = Label(text, size=15)
+        layout.addWidget(self.icon)
+        layout.addWidget(self.label, 1)
+
+    def select(self, selected):
+        self.selected = selected
+        self.icon.set(color="accent" if selected else "muted")
+        self.label.setFont(theme.font(15, QFont.Weight.DemiBold if selected else QFont.Weight.Normal))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if selected else Qt.FocusPolicy.ClickFocus)
+        self.update()
 
     def enterEvent(self, _event):
         self._hover = True
@@ -61,12 +71,9 @@ class NavItem(QWidget):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor(p.accent) if self.hasFocus() else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.hover))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(4, 2, -4, -2), 6, 6)
-        if self.selected:
-            painter.setBrush(QColor(p.accent))
-            painter.drawRoundedRect(QRectF(5, 12, 3, 16), 1.5, 1.5)
+        painter.setPen(QPen(QColor(p.accent), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.surface if self.selected else p.hover))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, 11)
 
 
 class DotPreview(QWidget):
@@ -79,12 +86,15 @@ class DotPreview(QWidget):
         self.setAccessibleName("Examples: both eyes, one eye, last position on hold")
 
     def paintEvent(self, _event):
-        p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(p.border), 1))
-        painter.setBrush(QColor(p.surface))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#303338"))
+        painter.drawRoundedRect(QRectF(self.rect()), 14, 14)
+        painter.setBrush(QColor("#52555b"))
+        for x in range(14, self.width() - 8, 12):
+            for y in range(14, 75, 12):
+                painter.drawEllipse(QPointF(x, y), .8, .8)
         scale = SIZES[self.settings["dot_size"]]
         painter.setFont(theme.font(13))
         width = self.width() / 3
@@ -92,13 +102,8 @@ class DotPreview(QWidget):
                                                         ("lost", 34, "On hold"))):
             x = (index + .5) * width
             painter.setOpacity(1)
-            painter.setPen(QColor(p.muted))
+            painter.setPen(QColor("#e7e8ea"))
             painter.drawText(QRectF(index * width, 77, width, 20), Qt.AlignmentFlag.AlignCenter, label)
-            painter.setPen(QColor(p.border))
-            if index:
-                painter.drawLine(QPointF(index * width, 18), QPointF(index * width, 91))
-            for i in range(-2, 3):
-                painter.drawLine(QPointF(x - width * .32, 42 + i * 9), QPointF(x + width * .32, 42 + i * 9))
             painter.setOpacity(OPACITIES[self.settings["dot_opacity"]])
             paint_dot(painter, QPointF(x, 42), state, halo,
                       scale=scale, style=self.settings["dot_style"])
@@ -113,16 +118,19 @@ class ConfirmDelete(QDialog):
         self.setModal(True)
         self.setFixedWidth(420)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 18)
-        layout.setSpacing(10)
-        layout.addWidget(Label("Delete wearer", size=18, weight=QFont.Weight.DemiBold))
-        layout.addWidget(Label(f"{name}'s setup, screen fit and offset are removed from this PC. "
-                               "This cannot be undone.", size=14, role="muted", wrap=True))
+        layout.setContentsMargins(26, 24, 26, 22)
+        layout.setSpacing(14)
+        layout.addWidget(Icon("trash", 28, "danger"))
+        layout.addWidget(Label("Delete wearer?", size=24, weight=QFont.Weight.DemiBold, display=True))
+        layout.addWidget(Label(f"This removes the setup, screen fit and dot adjustment for {name} "
+                               "from this PC. You can’t undo this.", size=15, role="muted", wrap=True))
         self.error = Label("", size=13, role="error", wrap=True)
         layout.addWidget(self.error)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel, delete = button("Cancel"), button("Delete", "danger")
+        cancel.setDefault(True)
+        delete.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
         delete.clicked.connect(self.accept)
         buttons.addWidget(cancel)
@@ -139,16 +147,18 @@ class SettingsWindow(QWidget):
         self.setWindowTitle("EyeTrack settings")
         self.setMinimumSize(650, 410)
         area = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(900, area.width() - 32), min(640, area.height() - 60))
+        self.resize(min(848, area.width() - 32), min(640, area.height() - 60))
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         nav = QVBoxLayout()
-        nav.setContentsMargins(10, 24, 10, 16)
-        nav.setSpacing(3)
-        heading = Label("EyeTrack", size=21, weight=QFont.Weight.Bold, display=True)
-        heading.setContentsMargins(16, 0, 0, 17)
-        nav.addWidget(heading)
+        nav.setContentsMargins(12, 20, 12, 18)
+        nav.setSpacing(2)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(12, 0, 0, 19)
+        brand.addWidget(Wordmark())
+        brand.addStretch()
+        nav.addLayout(brand)
         self.nav = {}
         for key, text, icon_name in PAGES:
             item = NavItem(key, text, icon_name)
@@ -156,14 +166,14 @@ class SettingsWindow(QWidget):
             nav.addWidget(item)
             self.nav[key] = item
         nav.addStretch(1)
-        self.identity = Label("", size=13, weight=QFont.Weight.DemiBold, wrap=True)
+        self.identity = Label("", size=14, weight=QFont.Weight.DemiBold, wrap=True)
         self.mode = Label("", size=13, role="muted")
         for label in (self.identity, self.mode):
             label.setContentsMargins(16, 0, 6, 0)
             nav.addWidget(label)
         side = QWidget()
         side.setObjectName("rail")
-        side.setFixedWidth(176)
+        side.setFixedWidth(184)
         side.setLayout(nav)
         root.addWidget(side)
         self.scroll = QScrollArea()
@@ -191,16 +201,14 @@ class SettingsWindow(QWidget):
             self.positions[self.page] = self.scroll.verticalScrollBar().value()
         self.page = key
         for name, item in self.nav.items():
-            item.selected = name == key
-            item.setFocusPolicy(Qt.FocusPolicy.StrongFocus if item.selected else Qt.FocusPolicy.ClickFocus)
-            item.update()
+            item.select(name == key)
         self.nav[key].setFocus()
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(24, 22, 24, 22)
-        layout.setSpacing(16)
+        layout.setContentsMargins(26, 20, 26, 16)
+        layout.setSpacing(14)
         title = dict((k, t) for k, t, _ in PAGES)[key]
-        layout.addWidget(Label(title, size=24, weight=QFont.Weight.DemiBold, display=True))
+        layout.addWidget(Label(title, size=29, weight=QFont.Weight.DemiBold, display=True))
         self.dynamic = {}
         getattr(self, f"_page_{key}")(layout)
         layout.addStretch(1)
@@ -224,8 +232,9 @@ class SettingsWindow(QWidget):
     def refresh(self):
         wearer = self.app.current_wearer()
         name = wearer.name if wearer else "No wearer selected"
-        self.identity.setText(self.identity.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight,
-                                                                   235 if " " in name else 132))
+        metrics = self.identity.fontMetrics()
+        width = 240 if all(metrics.horizontalAdvance(part) <= 133 for part in name.split()) else 133
+        self.identity.setText(metrics.elidedText(name, Qt.TextElideMode.ElideRight, width))
         self.identity.setToolTip(name)
         mode = "Paused" if self.app.paused else "Head preview" if self.app.head_motion() else "Eyes only"
         self.mode.setText(f"{mode}  ·  {self.app.mode_label()}")
@@ -264,21 +273,24 @@ class SettingsWindow(QWidget):
             preview.update()
 
     def _page_general(self, layout):
-        panel = card()
         body = QHBoxLayout()
-        body.setContentsMargins(18, 14, 16, 14)
+        body.setContentsMargins(16, 15, 16, 24)
+        body.setSpacing(20)
+        self.dynamic["glasses"] = Illustration()
+        self.dynamic["glasses"].setMaximumWidth(246)
         words = QVBoxLayout()
-        words.setSpacing(4)
-        self.dynamic["state"] = Label("", size=18, weight=QFont.Weight.DemiBold, wrap=True)
+        words.setSpacing(5)
+        self.dynamic["state"] = Label("", size=23, weight=QFont.Weight.DemiBold, display=True, wrap=True)
         self.dynamic["detail"] = Label("", role="muted", wrap=True)
         words.addWidget(self.dynamic["state"])
         words.addWidget(self.dynamic["detail"])
-        body.addLayout(words, 1)
         action = self.dynamic["action"] = button("", "accent")
         action.clicked.connect(lambda: self.app.do(action.property("command")))
-        body.addWidget(action)
-        panel.layout().addLayout(body)
-        layout.addWidget(panel)
+        words.addSpacing(8)
+        words.addWidget(action, 0, Qt.AlignmentFlag.AlignLeft)
+        body.addLayout(words, 5)
+        body.addWidget(self.dynamic["glasses"], 4)
+        layout.addLayout(body)
         login = self.dynamic["login"] = Switch(self.app.start_at_login(), "Start with Windows")
         login.toggled.connect(lambda value: (self.app.set_start_at_login(value),
                                              login.setChecked(self.app.start_at_login())))
@@ -289,17 +301,13 @@ class SettingsWindow(QWidget):
         fit = self.dynamic["fit"] = button("Follow dots")
         fit.clicked.connect(lambda: self.app.open_setup("screen"))
         layout.addWidget(section("On this PC", [
-            setting_row("Start with Windows", "Open the eye cameras when you sign in." if self.app.login_available()
+            setting_row("Start with Windows", "Open the cameras when you sign in." if self.app.login_available()
                         else "Unavailable in this session.", login),
-            setting_row("Camera setup", "Reconnect or change the cameras on your glasses.", setup),
+            setting_row("Camera setup", "Reconnect or change the glasses.", setup),
         ]))
-        accuracy = Badge("", "neutral")
-        self.dynamic["accuracy"] = accuracy
-        layout.addWidget(section("For this wearer", [
-            setting_row("Last screen check", "Typical distance from the check dots at setup, not live accuracy.",
-                        accuracy),
-            setting_row("Set up the screen again", "For a new screen or a dot that stays off. Replaces the saved "
-                        "fit only after it passes.", fit),
+        layout.addWidget(section("Screen fit", [
+            setting_row("Check your screen", "For a new display or a dot that stays off. Only a passing fit is saved.",
+                        fit),
         ]))
 
     def _page_dot(self, layout):
@@ -315,7 +323,7 @@ class SettingsWindow(QWidget):
         warning = self.dynamic["capture_warning"] = Label("Windows could not hide the dot. Pause before sharing.",
                                                           size=13, role="warning", wrap=True)
         layout.addWidget(warning)
-        layout.addWidget(section("Look", [
+        layout.addWidget(section("Appearance", [
             setting_row("Style", "A larger halo means less certainty.",
                         self._segmented("dot_style", (("ring", "Ring"), ("solid", "Solid")))),
             setting_row("Size", None, self._segmented("dot_size", (("small", "Small"), ("medium", "Medium"),
@@ -493,6 +501,9 @@ class SettingsWindow(QWidget):
         summary = self.dynamic["summary"] = Label("", size=14, wrap=True)
         layout.addWidget(summary)
         grid_card = card()
+        self.dynamic["accuracy"] = Label("", size=14, weight=QFont.Weight.DemiBold)
+        layout.addWidget(setting_row("Last screen check", "Distance from the check dots at setup, not live accuracy.",
+                                     self.dynamic["accuracy"], first=True))
         grid = QGridLayout()
         grid.setContentsMargins(16, 12, 16, 12)
         grid.setHorizontalSpacing(24)
@@ -528,7 +539,8 @@ class SettingsWindow(QWidget):
         status = self.app.status()
         if "motion" in self.dynamic:
             self._fill_motion(status)
-        if "accuracy" in self.dynamic:
+        if "glasses" in self.dynamic:
+            self.dynamic["glasses"].set_signal(status["color"])
             self.dynamic["setup"].setEnabled(not self.app.head_motion())
             self.dynamic["login"].setChecked(self.app.start_at_login())
             self.dynamic["state"].setText(status["title"])
@@ -543,9 +555,6 @@ class SettingsWindow(QWidget):
             action.setVisible(not self.app.stage.active)
             self.dynamic["fit"].setEnabled(not self.app.paused and not self.app.setup_needed and
                                            not self.app.head_motion() and self.app.assignment_confirmed())
-            error = self.app.fit_error()
-            self.dynamic["accuracy"].set(f"{error:.1f} px" if error is not None else "Unavailable",
-                                         "info" if error is not None else "neutral")
         for role, (device, badge) in self.dynamic.get("cameras", {}).items():
             text, status, color = self.app.camera_row(role)
             device.setToolTip(text)
@@ -602,6 +611,8 @@ class SettingsWindow(QWidget):
             start.style().polish(start)
 
     def _fill_diagnostics(self):
+        error = self.app.fit_error()
+        self.dynamic["accuracy"].setText(f"{error:.1f} px" if error is not None else "Unavailable")
         grid = self.dynamic.get("diag")
         if grid is None:
             return

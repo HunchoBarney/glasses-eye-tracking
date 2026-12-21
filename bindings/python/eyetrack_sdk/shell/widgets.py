@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
@@ -13,6 +14,8 @@ from . import theme
 
 _ICONS = {
     "eye": ["M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],
+    "orbit": [("circle", 8, 8, 6.3), ("circle", 8, 8, 2.4)],
+    "sliders": ["M2 5 H4 M8 5 H14 M2 11 H8 M12 11 H14", ("circle", 6, 5, 2), ("circle", 10, 11, 2)],
     "target": [("circle", 8, 8, 4.5), "M8 1.5 V4 M8 12 V14.5 M1.5 8 H4 M12 8 H14.5"],
     "glasses": [("circle", 4.3, 9.5, 2.8), ("circle", 11.7, 9.5, 2.8), "M7.1 9.3 C7.7 8.7 8.3 8.7 8.9 9.3 M1.5 9 L2.5 5.5 M14.5 9 L13.5 5.5"],
     "pause": ["M5.5 3.5 V12.5 M10.5 3.5 V12.5"],
@@ -41,6 +44,7 @@ _ICONS = {
 }
 
 
+@lru_cache(maxsize=128)
 def _path(spec):
     path = QPainterPath()
     tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", spec)
@@ -152,7 +156,27 @@ class Icon(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        draw_icon(painter, self.name, QRectF(self.rect()), theme.current().color(self.color or "muted"))
+        draw_icon(painter, self.name, QRectF(self.rect()), theme.current().color(self.color or "muted"), 1.35)
+
+
+class Wordmark(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(132, 34)
+        self.setAccessibleName("EyeTrack")
+
+    def paintEvent(self, _event):
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(p.text), 2.5))
+        painter.drawEllipse(QPointF(12, 17), 10, 10)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#ff6326"))
+        painter.drawEllipse(QPointF(14, 15), 4.5, 4.5)
+        painter.setFont(theme.font(19, QFont.Weight.Bold, display=True))
+        painter.setPen(QColor(p.text))
+        painter.drawText(QRectF(32, 0, 100, 33), Qt.AlignmentFlag.AlignVCenter, "EyeTrack")
 
 
 class Label(QLabel):
@@ -167,14 +191,29 @@ class Label(QLabel):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
 
 
+class Button(QPushButton):
+    def __init__(self, text, kind, icon_name):
+        super().__init__(text)
+        self.icon_name = icon_name
+        if kind:
+            self.setProperty("kind", kind)
+        self._refresh_icon()
+
+    def _refresh_icon(self):
+        if self.icon_name:
+            p = theme.current()
+            self.setIcon(icon(self.icon_name, p.bg if self.property("kind") == "accent" else p.muted))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.StyleChange:
+            self._refresh_icon()
+
+
 def button(text, kind=None, icon_name=None):
-    widget = QPushButton(text)
-    widget.setFont(theme.font(14))
+    widget = Button(text, kind, icon_name)
+    widget.setFont(theme.font(14, QFont.Weight.DemiBold))
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
-    if kind:
-        widget.setProperty("kind", kind)
-    if icon_name:
-        widget.setIcon(icon(icon_name, theme.current().on_accent if kind == "accent" else None))
     return widget
 
 
@@ -188,6 +227,7 @@ class Switch(QCheckBox):
         super().setChecked(checked)
         self.slide = QVariantAnimation(self)
         self.slide.setDuration(115)
+        self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.slide.valueChanged.connect(lambda _: self.update())
         self.toggled.connect(self._slide)
 
@@ -218,21 +258,17 @@ class Switch(QCheckBox):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(.55)
-        rect = QRectF(4, 7, 42, 22)
+        rect = QRectF(5, 7, 40, 22)
         checked = self.isChecked()
-        if checked:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p.accent))
-        else:
-            painter.setPen(QPen(QColor(p.muted), 1))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.text if checked else "#63676d" if p.dark else "#b0b3b8"))
         painter.drawRoundedRect(rect, 11, 11)
         x = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else 35 if checked else 15
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.on_accent if checked else p.muted))
-        painter.drawEllipse(QPointF(x, 18), 7, 7)
-        if self.hasFocus():
-            painter.setPen(QPen(QColor(p.text), 1.5))
+        painter.setBrush(QColor(p.bg if checked else "#ffffff"))
+        radius = 9 if self.isDown() else 8
+        painter.drawEllipse(QPointF(x, 18), radius, radius)
+        if self.hasFocus() or self.underMouse():
+            painter.setPen(QPen(QColor(p.accent if self.hasFocus() else p.muted), 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 14, 14)
 
@@ -249,10 +285,33 @@ class Segmented(QWidget):
         metrics = self.fontMetrics()
         self.widths = [metrics.horizontalAdvance(label) + 24 for _, label in self.options]
         self.setFixedSize(sum(self.widths) + 4, 36)
+        self.setMouseTracking(True)
+        self.hover = None
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(125)
+        self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.slide.valueChanged.connect(lambda _: self.update())
         self.set_value(value)
 
+    def _positions(self):
+        x = 2
+        for (key, label), width in zip(self.options, self.widths):
+            yield key, label, QRectF(x, 4, width, 28)
+            x += width
+
+    def _selected(self):
+        if self.slide.state() == QVariantAnimation.State.Running:
+            return self.slide.currentValue()
+        return next(rect for key, _, rect in self._positions() if key == self.value)
+
     def set_value(self, value):
+        previous = self._selected()
+        self.slide.stop()
         self.value = value
+        if self.isVisible():
+            self.slide.setStartValue(previous)
+            self.slide.setEndValue(self._selected())
+            self.slide.start()
         self.setAccessibleName(dict(self.options)[value])
         self.update()
 
@@ -264,39 +323,50 @@ class Segmented(QWidget):
         self.set_value(keys[(keys.index(self.value) + step) % len(keys)])
         self.changed.emit(self.value)
 
+    def mouseMoveEvent(self, event):
+        self.hover = next((key for key, _, rect in self._positions() if rect.contains(event.position())), None)
+        self.update()
+
+    def leaveEvent(self, event):
+        self.hover = None
+        self.update()
+
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        x = 2
-        for (key, _), width in zip(self.options, self.widths):
-            if x <= event.position().x() < x + width:
+        for key, _, rect in self._positions():
+            if rect.left() <= event.position().x() < rect.right():
                 if key != self.value:
                     self.set_value(key)
                     self.changed.emit(key)
                 return
-            x += width
 
     def paintEvent(self, _event):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(p.accent if self.hasFocus() else p.border), 1))
-        painter.setBrush(QColor(p.bg))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
-        x = 2
-        for (key, label), width in zip(self.options, self.widths):
-            rect = QRectF(x, 2, width, 32)
-            if key == self.value:
-                painter.setPen(QPen(QColor(p.muted), 1))
-                painter.setBrush(QColor(p.surface))
-                painter.drawRoundedRect(rect, 5, 5)
-            painter.setPen(QColor(p.text if key == self.value else p.muted))
+        painter.setPen(QPen(QColor(p.accent), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.raised))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
+        selected = self._selected().adjusted(2, 0, -2, 0)
+        for key, label, rect in self._positions():
+            if self.hover == key:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(p.hover))
+                painter.drawRoundedRect(rect.adjusted(2, 0, -2, 0), 7, 7)
+            painter.setPen(QColor(p.muted))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
-            x += width
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.text))
+        painter.drawRoundedRect(selected, 7, 7)
+        painter.setClipRect(selected)
+        painter.setPen(QColor(p.bg))
+        for _, label, rect in self._positions():
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
 
 
 class Badge(QWidget):
-    """A status pill: a dot and a short label in the status colour."""
+    """A short status label with an optional check or warning mark."""
 
     def __init__(self, text="", color="neutral", parent=None):
         super().__init__(parent)
@@ -319,44 +389,10 @@ class Badge(QWidget):
         tone = QColor(p.status(self.color))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        fill = QColor(tone)
-        fill.setAlphaF(0.14 if p.dark else 0.1)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(QRectF(self.rect()), 12, 12)
         if self.color in ("success", "warning", "danger"):
-            draw_icon(painter, "check" if self.color == "success" else "warn", QRectF(5, 5, 14, 14), tone, 2)
-        else:
-            painter.setBrush(tone)
-            painter.drawEllipse(QPointF(12, 12), 3, 3)
+            draw_icon(painter, "check" if self.color == "success" else "warn", QRectF(3, 4, 16, 16), tone, 1.7)
         painter.setPen(tone if self.color != "neutral" else QColor(p.muted))
-        painter.drawText(QRectF(20, 0, self.width() - 24, 24), Qt.AlignmentFlag.AlignVCenter, self.text)
-
-
-class Meter(QWidget):
-    def __init__(self, value=0.0, color="success", parent=None):
-        super().__init__(parent)
-        self.value, self.color = value, color
-        self.setFixedHeight(8)
-        self.setMinimumWidth(60)
-
-    def set(self, value, color):
-        value = None if value is None else max(0.0, min(1.0, value))
-        if (value, color) != (self.value, self.color):
-            self.value, self.color = value, color
-            self.update()
-
-    def paintEvent(self, _event):
-        p = theme.current()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = QRectF(0, 2.5, self.width(), 3)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.border))
-        painter.drawRoundedRect(track, 1.5, 1.5)
-        if self.value:
-            painter.setBrush(QColor(p.status(self.color)))
-            painter.drawRoundedRect(QRectF(0, 2.5, self.width() * self.value, 3), 1.5, 1.5)
+        painter.drawText(QRectF(22, 0, self.width() - 22, 24), Qt.AlignmentFlag.AlignVCenter, self.text)
 
 
 def paint_coverage(painter, centre, radius, filled, total=8, *, done_color=None, track=None):
@@ -400,7 +436,7 @@ def setting_row(title, detail=None, control=None, first=False):
     layout.setSpacing(12)
     text = QVBoxLayout()
     text.setSpacing(2)
-    text.addWidget(Label(title, size=14, weight=QFont.Weight.DemiBold, wrap=True))
+    text.addWidget(Label(title, size=15, weight=QFont.Weight.DemiBold, wrap=True))
     if detail:
         text.addWidget(Label(detail, size=13, role="muted", wrap=True))
     layout.addLayout(text, 1)
@@ -418,7 +454,7 @@ def section(title, rows, note=None):
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
-    layout.addWidget(Label(title, size=14, weight=QFont.Weight.DemiBold))
+    layout.addWidget(Label(title, size=16, weight=QFont.Weight.DemiBold, display=True))
     if note:
         layout.addWidget(Label(note, size=13, role="muted", wrap=True))
     frame = card()
