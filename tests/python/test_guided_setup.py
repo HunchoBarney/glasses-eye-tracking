@@ -130,6 +130,15 @@ class GuidedSetupTests(unittest.TestCase):
         self.window.tick(time.monotonic_ns())
         self.assertNotIn("Up to", self.window.note.text())
 
+    def test_a_compatible_other_mode_is_not_blocked_by_automatic_setup(self):
+        self.window.close()
+        self.shell.begin(self.flow.plan, "Alex")
+        self.shell.status_context = lambda now: {"other_mode": "Wide"}
+        self.shell.controller.connection_state = "connected"
+        self.shell.controller.runtime.assignment_confirmed = True
+        self.shell._prompt_for_match()
+        self.assertIsNone(self.shell.setup_window)
+
     def test_countdown_can_be_stopped_and_keyboard_pupil_correction_resets_readiness(self):
         self.start()
         self.choose_left()

@@ -890,7 +890,8 @@ class TrayApp(QObject):
         if self.setup_window is None:
             if not self.assignment_confirmed():
                 self.open_setup("match")
-            elif self.fit_suspect() or not self.has_mapping():
+            elif self.fit_suspect() or (not self.has_mapping() and
+                                        not self.status_context(time.monotonic_ns()).get("other_mode")):
                 self.open_setup("screen")
 
     def _update_stage(self):
