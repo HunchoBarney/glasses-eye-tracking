@@ -160,6 +160,10 @@ class CameraSettings:
         _atomic_json(self.state_path, document)
         self.saved = document
 
+    def forget_confirmation(self):
+        """The wearer must match the pictures again before these cameras are trusted."""
+        self._save(confirmation=None)
+
     def confirm(self, profile, connections):
         if (profile != self.profile or load_camera_profile(self.path) != profile or
                 self.connections(profile) != connections):
@@ -239,7 +243,7 @@ class CameraSettings:
             document["cameras"].append(camera)
         # Clear confirmation first, including when explicitly reapplying the same
         # IDs. If either atomic write fails, the next session remains unconfirmed.
-        self._save(confirmation=None)
+        self.forget_confirmation()
         _atomic_json(self.path, document)
         self.profile = tuple(result)
 
