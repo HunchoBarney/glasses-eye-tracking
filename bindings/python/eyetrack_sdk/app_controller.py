@@ -1,19 +1,17 @@
-"""Application state and commands, separate from capture, HTTP, and widgets."""
+"""What the app does and shows: camera sessions, screen fits, and the gaze dot. No widgets."""
 from __future__ import annotations
 
-from concurrent.futures import Future
 from dataclasses import asdict, dataclass
-import json
+from functools import wraps
 import logging
 import math
-from queue import Empty, Full, Queue
 import secrets
 import threading
 import time
 from typing import TYPE_CHECKING
 
 from .calibration_store import fit_geometry
-from .camera_settings import _device_key
+from .camera_settings import CameraSettings, device_key
 from .desktop import (clamp_to_displays, desktop_point, desktop_targets, display_pixel,
                       virtual_normalized, virtual_pixel)
 from .dot_presenter import DotPresenter
@@ -32,7 +30,21 @@ logger = logging.getLogger(__name__)
 
 
 class CommandError(ValueError):
-    pass
+    """An action that cannot be done now. The text tells the wearer why."""
+
+
+def _wearer_action(method):
+    """Something the wearer asked for: refused while the app closes. It clears
+    the last notice, and the result is published at once."""
+    @wraps(method)
+    def act(self, *args, **options):
+        self._check_owner()
+        if self.wants_quit:
+            raise CommandError("EyeTrack is closing.")
+        self.notice = None
+        method(self, *args, **options)
+        self._publish()
+    return act
 
 
 @dataclass(frozen=True)
@@ -51,7 +63,6 @@ class _PreviousFit:
     mapping: dict
     offset: tuple
     output_enabled: bool
-    output_mode: str
 
 
 class _DesktopSurface:
@@ -72,9 +83,6 @@ class _DesktopSurface:
                 desktop_targets(self.displays, checks, minimum=3))
 
 
-_Steady = Steady  # onboarding.py still imports this name.
-
-
 def json_safe(value):
     if isinstance(value, dict):
         return {str(key): json_safe(item) for key, item in value.items()}
@@ -86,12 +94,9 @@ def json_safe(value):
 
 
 class AppController:
-    """Owned by the desktop UI thread; transport sees only immutable snapshots.
+    """Runs on the desktop UI thread only. Call tick() on every frame."""
 
-    A request thread can enqueue a command or obtain a preview through the
-    runtime's lock. It cannot acknowledge references or call desktop widgets.
-    """
-    def __init__(self, runtime_factory, *, reference=None, dot_marker=None, all_screens=False,
+    def __init__(self, runtime_factory, *, reference=None, dot_marker=None,
                  camera_settings=None, calibration_store=None):
         self.runtime_factory = runtime_factory
         self.camera_settings = camera_settings
@@ -100,19 +105,13 @@ class AppController:
         self._pending_quarantine = {}
         self._next_quarantine_retry = 0
         self.reference, self.dot_marker = reference, dot_marker
-        self.all_screens = all_screens
         self.displays = ()
-        self.selected_display = None
         self.calibration_display = None
         self.calibration_surface = None
-        self.pace, self.mode = "auto", "quick"
-        self.output_mode, self.output_enabled = "gaze", False
+        self.output_enabled = False
         self.connection_state, self.notice = "stopped", None
         self.runtime_id = secrets.token_hex(12)
         self.runtime = self.eye_views = None
-        self._commands = Queue(maxsize=32)
-        self._published_lock = threading.Lock()
-        self._state_json = b"{}"
         self.state = {}
         self._closing_worker = None
         self._session_fault: Fault | None = None
@@ -149,21 +148,6 @@ class AppController:
     def _check_owner(self):
         if threading.get_ident() != self._owner:
             raise RuntimeError("App commands must run on the desktop UI thread")
-
-    def state_bytes(self):
-        with self._published_lock:
-            return self._state_json
-
-    def submit(self, command):
-        future = Future()
-        if not isinstance(command, dict):
-            future.set_exception(CommandError("A command must be an object"))
-            return future
-        try:
-            self._commands.put_nowait((dict(command), future))
-        except Full:
-            future.set_exception(CommandError("The controls are busy. Try again."))
-        return future
 
     def start(self):
         self._check_owner()
@@ -245,7 +229,6 @@ class AppController:
         if display_list == self.displays:
             return
         self._take_fit_warning()
-        previous = self.selected_display
         had_displays = bool(self.displays)
         if had_displays and self.has_mapping:
             self._previous_fit = self._remember_fit()
@@ -253,9 +236,6 @@ class AppController:
         if self._active():
             self.fit_failure = "The display layout changed during the fit. The new fit was stopped."
         self.displays = display_list
-        self.selected_display = next(
-            (item for item in display_list if previous and item.identity == previous.identity),
-            display_list[0] if display_list else None)
         if had_displays:
             self._invalidate_mapping("The display layout changed. Set up screen gaze again.")
             self._scope = "main"
@@ -292,25 +272,6 @@ class AppController:
         with self.runtime.lock:
             return self.runtime.session.stage in ("calibrate", "validate")
 
-    def _configure(self, command):
-        if self._active():
-            raise CommandError("Finish or cancel calibration before changing its settings.")
-        if set(command) - {"action", "runtime_id", "display", "pace", "mode"}:
-            raise CommandError("Unknown setup option")
-        pace, mode = command.get("pace", self.pace), command.get("mode", self.mode)
-        if pace not in ("auto", "manual"):
-            raise CommandError("Choose automatic or manual pacing")
-        if mode not in ("quick", "full"):
-            raise CommandError("Choose five or nine calibration points")
-        display = self.selected_display
-        if "display" in command:
-            display = next((item for item in self.displays if item.identity == command["display"]), None)
-            if display is None:
-                raise CommandError("That display is no longer connected.")
-        self.pace, self.mode = pace, mode
-        if display != self.selected_display:
-            self.selected_display = display
-
     @property
     def fit_scope(self):
         return self._scope if len(self.displays) > 1 else "main"
@@ -333,10 +294,15 @@ class AppController:
             raise CommandError("Connect a screen first.")
         return _DesktopSurface(sorted(screens, key=lambda d: not d.primary))
 
+    @staticmethod
+    def _fit_mode(surface):
+        """One screen needs a five-dot fit. The curve across several needs the full one."""
+        return "full" if len(surface.displays) > 1 else "quick"
+
     def fit_plan(self, scope, *, check=False):
         """Estimate stage time without pauses or retries, including paint and frame cadence."""
         surface = self._fit_surface(scope)
-        mode = "full" if len(surface.displays) > 1 else self.mode
+        mode = self._fit_mode(surface)
         train, checks = surface.targets(mode)
         count = len(train) + 1 + len(checks)
 
@@ -357,12 +323,12 @@ class AppController:
             return FitPlan(count, seconds(count), short, seconds(short))
         return FitPlan(count, seconds(count))
 
-    def _start_screen_fit(self, scope, previous, check):
+    def _calibrate_screens(self, scope, previous, check):
         runtime = self.runtime
         surface = self._fit_surface(scope)
         if check and self.fit_plan(scope, check=True).check_targets is None:
             raise CommandError("No matching saved fit to check. Choose a new screen fit.")
-        mode = "full" if len(surface.displays) > 1 else self.mode
+        mode = self._fit_mode(surface)
         prior = prior_target = None
         if previous:
             prior = previous.mapping, previous.offset
@@ -373,7 +339,7 @@ class AppController:
             saved = self.calibration_store.find(self._recovery_fingerprints(runtime, scope))
             if saved:
                 prior = saved[1], saved[2]
-        if not runtime.calibrate(surface.width, surface.height, guided=self.pace == "auto", mode=mode,
+        if not runtime.calibrate(surface.width, surface.height, guided=True, mode=mode,
                                  require_presentation=True, targets=surface.targets(mode)):
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
         self._scope = scope
@@ -450,7 +416,9 @@ class AppController:
         self._check_owner()
         return self._saved_scope(scope) is not None
 
-    def _use_saved_fit(self, scope):
+    @_wearer_action
+    def use_saved_fit(self, scope: str) -> None:
+        """Switch between the main screen and all screens without new dots."""
         self._take_fit_warning()
         runtime = self.runtime
         if not runtime or not self._connections_unchanged():
@@ -473,125 +441,96 @@ class AppController:
             self._fit_saved = True
             self._fit_frame = candidate.sequence
 
-    def _execute(self, command):
-        self._check_owner()
-        if command.get("runtime_id") != self.runtime_id:
-            raise CommandError("This camera session has changed. Try the action again.")
-        action = command.get("action")
-        if self.wants_quit and action != "quit":
-            raise CommandError("EyeTrack is closing.")
-        allowed = {
-            "start": set(), "stop": set(), "quit": set(), "reconnect": set(),
-            "configure": {"display", "pace", "mode"}, "output": {"mode", "enabled"},
-            "calibrate": {"scope", "check"}, "pause": set(), "resume": set(), "cancel": set(),
-            "use_saved_fit": {"scope"},
-            "collect": set(),
-            "select_pupil": {"role", "sequence", "generation", "x", "y"},
-            "swap_eyes": set(), "confirm_cameras": set(), "refresh_cameras": set(),
-            "assign_cameras": {"bindings"}, "camera_mode": {"mode"},
-        }.get(action)
-        if allowed is not None and set(command) - {"action", "runtime_id"} - allowed:
-            raise CommandError("Unknown option for this action")
-        if action == "reconnect" and self.connection_state == "stopping":
-            raise CommandError("The previous camera session is still stopping.")
-        self.notice = None
-        if action == "start":
-            self.start()
-        elif action in ("stop", "reconnect"):
-            self.stop(restart=action == "reconnect")
-        elif action == "quit":
-            self.wants_quit = True
-            self.stop()
-        elif action == "configure":
-            self._configure(command)
-        elif action == "use_saved_fit":
-            self._use_saved_fit(command.get("scope"))
-        elif action in ("swap_eyes", "assign_cameras", "confirm_cameras",
-                        "refresh_cameras", "camera_mode"):
-            if self.camera_settings is None:
-                raise CommandError("Camera settings are unavailable for this session.")
-            if self._active() or self.connection_state in ("starting", "stopping"):
-                raise CommandError("Finish or cancel calibration and wait for the cameras before changing them.")
-            if action == "refresh_cameras":
-                self.camera_settings.refresh()
-            elif action == "confirm_cameras":
-                if (self.runtime is None or self.connection_state != "connected" or
-                        not self.runtime.camera_views_ready()):
-                    raise CommandError("Wait for fresh images from both eye cameras before confirming their sides.")
-                self.camera_settings.confirm(self.runtime.profile, self.runtime.camera_connections)
-                self.runtime.confirm_camera_assignment()
-            else:
-                if action == "camera_mode":
-                    self.camera_settings.set_mode(command.get("mode"))
-                elif action == "swap_eyes":
-                    self.camera_settings.swap_eyes()
-                else:
-                    self.camera_settings.assign(command.get("bindings"))
-                self.stop(restart=True)
-        elif action == "output":
-            mode, enabled = command.get("mode"), command.get("enabled")
-            if mode not in ("gaze", "right_motion", "left_motion") or type(enabled) is not bool:
-                raise CommandError("Invalid desktop dot setting")
-            if enabled and self.runtime is not None and not getattr(self.runtime, "assignment_confirmed", True):
-                raise CommandError("Confirm the eye camera sides before enabling the desktop dot.")
-            self.output_mode, self.output_enabled = mode, enabled
-            self._last_dot = self._retry_dot = None
-        elif action in ("calibrate", "pause", "resume", "cancel", "collect", "select_pupil"):
-            if self.runtime is None or self.connection_state != "connected":
-                raise CommandError("Start the eye cameras before using this control.")
-            runtime = self.runtime
-            if action == "calibrate":
-                self._take_fit_warning()
-                if not getattr(runtime, "assignment_confirmed", True):
-                    raise CommandError("Confirm the eye camera sides before setting up screen gaze.")
-                display = self.selected_display
-                if self.reference is None or display is None:
-                    raise CommandError("Desktop calibration is unavailable on this display.")
-                if self._active():
-                    raise CommandError("Calibration is already running.")
-                previous_fit = self._remember_fit()
-                check = command.get("check", False)
-                if type(check) is not bool:
-                    raise CommandError("Choose a saved fit check or a new fit.")
-                self._start_screen_fit(command.get("scope", self.fit_scope if check else "all"),
-                                       previous_fit, check)
-                self.fit_failure = None
-                if previous_fit is not None:
-                    self._previous_fit = previous_fit
-                self._last_dot = self._dot_sequence = self._offscreen_since = None
-                self.dot_presenter.reset()
-                self.output_enabled, self.output_mode = True, "gaze"
-                self.reference.clear()
-            elif action == "pause":
-                runtime.pause_calibration()
-            elif action == "resume":
-                runtime.retry_target()
-            elif action == "cancel":
-                self._take_fit_warning()
-                if self._active():
-                    self.fit_failure = "Screen fit cancelled."
-                    runtime.cancel_calibration()
-                    self.output_enabled = self.fit_suspect
-                    self._hide_markers()
-                    self._restore_previous()
-            elif action == "collect":
-                if not runtime.collect():
-                    raise CommandError("Wait for the marker to settle and both pupils to be tracked.")
-            else:
-                if self._active():
-                    raise CommandError("Cancel calibration before correcting a pupil lock.")
-                self.eye_views.select_pupil(
-                    command.get("role"), sequence=command.get("sequence"),
-                    generation=command.get("generation"), x=command.get("x"), y=command.get("y"))
-                self._last_dot = None
-                if not self.has_mapping:
-                    self.calibration_display = self.calibration_surface = None
-                    self._hide_markers()
-        else:
-            raise CommandError("Unknown control action")
-        self._publish()
-        return {"ok": True, "runtime_id": self.runtime_id,
-                "rotate_token": action in ("start", "reconnect", "swap_eyes", "assign_cameras", "camera_mode")}
+    def _change_cameras(self) -> CameraSettings:
+        """The camera settings, when nothing is using the cameras for a fit."""
+        if self.camera_settings is None:
+            raise CommandError("Camera settings are unavailable for this session.")
+        if self._active() or self.connection_state in ("starting", "stopping"):
+            raise CommandError("Finish or cancel calibration and wait for the cameras before changing them.")
+        return self.camera_settings
+
+    @_wearer_action
+    def set_camera_mode(self, mode: str) -> None:
+        """Restart the cameras in "detail" (wide) or "fast" mode."""
+        self._change_cameras().set_mode(mode)
+        self.stop(restart=True)
+
+    @_wearer_action
+    def swap_eyes(self) -> None:
+        self._change_cameras().swap_eyes()
+        self.stop(restart=True)
+
+    @_wearer_action
+    def confirm_cameras(self) -> None:
+        """The wearer says each camera shows the eye it is named after."""
+        settings, runtime = self._change_cameras(), self.runtime
+        if runtime is None or self.connection_state != "connected" or not runtime.camera_views_ready():
+            raise CommandError("Wait for fresh images from both eye cameras before confirming their sides.")
+        settings.confirm(runtime.profile, runtime.camera_connections)
+        runtime.confirm_camera_assignment()
+
+    def _connected_runtime(self):
+        if self.runtime is None or self.connection_state != "connected":
+            raise CommandError("Start the eye cameras before using this control.")
+        return self.runtime
+
+    @_wearer_action
+    def select_pupil(self, role: str, *, sequence: int, generation: int, x: float, y: float) -> None:
+        """The wearer pointed at the pupil in one eye image."""
+        self._connected_runtime()
+        if self._active():
+            raise CommandError("Cancel calibration before correcting a pupil lock.")
+        self.eye_views.select_pupil(role, sequence=sequence, generation=generation, x=x, y=y)
+        self._last_dot = None
+        if not self.has_mapping:
+            self.calibration_display = self.calibration_surface = None
+            self._hide_markers()
+
+    @_wearer_action
+    def start_screen_fit(self, scope: str, *, check: bool = False) -> None:
+        """Show the fit dots on the "main" screen or on "all" of them. With
+        check, test the active fit with a few dots instead of making a new one."""
+        runtime = self._connected_runtime()
+        self._take_fit_warning()
+        if not getattr(runtime, "assignment_confirmed", True):
+            raise CommandError("Confirm the eye camera sides before setting up screen gaze.")
+        if self.reference is None or not self.displays:
+            raise CommandError("Desktop calibration is unavailable on this display.")
+        if self._active():
+            raise CommandError("Calibration is already running.")
+        previous_fit = self._remember_fit()
+        self._calibrate_screens(scope, previous_fit, check)
+        self.fit_failure = None
+        if previous_fit is not None:
+            self._previous_fit = previous_fit
+        self._last_dot = self._dot_sequence = self._offscreen_since = None
+        self.dot_presenter.reset()
+        self.output_enabled = True
+        self.reference.clear()
+
+    @_wearer_action
+    def resume_screen_fit(self) -> None:
+        """Continue a fit that paused itself when it lost sight of the eyes."""
+        self._connected_runtime().retry_target()
+
+    @_wearer_action
+    def cancel_screen_fit(self) -> None:
+        """Stop the fit and go back to the one before it."""
+        runtime = self._connected_runtime()
+        self._take_fit_warning()
+        if self._active():
+            self.fit_failure = "Screen fit cancelled."
+            runtime.cancel_calibration()
+            self.output_enabled = self.fit_suspect
+            self._hide_markers()
+            self._restore_previous()
+
+    def run(self, action: str, **options) -> None:
+        """Call an action by its old name. Only until the shell calls the methods."""
+        {"camera_mode": self.set_camera_mode, "swap_eyes": self.swap_eyes,
+         "confirm_cameras": self.confirm_cameras, "select_pupil": self.select_pupil,
+         "calibrate": self.start_screen_fit, "use_saved_fit": self.use_saved_fit,
+         "resume": self.resume_screen_fit, "cancel": self.cancel_screen_fit}[action](**options)
 
     def tick(self):
         self._check_owner()
@@ -615,21 +554,7 @@ class AppController:
                     self.connection_state = "connected"
                 else:
                     self.connection_state = "starting"
-        for _ in range(8):
-            try:
-                command, future = self._commands.get_nowait()
-            except Empty:
-                break
-            if not future.set_running_or_notify_cancel():
-                continue
-            try:
-                future.set_result(self._execute(command))
-            except (CommandError, ValueError, RuntimeError, OSError) as error:
-                future.set_exception(error)
-        # Resolve queued Stop/Quit against the old session before an automatic
-        # reconnect changes its identity or opens any replacement camera.
-        if (self._restart and self.runtime is None and self._closing_worker is None and
-            not self.wants_quit and self._commands.empty()):
+        if self._restart and self.runtime is None and self._closing_worker is None and not self.wants_quit:
             self._restart = False
             self.start()
         self._sync_saved_mapping()
@@ -651,7 +576,7 @@ class AppController:
     def _fingerprint(self, runtime, scope):
         """The geometry a mapping depends on: which camera is each eye, its
         mounting, the capture mode and the screen layout it covers."""
-        eyes = {config.role: [_device_key(config.device_instance_id, config.platform),
+        eyes = {config.role: [device_key(config.device_instance_id, config.platform),
                               int(config.orientation)]
                 for config in runtime.profile if config.role in ("right_eye", "left_eye")}
         screen = {"displays": [asdict(item) for item in self.displays]}
@@ -671,7 +596,7 @@ class AppController:
                 return None
             fingerprint = self._fingerprint(runtime, self._scope)
             return _PreviousFit(runtime.generation, self.calibration_store, fingerprint, mapping,
-                                self.gaze_offset, self.output_enabled, self.output_mode)
+                                self.gaze_offset, self.output_enabled)
 
     def _take_fit_warning(self):
         runtime = self.runtime
@@ -764,7 +689,7 @@ class AppController:
         if previous.store is not None:
             previous.store.bind(previous.fingerprint, previous.mapping)
         self._install_mapping(previous.fingerprint, previous.mapping, display, previous.offset)
-        self.output_enabled, self.output_mode = previous.output_enabled, previous.output_mode
+        self.output_enabled = previous.output_enabled
         self.notice = "Restored the previous checked screen fit."
 
     def _matching_display(self, fingerprint, mapping):
@@ -870,7 +795,7 @@ class AppController:
             return
         self._install_mapping(fingerprint, mapping, display, offset)
         self._fit_saved = True
-        self.output_enabled, self.output_mode = True, "gaze"
+        self.output_enabled = True
         self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         self._publish()
 
@@ -934,7 +859,7 @@ class AppController:
             session = runtime.session
             motion = getattr(session, "motion", None)
             hold = motion and not motion.current(now)
-            reason = (motion.error or motion.problem or "Waiting for synchronized gaze.") if hold else ""
+            reason = (motion.error or motion.problem or "Hold still while the cameras catch up.") if hold else ""
             generation = runtime.generation
             if simulated:
                 sample_ns = min((item[2] for item in session.eye_estimates.values()), default=None)
@@ -1078,18 +1003,15 @@ class AppController:
         if stage in ("calibrate", "validate") or not self.output_enabled:
             self.dot_presenter.reset()
             self._hide_dot()
-        elif self.fit_suspect and self.selected_display is not None:
+        elif self.fit_suspect and self.displays:
             self._present_suspect(runtime, stage, simulated)
-        elif self.output_mode != "gaze":
-            self._present_motion_preview(runtime)
         else:
             self._present_gaze(runtime, stage, simulated)
 
     def _present_disconnected(self):
         """A failed camera keeps the dot where it was, in the error look."""
         keep = (self.connection_state == "error" and self.output_enabled and
-                self.output_mode == "gaze" and self.dot_marker is not None and
-                self.dot_presenter.has_point)
+                self.dot_marker is not None and self.dot_presenter.has_point)
         self._hide_markers(dot=not keep)
         if keep:
             self._show_dot(self.dot_presenter.render(None, fault=self.fault.message))
@@ -1107,23 +1029,11 @@ class AppController:
             self._hide_dot()
             return
         point = self._suspect_point or next(
-            (d for d in self.displays if d.primary), self.selected_display).point((0.5, 0.95))
+            (d for d in self.displays if d.primary), self.displays[0]).point((0.5, 0.95))
         self._draw_dot(point, state="lost", halo_px=DotPresenter.MAX_HALO_PX, test=simulated)
         self._dot_visible = True
         self.dot_status = {"state": "lost", "message": "Check the screen fit. Pointer actions are off.",
                            "opacity": 1.0, "halo_px": DotPresenter.MAX_HALO_PX, "edge": False}
-
-    def _present_motion_preview(self, runtime):
-        state = runtime.motion_preview("right_eye" if self.output_mode == "right_motion" else "left_eye")
-        point = None
-        if state.point is not None and self.selected_display is not None:
-            point = (desktop_point(self.displays, state.point) if self.all_screens else
-                     self.selected_display.point(state.point))
-        if point is None:
-            self._hide_dot()
-            return
-        self.dot_marker.show(point, kind="motion", radius=11, label="motion")
-        self._dot_visible = True
 
     def _publish(self):
         performance, metrics = {}, None
@@ -1131,8 +1041,6 @@ class AppController:
             "align", "Start your eye cameras when ready.", {"phase": "inactive"}, False,
             "Start the eye cameras to continue.")
         simulated = False
-        assignment_confirmed = self.camera_settings is None
-        can_confirm = False
         if self.runtime is not None:
             runtime = self.runtime
             with runtime.lock:
@@ -1146,12 +1054,10 @@ class AppController:
                     runtime.session.usable(pair, now), now.value_ns)
                 simulated = runtime.session.source_kind != SourceKind.LIVE
                 assignment_confirmed = getattr(runtime, "assignment_confirmed", True)
-                can_confirm = (self.camera_settings is not None and self.connection_state == "connected" and
-                               runtime.camera_views_ready())
                 can_calibrate = (self.connection_state == "connected" and runtime.ready and usable and
                                  assignment_confirmed and
                                  self.reference is not None and
-                                 self.selected_display is not None and stage not in ("calibrate", "validate"))
+                                 bool(self.displays) and stage not in ("calibrate", "validate"))
                 ready_reason = (
                     "Check and confirm the eye sides in Your eye cameras."
                     if not assignment_confirmed else
@@ -1168,43 +1074,19 @@ class AppController:
                 row["status_state"] = ("stale" if raw == "stale" else "tracking" if steady else
                                        "acquiring" if raw == "tracking" else raw)
         fault = self.fault
-        state = {
-            "version": 1, "runtime_id": self.runtime_id, "test_mode": simulated,
-            "connection": {"state": self.connection_state,
-                           "error": fault.message if fault and self.connection_state == "error" else None},
+        self.state = json_safe({
+            "runtime_id": self.runtime_id, "test_mode": simulated,
+            "connection": {"state": self.connection_state},
             "fault": {"code": fault.code, "message": fault.message} if fault else None,
             "notice": self.notice,
-            "overlay_error": self.display_fault.message if self.display_fault else None,
             "cameras": performance,
-            "camera_setup": {
-                "available": self.camera_settings is not None,
-                "confirmed": assignment_confirmed, "can_confirm": can_confirm,
-                "eye_mode": (self.camera_settings.eye_mode if self.camera_settings else
-                             getattr(self.runtime, "eye_mode", "detail")),
-                "bindings": self.camera_settings.choices() if self.camera_settings else {},
-            },
             "readiness": {"can_calibrate": can_calibrate, "reason": ready_reason},
             "calibration": {"stage": stage, "message": message, "collection": collection,
-                            "metrics": metrics, "pace": self.pace, "mode": self.mode,
-                            "fit_suspect": self.fit_suspect},
-            "output": {"enabled": self.output_enabled, "mode": self.output_mode,
-                       "visible": self._dot_visible, "all_screens": self.all_screens,
-                       "dot": self.dot_status},
-            "displays": [asdict(item) for item in self.displays],
-            "selected_display": self.selected_display.identity if self.selected_display else None,
-            "capabilities": {"overlay": self.reference is not None},
-            "diagnostics": {"research_validation": False, "footage_saved": False},
-        }
-        state["offset"] = list(self.gaze_offset)
-        self.state = json_safe(state)
-        encoded = json.dumps(self.state, allow_nan=False, separators=(",", ":")).encode("utf-8")
-        with self._published_lock:
-            self._state_json = encoded
+                            "metrics": metrics, "fit_suspect": self.fit_suspect},
+            "output": {"enabled": self.output_enabled, "visible": self._dot_visible, "dot": self.dot_status},
+            "offset": list(self.gaze_offset),
+        })
         self._next_publish = time.monotonic() + 0.15
-
-    def run(self, action, **options):
-        """Run one command now, on the UI thread, against the current session."""
-        return self._execute({"action": action, "runtime_id": self.runtime_id, **options})
 
     @property
     def has_mapping(self):
@@ -1247,10 +1129,10 @@ class AppController:
                               getattr(runtime.world, "scene", None) is None):
             raise CommandError("Use the glasses profile with all three cameras.")
         if runtime.scene_worker and runtime.scene_worker.thread.is_alive():
-            raise CommandError("Scene camera is closing. Try again in a moment.")
+            raise CommandError("Front camera is closing. Try again in a moment.")
         with runtime.lock:
             key = {"fit": runtime.session.calibration_id, "offset": list(self.gaze_offset),
-                   "camera": _device_key(config.device_instance_id, config.platform),
+                   "camera": device_key(config.device_instance_id, config.platform),
                    "orientation": int(config.orientation)}
         motion = HeadMotion(self.fit_displays, self.gaze_offset, self.calibration_store.scene_reference(key))
         with runtime.lock:
@@ -1286,7 +1168,7 @@ class AppController:
                 return None
             if motion.error:
                 if motion.thread.is_alive():
-                    raise CommandError("Scene camera is closing. Try again in a moment.")
+                    raise CommandError("Front camera is closing. Try again in a moment.")
                 scene_camera = next(config for config in runtime.profile if config.role == "world")
                 motion = HeadMotion(self.fit_displays, self.gaze_offset)
                 self._run_motion(motion, scene_camera)
@@ -1310,7 +1192,7 @@ class AppController:
         """Unclamped gaze pixel, only while both the estimate and dot are on the same screen."""
         runtime = self.runtime
         if (self.fit_suspect or self._last_dot is None or runtime is None or self.connection_state != "connected" or
-                not self.output_enabled or self.output_mode != "gaze" or self.calibration_display is None):
+                not self.output_enabled or self.calibration_display is None):
             return None
         view, pixel, stamp, generation = self._last_dot
         if pixel is None or stamp is None or view.state not in self.TRACKED_LOOKS or self.dot_presenter.confirming_move:
@@ -1392,7 +1274,3 @@ class AppController:
         if self._closing_worker is not None:
             self._closing_worker.join()
             self.tick()
-        while not self._commands.empty():
-            _, future = self._commands.get_nowait()
-            if not future.done():
-                future.set_exception(CommandError("EyeTrack has closed."))

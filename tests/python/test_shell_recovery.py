@@ -255,7 +255,9 @@ class ShellRecoveryTests(unittest.TestCase):
             settings = shell.open_settings()
             settings.dynamic["fit"].click()
             window = shell.setup_window
-            self.assertTrue(rig.pump(window.next.isEnabled, 5))
+            self.assertTrue(rig.pump(window.next.isEnabled, 5), {
+                "confirmed": shell.assignment_confirmed(), "views": shell.views_ready(),
+                "readiness": controller.state["readiness"], "connection": controller.state["connection"]})
             self.assertFalse(window.scope.isVisible())
             self.assertTrue(window.method.isVisible())
             self.assertIn("5 dots", window.note.text())
