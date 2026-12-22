@@ -217,6 +217,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
         with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.assertTrue(pump(lambda: place.called, 2))
+            self.assertFalse(shell.overlay.visible, "the old dot must not look live")
         self.assertTrue(shell.controller.has_mapping)
         self.assertTrue(pump(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2),
                         shell.status())
