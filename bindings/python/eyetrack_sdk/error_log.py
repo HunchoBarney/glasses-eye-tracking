@@ -22,7 +22,7 @@ MAX_BYTES = 256 * 1024  # In each of the two files.
 REPEAT_AFTER_S = 60.0
 
 _QUOTED_PATH = re.compile(r"""(["'])(?:[A-Za-z]:[\\/]|\\\\|/)(?:(?!\1)[^\n])*\1""")
-_BARE_PATH = re.compile(r"""(?<![\w"'])[A-Za-z]:[\\/][^\n]*""")
+_BARE_PATH = re.compile(r"""(?<![\w"'])(?:[A-Za-z]:[\\/]|\\\\)[^\n]*""")
 _CAMERA_ID = re.compile(r"(?:\\+[?.]\\+)?\busb[\\#]\S+", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)

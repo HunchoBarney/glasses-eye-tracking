@@ -14,6 +14,7 @@ class FaultCode(StrEnum):
     CAMERA_DENIED = "camera_denied"
     CAMERA_FAILED = "camera_failed"
     CAMERA_DISCONNECTED = "camera_disconnected"
+    SETTINGS_BUSY = "settings_busy"
     STREAM_STALE = "stream_stale"
     DISPLAY_FAILED = "display_failed"
     INTERNAL = "internal"

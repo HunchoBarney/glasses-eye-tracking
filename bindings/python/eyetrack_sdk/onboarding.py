@@ -567,9 +567,14 @@ class SetupFlow:
         if self._polled_ns is not None and now_ns - self._polled_ns < self.POLL_NS:
             return
         cameras = self.env.cameras()
-        if cameras is not None:
-            self._polled_ns = now_ns
-            self.plan = plan_cameras(cameras, self.env.saved_profile())
+        if cameras is None:
+            return
+        self._polled_ns = now_ns
+        try:
+            saved = self.env.saved_profile()
+        except OSError:
+            return  # Not known yet. Without the saved pair, these cameras would look like new ones.
+        self.plan = plan_cameras(cameras, saved)
 
     def _update_fit(self, now_ns: int) -> None:
         for role, point in self._observations(now_ns):

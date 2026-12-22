@@ -26,7 +26,7 @@ class FaultFromTests(unittest.TestCase):
     def test_codes_are_published_as_plain_text(self):
         self.assertEqual({code.value for code in FaultCode}, {
             "camera_busy", "camera_missing", "camera_denied", "camera_failed", "camera_disconnected",
-            "stream_stale", "display_failed", "internal"})
+            "settings_busy", "stream_stale", "display_failed", "internal"})
 
 
 if __name__ == "__main__":
