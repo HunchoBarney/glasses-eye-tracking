@@ -17,6 +17,8 @@ import math
 from dataclasses import dataclass
 
 from . import PixelFormat
+from .fit_checks import MAX_DISAGREEMENT
+from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS
 
 PARK_NS = 2_000_000_000
 
@@ -58,9 +60,6 @@ class DotPresenter:
     TREND_S = 0.060
     RELEASE_S = 0.050
     SETTLE_NS = 220_000_000
-    PAIR_SKEW_NS = 40_000_000
-    MAX_AGE_NS = 100_000_000
-    AGREE = 0.08
     OFFSET_RATE = 0.05
     HOLD_NS = 70_000_000
     BLINK_NS = 400_000_000
@@ -182,14 +181,14 @@ class DotPresenter:
         try:
             (x, y), quality, time_ns = estimate
             return (math.isfinite(x) and math.isfinite(y) and 0.15 <= quality <= 1 and
-                    type(time_ns) is int and 0 <= now_ns - time_ns <= DotPresenter.MAX_AGE_NS)
+                    type(time_ns) is int and 0 <= now_ns - time_ns <= MAX_INPUT_AGE_NS)
         except (TypeError, ValueError, OverflowError):
             return False
 
     def _fuse(self, eyes):
         """(point, state, spread px, sample ns) from usable per-eye estimates."""
         ox, oy = self._offset
-        if len(eyes) == 2 and abs(eyes[0][2] - eyes[1][2]) > self.PAIR_SKEW_NS:
+        if len(eyes) == 2 and abs(eyes[0][2] - eyes[1][2]) > MAX_PAIR_GAP_NS:
             newer = 0 if eyes[0][2] > eyes[1][2] else 1
             eyes = {newer: eyes[newer]}
         if len(eyes) == 1:
@@ -200,7 +199,7 @@ class DotPresenter:
         (right, right_quality, right_ns), (left, left_quality, left_ns) = eyes[0], eyes[1]
         residual = (right[0] - left[0] - ox, right[1] - left[1] - oy)
         disagreement = math.dist(right, left)
-        if disagreement <= self.AGREE:
+        if disagreement <= MAX_DISAGREEMENT:
             dt = (max(right_ns, left_ns) - self._raw_ns) / 1e9 if self._raw_ns is not None else 1 / 30
             rate = 1 - (1 - self.OFFSET_RATE) ** min(2, dt * 30)
             self._offset_weight += rate * (1 - self._offset_weight)
@@ -211,7 +210,7 @@ class DotPresenter:
         total = right_quality + left_quality
         point = tuple((right_quality * (r - o / 2) + left_quality * (l + o / 2)) / total
                       for r, l, o in zip(right, left, (ox, oy)))
-        excess = max(0.0, disagreement - self.AGREE)
+        excess = max(0.0, disagreement - MAX_DISAGREEMENT)
         spread = 0.5 * excess * math.hypot(*self.surface_px) / math.sqrt(2)
         return (point, "tracking" if excess == 0 else "uncertain", spread,
                 max(right_ns, left_ns))

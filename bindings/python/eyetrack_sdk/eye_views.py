@@ -15,7 +15,7 @@ import threading
 
 from .camera_settings import EYE_ROLES
 from .eye_stream import MAX_INPUT_AGE_MS, is_fresh
-from .performance import preview_ppm_raw
+from .performance import preview_rgb
 
 
 @dataclass(frozen=True)
@@ -67,9 +67,8 @@ class EyeViews:
             if cached is not None and cached[0] == key:
                 return cached[1]
             factor = max(1, math.ceil(max(meta.width / self.MAX_EDGE, meta.height / self.MAX_EDGE)))
-            rgb, factor, view_width, view_height = preview_ppm_raw(
-                frame.data, meta.width, meta.height, frame.row_stride, meta.pixel_format,
-                orientation, factor=factor, rgb_only=True)
+            rgb, view_width, view_height = preview_rgb(
+                frame.data, meta.width, meta.height, frame.row_stride, meta.pixel_format, orientation, factor=factor)
             width, height = (view_width + factor - 1) // factor, (view_height + factor - 1) // factor
             pupil = None
             values = (feature.x, feature.y, feature.radius_x, feature.radius_y, feature.angle_radians)

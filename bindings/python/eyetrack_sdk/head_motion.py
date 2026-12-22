@@ -17,10 +17,11 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 from . import CameraConfig, Orientation, SdkError, Status
+from .camera_settings import excluded
 from .capture import CameraCapture, CapturedFrame
 from .desktop import Display, display_normalized, display_pixel, virtual_normalized, virtual_pixel
-from .onboarding import excluded
-from .samples import CameraRole, SourceKind, Timestamp
+from .fit_checks import MAX_DISAGREEMENT
+from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS, CameraRole, SourceKind, Timestamp
 
 # screen_pose is imported where it is used: it loads OpenCV, which only a started preview needs.
 if TYPE_CHECKING:
@@ -51,9 +52,6 @@ SILENT_S = 2.0  # A shorter pause is not worth blaming the camera for.
 
 MAX_POSE_AGE_NS = 55_000_000  # Three images at 60 Hz: older, and the head may have moved on.
 MAX_POSE_SKEW_NS = 24_000_000  # Between an eye image and the scene image that stands in for its moment.
-MAX_EYE_SKEW_NS = 40_000_000  # Same limit as eyes-only tracking: further apart, they saw different moments.
-MAX_RESULT_AGE_NS = 100_000_000
-MAX_DISAGREEMENT = .08  # Same share of the screen as eyes-only tracking.
 MAX_SEAT_SHIFT_PX = 125  # About 15 degrees; the projection assumes a head close to where it started.
 
 # Alignment asks for steady gaze on a target before it trusts the saved fit.
@@ -325,7 +323,7 @@ class HeadMotion:
     def current(self, now: Timestamp) -> bool:
         """Whether the dot may be shown as live."""
         return (self.fresh and self.ready(now) and
-                0 <= now.value_ns - self.sample_pose.value_ns <= MAX_RESULT_AGE_NS)
+                0 <= now.value_ns - self.sample_pose.value_ns <= MAX_INPUT_AGE_NS)
 
     def retry_ready(self, pair: Sequence[EyeObservation | None], now: Timestamp) -> bool:
         """Whether a scene image has since arrived that fits the pair last turned away for lack of one."""
@@ -373,7 +371,7 @@ class HeadMotion:
             result = virtual_normalized(self.displays, display_pixel(self.display, local))
             corrected[eye] = result, stamp, quality
         times = [stamp.value_ns for stamp in stamps]
-        if max(times) - min(times) > MAX_EYE_SKEW_NS or math.dist(*points) > MAX_DISAGREEMENT:
+        if max(times) - min(times) > MAX_PAIR_GAP_NS or math.dist(*points) > MAX_DISAGREEMENT:
             self.problem = "Eyes disagree. Check the glasses and camera arms."
             return None
         if self.registering:

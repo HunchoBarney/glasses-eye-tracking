@@ -611,7 +611,8 @@ class AppController:
     def _note_screens(self, store):
         """The fit in use may be saved under older screen names, or without its monitors."""
         try:
-            store.note_screens(self.screens.fingerprint(self.runtime, self._scope), self.screens.monitors_for(self._scope))
+            store.note_screens(self.screens.fingerprint(self.runtime, self._scope),
+                               self.screens.monitors_for(self._scope))
         except OSError:
             logger.warning("Could not update the screen names of the saved fit", exc_info=True)
 

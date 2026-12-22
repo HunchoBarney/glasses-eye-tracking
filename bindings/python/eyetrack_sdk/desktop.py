@@ -199,5 +199,6 @@ def win32_displays() -> tuple[Display, ...]:
 
     if not user32.EnumDisplayMonitors(None, None, visit, 0) or failed or not result:
         raise OSError("Could not enumerate desktop displays")
-    known = [replace(display, monitor=monitor_model(display.identity, user32.EnumDisplayDevicesW)) for display in result]
+    known = [replace(display, monitor=monitor_model(display.identity, user32.EnumDisplayDevicesW))
+             for display in result]
     return tuple(sorted(known, key=lambda d: (not d.primary, d.left, d.top, d.identity)))

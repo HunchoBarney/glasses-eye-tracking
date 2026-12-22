@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Orientation
+from .camera_profile import EYE_ROLES
 from .experimental import EyeFeature
 from .samples import ClockDomain, SourceKind, Timestamp
 from .tracking import EyeObservation
@@ -28,7 +29,6 @@ log = logging.getLogger(__name__)
 
 SCHEMA = "eyetrack-feature-log"
 SCHEMA_VERSION = 1
-ROLES = ("right_eye", "left_eye")
 _ROW_FIELDS = {
     "role": str, "seq": int, "t_ns": int, "clock_id": int, "domain": str, "source": str,
     "detector": str, "valid": bool, "x": float, "y": float, "rx": float, "ry": float,
@@ -215,7 +215,7 @@ def _validate_row(row: Row, line_number: int) -> None:
     for name, kind in _ROW_FIELDS.items():
         if not _has_kind(row[name], kind) and not (row[name] is None and name in _NULLABLE):
             raise ValueError(f"Feature log line {line_number}: invalid {name}")
-    if row["role"] not in ROLES:
+    if row["role"] not in EYE_ROLES:
         raise ValueError(f"Feature log line {line_number}: unknown role {row['role']!r}")
     if row["valid"] and (row["x"] is None or row["y"] is None):
         raise ValueError(f"Feature log line {line_number}: missing pupil position")
@@ -291,7 +291,7 @@ def _time(row: Row) -> int:
 def summarize(path: str | Path) -> dict[str, dict[str, Any]]:
     """What each recorded eye's detection was like over the whole log."""
     rows = sorted(read_feature_log(path).rows, key=_time)
-    eyes = {role: [row for row in rows if row["role"] == role] for role in ROLES}
+    eyes = {role: [row for row in rows if row["role"] == role] for role in EYE_ROLES}
     return {role: _summarize_eye(rows) for role, rows in eyes.items() if rows}
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .calibration_store import same_setup
-from .camera_settings import device_key
+from .camera_settings import EYE_ROLES, device_key
 from .desktop import Display, desktop_point, desktop_targets
 from .errors import CommandError
 from .presentation import ReferencePresenter
@@ -100,7 +100,7 @@ class FitScreens:
         """What a saved fit depends on: which camera is each eye and how it is
         mounted, the capture mode, and the screens it covers."""
         eyes = {config.role: [device_key(config.device_instance_id, config.platform), int(config.orientation)]
-                for config in runtime.profile if config.role in ("right_eye", "left_eye")}
+                for config in runtime.profile if config.role in EYE_ROLES}
         screen = {"displays": [_saved_screen(display) for display in self.displays]}
         if scope == "main":
             screen = {"scope": "main", "displays": [_saved_screen(self.surface(scope).displays[0])]}

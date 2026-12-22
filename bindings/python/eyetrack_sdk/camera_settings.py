@@ -16,10 +16,9 @@ import sys
 import tempfile
 import uuid
 
-from . import load_camera_profile
+from .camera_profile import EYE_ROLES, load_camera_profile
 from .errors import FaultCode, FaultError
 
-EYE_ROLES = ("right_eye", "left_eye")
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
 
 

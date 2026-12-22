@@ -11,6 +11,12 @@ from enum import IntEnum
 from .native import Feature, Orientation, PixelFormat, Sdk, Status, boolean as _boolean, integer as _integer
 
 
+# Older than this, an input no longer says where the eye is.
+MAX_INPUT_AGE_NS = 100_000_000
+# Further apart than this, the images of the two eyes show different moments.
+MAX_PAIR_GAP_NS = 40_000_000
+
+
 class ClockDomain(IntEnum):
     UNKNOWN = 0
     HOST_MONOTONIC = 1
@@ -296,7 +302,7 @@ class SampleApi:
         self.sdk.call("et_validate_gaze_sample", ct.byref(value))
 
     def evaluate(self, sample: GazeSample | None, now: Timestamp,
-                 max_age_ns: int = 100_000_000) -> GazeEvaluation:
+                 max_age_ns: int = MAX_INPUT_AGE_NS) -> GazeEvaluation:
         value = sample._native() if sample is not None else None
         timestamp = now._native()
         result = _Evaluation()

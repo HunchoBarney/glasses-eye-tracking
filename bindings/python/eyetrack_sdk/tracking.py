@@ -11,7 +11,8 @@ from .experimental import ExperimentalApi
 from .fit_checks import MAX_DISAGREEMENT, MAX_ERROR, MAX_RMS, MIN_SAMPLES, FitChecks, passed
 from .pupil_tracking import OneEuro
 from .samples import (
-    ClockDomain, CoordinateSpace, EstimateKind, GazeSample, InvalidReason, SourceKind, Timestamp,
+    MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS, ClockDomain, CoordinateSpace, EstimateKind, GazeSample, InvalidReason,
+    SourceKind, Timestamp,
 )
 from .screen_map import MAX_TRAINING_RMS, fit_eye_maps
 
@@ -47,8 +48,6 @@ class CalibrationSession:
     VALIDATION_START_NS = 1_800_000_000
     MIN_SUPPORT_SPAN_NS = 800_000_000
     BLINK_GRACE_NS = 400_000_000
-    MAX_INPUT_AGE_NS = 100_000_000
-    MAX_PAIR_GAP_NS = 40_000_000
     MIN_QUALITY = 0.15
     CONFLICT_NS = 250_000_000
     RECHECK_ERROR = 0.04
@@ -348,7 +347,7 @@ class CalibrationSession:
             not math.isfinite(eye.quality) or not self.MIN_QUALITY <= eye.quality <= 1 or
             not eye.timestamp.valid or eye.timestamp.domain != now.domain or
             eye.timestamp.clock_id != now.clock_id or
-            not 0 <= now.value_ns - eye.timestamp.value_ns <= self.MAX_INPUT_AGE_NS or
+            not 0 <= now.value_ns - eye.timestamp.value_ns <= MAX_INPUT_AGE_NS or
             not all(math.isfinite(value) and 0 <= value <= 1 for value in point))
 
     def usable(self, pair, now: Timestamp):
@@ -356,7 +355,7 @@ class CalibrationSession:
         if (pair is None or len(pair) != 2 or not self._clock_usable(now) or
                 not all(self._eye_usable(eye, now) for eye in pair)):
             return False
-        return abs(pair[0].timestamp.value_ns - pair[1].timestamp.value_ns) <= self.MAX_PAIR_GAP_NS
+        return abs(pair[0].timestamp.value_ns - pair[1].timestamp.value_ns) <= MAX_PAIR_GAP_NS
 
     def tick(self, pair, now: Timestamp):
         """Move the fit on by one frame of both eyes."""
@@ -453,7 +452,7 @@ class CalibrationSession:
             if max(b - a for a, b in zip(times, times[1:])) >= self.BLINK_GRACE_NS:
                 return False
             extra = self.COLLECT_NS
-        elif end - times[-1] > self.MAX_INPUT_AGE_NS:
+        elif end - times[-1] > MAX_INPUT_AGE_NS:
             extra = self.BLINK_GRACE_NS
         else:
             return False
@@ -546,7 +545,7 @@ class CalibrationSession:
         if len(self.collected) < MIN_SAMPLES:
             return "Too few fresh binocular samples."
         if (self.collected_times[-1] - self.collected_times[0] < self.MIN_SUPPORT_SPAN_NS or
-                end_ns - self.collected_times[-1] > self.MAX_INPUT_AGE_NS):
+                end_ns - self.collected_times[-1] > MAX_INPUT_AGE_NS):
             return "Tracking did not cover the full hold."
         return None
 
@@ -725,7 +724,7 @@ class CalibrationSession:
         if len(gazes) < 2:
             return gazes
         right_ns, left_ns = (gazes[index][1].value_ns for index in (0, 1))
-        if abs(right_ns - left_ns) <= self.MAX_PAIR_GAP_NS:
+        if abs(right_ns - left_ns) <= MAX_PAIR_GAP_NS:
             return gazes
         newer = 0 if right_ns > left_ns else 1
         return {newer: gazes[newer]}
@@ -741,7 +740,7 @@ class CalibrationSession:
             self.eye_estimates.clear()
             self.motion.problem = "Eyes disagree. Check the glasses and camera arms."
         seen_ns = min(right_time.value_ns, left_time.value_ns)
-        if self._conflict_last is None or seen_ns - self._conflict_last > self.MAX_INPUT_AGE_NS:
+        if self._conflict_last is None or seen_ns - self._conflict_last > MAX_INPUT_AGE_NS:
             self._conflict_start = seen_ns
         self._conflict_last = seen_ns
         if not self.quarantined and seen_ns - self._conflict_start >= self.CONFLICT_NS:

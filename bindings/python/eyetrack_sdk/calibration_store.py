@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .camera_settings import write_json
+from .camera_settings import EYE_ROLES, write_json
 
 
 def app_data_dir() -> Path:
@@ -199,7 +199,7 @@ class CalibrationStore:
         changed = False
         for fit in fits:
             saved = fit["fingerprint"].get("eyes")
-            if isinstance(saved, dict) and all(saved.get(role) == eyes[role] for role in ("left_eye", "right_eye")):
+            if isinstance(saved, dict) and all(saved.get(role) == eyes[role] for role in EYE_ROLES):
                 if not fit.get("suspect"):
                     fit["suspect"] = changed = True
         if changed:

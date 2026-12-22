@@ -125,10 +125,10 @@ if(BUILD_TESTING)
     )
     add_test(NAME diagnostic.simulated_dot
         COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-            --library $<TARGET_FILE:eyetrack_sdk> --simulate --headless)
+            --library $<TARGET_FILE:eyetrack_sdk> --simulate)
     add_test(NAME diagnostic.waiting_for_live
         COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-            --library $<TARGET_FILE:eyetrack_sdk> --headless)
+            --library $<TARGET_FILE:eyetrack_sdk>)
     set_tests_properties(diagnostic.simulated_dot diagnostic.waiting_for_live PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python")
 endif()

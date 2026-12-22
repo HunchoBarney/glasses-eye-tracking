@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from . import Orientation, SdkError
 from .capture import CapturedFrame
 from .experimental import EyeFeature
-from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, Timestamp, _integer
+from .samples import MAX_INPUT_AGE_NS, CameraRole, ClockDomain, SampleApi, SourceKind, Timestamp, _integer
 
 
 class OneEuro:
@@ -58,7 +58,6 @@ class PupilTracker:
 
     A pupil found by searching must be found a second time before it counts, so
     that one dark spot cannot become a gaze. All times come from the frames."""
-    MAX_INPUT_AGE_NS = 100_000_000
     # After this long without a pupil, its last known size no longer rules out others.
     FORGET_SIZE_NS = 400_000_000
     MIN_REGION = 16
@@ -212,7 +211,7 @@ class PupilTracker:
         age = now.value_ns - stamp.value_ns
         if age < 0:
             return self.invalidate("future_input")
-        if age > self.MAX_INPUT_AGE_NS:
+        if age > MAX_INPUT_AGE_NS:
             return self.invalidate("stale_input", now_ns=now.value_ns)
         return None
 
@@ -255,7 +254,7 @@ class PupilTracker:
         prior, prior_ns = (self._prior, self._prior_ns) if confirmed else (self._pending, self._pending_ns)
         if prior is None:
             return None
-        if seen_ns - prior_ns > self.MAX_INPUT_AGE_NS:
+        if seen_ns - prior_ns > MAX_INPUT_AGE_NS:
             # An expired confirmed prior must not erase an unconfirmed
             # candidate: it may be the pupil already found again and only
             # awaiting confirmation. An expired pending is dropped instead.

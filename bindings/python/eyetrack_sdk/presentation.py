@@ -1,7 +1,7 @@
 """Reference-marker presentation, independent of controls and camera capture.
 
-All methods run on the desktop UI thread. Only this presenter acknowledges a
-reference: receiving a browser status update never starts acquisition.
+All methods run on the desktop UI thread. A dot's timers start only when
+this presenter says that the dot has been painted.
 """
 from __future__ import annotations
 

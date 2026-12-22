@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 
 from . import Orientation, PixelFormat
+from .camera_settings import EYE_ROLES
 from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
@@ -237,7 +238,7 @@ class SimRuntime:
         self.dot = SimpleNamespace(clear=lambda: None)
         self.thread = None
         self._sequence = 0
-        self._marks = {role: [] for role in ("right_eye", "left_eye")}
+        self._marks = {role: [] for role in EYE_ROLES}
         self._last_image = {}
         self._last_eye = {}
         self._started_ns = None
@@ -267,7 +268,7 @@ class SimRuntime:
                 if not self.ready:
                     self.ready, self._started_ns = True, now_ts().value_ns
                 if elapsed >= self.STARTUP_S + self.SEED_S:
-                    self.selected_regions = {"right_eye", "left_eye"}
+                    self.selected_regions = set(EYE_ROLES)
                 target = self.session.target
             self._frame(target)
             time.sleep(1 / 30)
@@ -276,7 +277,7 @@ class SimRuntime:
         now = now_ts()
         self._sequence += 1
         gaze = self.world.gaze(time.monotonic(), target)
-        for role in ("right_eye", "left_eye"):
+        for role in EYE_ROLES:
             side = self.physical(role)
             if side is None or side in self.world.unplugged:
                 continue
@@ -309,7 +310,7 @@ class SimRuntime:
                 if found or (self.world.glasses_on and side not in self.world.unplugged):
                     self._last_eye[role] = now.value_ns
         with self.lock:
-            pair = tuple(self.observations.get(role) for role in ("right_eye", "left_eye"))
+            pair = tuple(self.observations.get(role) for role in EYE_ROLES)
             self.session.tick(pair, now_ts())
             self.session.estimate(pair, now_ts())
         self.input_event.set()
@@ -327,7 +328,7 @@ class SimRuntime:
         with self.lock:
             if not self.ready or self._started_ns is None:
                 return None
-            for role in ("right_eye", "left_eye"):
+            for role in EYE_ROLES:
                 if now_ns - self._last_image.get(role, self._started_ns) < 500_000_000:
                     return None
             return Fault(FaultCode.STREAM_STALE,
@@ -338,14 +339,14 @@ class SimRuntime:
             if not self.ready or self._started_ns is None or self.stream_fault(now_ns):
                 return False
             return all(now_ns - self._last_eye.get(role, self._started_ns) >= 2_000_000_000
-                       for role in ("right_eye", "left_eye"))
+                       for role in EYE_ROLES)
 
     def check_camera_connections(self):
         pass
 
     def camera_views_ready(self):
         with self.lock:
-            return self.ready and not self.fault and {"right_eye", "left_eye"} <= set(self.previews)
+            return self.ready and not self.fault and set(EYE_ROLES) <= set(self.previews)
 
     def confirm_camera_assignment(self):
         with self.lock:
@@ -368,8 +369,8 @@ class SimRuntime:
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
-            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye") if role in self.observations)
-            if self.selected_regions != {"right_eye", "left_eye"} or not self.session.usable(pair, now_ts()):
+            pair = tuple(self.observations[role] for role in EYE_ROLES if role in self.observations)
+            if self.selected_regions != set(EYE_ROLES) or not self.session.usable(pair, now_ts()):
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             if mode == "full" and self.session.api is None:
@@ -411,7 +412,7 @@ class SimRuntime:
     def performance_snapshot(self):
         result = {}
         with self.lock:
-            for role in ("right_eye", "left_eye"):
+            for role in EYE_ROLES:
                 marks = self._marks[role]
                 side = self.physical(role)
                 stale = side in self.world.unplugged or not marks

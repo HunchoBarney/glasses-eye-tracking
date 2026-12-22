@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ctypes as ct
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 from pathlib import Path
 
@@ -132,24 +131,6 @@ class ImageBuffer(ct.Structure):
     _fields_ = _IMAGE_FIELDS
 
 
-@dataclass(frozen=True)
-class OrientedImage:
-    data: bytes
-    width: int
-    height: int
-    row_stride: int
-    pixel_format: PixelFormat
-    orientation: Orientation
-    source_width: int
-    source_height: int
-
-
-_PIXEL_BYTES = {
-    PixelFormat.GRAY8: 1, PixelFormat.RGB24: 3, PixelFormat.BGR24: 3,
-    PixelFormat.RGBA32: 4, PixelFormat.BGRA32: 4,
-}
-
-
 class Sdk:
     def __init__(self, library_path: str | Path):
         path = Path(library_path).resolve(strict=True)
@@ -162,13 +143,8 @@ class Sdk:
                           error="Unsupported SDK ABI or native structure layout")
         self.declare({"et_version": []}, ct.c_char_p)
         self.declare({"et_features": []}, ct.c_uint64)
-        size, point, out = ct.c_uint32, ct.POINTER(Point), ct.POINTER(ct.c_uint32)
-        self.declare({
-            "et_oriented_dimensions": [size, size, size, out, out],
-            "et_map_pixel_center": [size, size, size, Point, point],
-            "et_unmap_pixel_center": [size, size, size, Point, point],
-            "et_orient_image": [ct.POINTER(ImageView), ct.POINTER(ImageBuffer), size],
-        })
+        size, out = ct.c_uint32, ct.POINTER(ct.c_uint32)
+        self.declare({"et_oriented_dimensions": [size, size, size, out, out]})
 
     def declare(self, functions: Mapping[str, list[type]], result: type = ct.c_uint32) -> None:
         """Gives functions their argument types. Most return a status."""
@@ -208,33 +184,3 @@ class Sdk:
         self.call("et_oriented_dimensions", _positive(width, "width"), _positive(height, "height"),
                   Orientation(orientation), ct.byref(output_width), ct.byref(output_height))
         return output_width.value, output_height.value
-
-    def map_point(self, width: int, height: int, orientation: Orientation,
-                  x: float, y: float, *, inverse: bool = False) -> tuple[float, float]:
-        output = Point()
-        self.call("et_unmap_pixel_center" if inverse else "et_map_pixel_center",
-                  _positive(width, "width"), _positive(height, "height"), Orientation(orientation),
-                  Point(x, y), ct.byref(output))
-        return output.x, output.y
-
-    def orient_image(self, data: bytes | bytearray | memoryview, width: int, height: int,
-                     pixel_format: PixelFormat, orientation: Orientation,
-                     *, row_stride: int | None = None) -> OrientedImage:
-        width, height = _positive(width, "width"), _positive(height, "height")
-        pixel_format, orientation = PixelFormat(pixel_format), Orientation(orientation)
-        pixel_bytes = _PIXEL_BYTES.get(pixel_format)
-        if pixel_bytes is None:
-            raise ValueError("Image orientation requires a supported decoded pixel format")
-        row_bytes = width * pixel_bytes
-        stride = _positive(row_bytes if row_stride is None else row_stride, "row_stride")
-        source = ImageView.from_pixels(data, width, height, stride, pixel_format)
-        if stride < row_bytes or source.data_size < (height - 1) * stride + row_bytes:
-            raise ValueError("Input buffer or stride is too small for its declared image")
-        output_width, output_height = self.dimensions(width, height, orientation)
-        output_stride = _positive(output_width * pixel_bytes, "output row_stride")
-        output = (ct.c_uint8 * (output_stride * output_height))()
-        destination = ImageBuffer(ct.sizeof(ImageBuffer), output, len(output),
-                                  output_width, output_height, output_stride, pixel_format)
-        self.call("et_orient_image", ct.byref(source), ct.byref(destination), orientation)
-        return OrientedImage(bytes(output), output_width, output_height, output_stride,
-                             pixel_format, orientation, width, height)

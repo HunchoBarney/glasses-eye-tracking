@@ -13,7 +13,7 @@ from eyetrack_sdk.desktop import Display
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_views import EyeViews
 from eyetrack_sdk.gaze_dot import DotState
-from eyetrack_sdk.performance import preview_ppm_raw
+from eyetrack_sdk.performance import preview_rgb
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
 from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
 
@@ -165,7 +165,7 @@ class EyeViewsTests(unittest.TestCase):
         self.runtime.set_region.assert_called_once_with("right_eye", 8, 320, 9, 321)
 
     def test_cache_does_not_refresh_frame_age(self):
-        with patch("eyetrack_sdk.eye_views.preview_ppm_raw", wraps=preview_ppm_raw) as convert:
+        with patch("eyetrack_sdk.eye_views.preview_rgb", wraps=preview_rgb) as convert:
             first = self.views.get("right_eye")
             self.clock.ns += 100_000_001
             second = self.views.get("right_eye")
@@ -217,11 +217,11 @@ class EyeViewsTests(unittest.TestCase):
 
     def test_conversion_generation_race_and_stopped_runtime_discard_the_result(self):
         def reset_while_converting(*args, **kwargs):
-            result = preview_ppm_raw(*args, **kwargs)
+            result = preview_rgb(*args, **kwargs)
             self.runtime.generation += 1
             self.runtime.previews.clear()
             return result
-        with patch("eyetrack_sdk.eye_views.preview_ppm_raw", side_effect=reset_while_converting):
+        with patch("eyetrack_sdk.eye_views.preview_rgb", side_effect=reset_while_converting):
             self.assertIsNone(self.views.get("right_eye"))
         self.assertEqual(self.views._latest, {})
         self.assertEqual(list(self.views._geometry["right_eye"]), [])
