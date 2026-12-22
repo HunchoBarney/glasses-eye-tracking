@@ -34,6 +34,9 @@ class PortableVerificationTests(unittest.TestCase):
         ):
             with self.subTest(system=system), self.assertRaises(ValueError):
                 verifier.build_plan(system, configuration, compiler)
+        for configuration, compiler in (("Debug", "auto"), ("Release", "clangcl")):
+            with self.subTest(memory_check=configuration), self.assertRaises(ValueError):
+                verifier.build_plan("Windows", configuration, compiler, memory_check=True)
 
     def test_argv_preserves_spaces_and_selects_installed_package(self):
         for system in ("Windows", "Darwin"):
@@ -50,6 +53,22 @@ class PortableVerificationTests(unittest.TestCase):
                 self.assertTrue(any(argument.startswith("-Deyetrack_DIR=")
                                     for argument in configure_consumer))
                 self.assertEqual("-DCMAKE_BUILD_TYPE=Release" in configure_consumer, system != "Windows")
+                self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+    def test_memory_check_has_its_own_build_and_stops_after_the_native_tests(self):
+        for system in ("Windows", "Darwin"):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                cmake = root / "cmake"
+                cmake.with_name("ctest.exe" if system == "Windows" else "ctest").touch()
+                plan = verifier.build_plan(system, "Release", memory_check=True)
+                with patch.object(verifier.subprocess, "run") as run:
+                    verifier.verify(root, plan, cmake, system)
+                configure, build, test = (call.args[0] for call in run.call_args_list)
+                self.assertIn("-DEYETRACK_MEMORY_CHECK=ON", configure)
+                folder = str(root / ".build" / f"{plan.preset}-memory-check")
+                for command in (configure, build, test):
+                    self.assertIn(folder, command)
                 self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
     def test_missing_tools_do_not_trigger_installation(self):
