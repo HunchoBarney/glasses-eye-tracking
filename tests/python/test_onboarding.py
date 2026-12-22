@@ -285,7 +285,7 @@ class SetupFlowTests(unittest.TestCase):
         self.env.confirmed = True
         self.connect()
         self.run_for(33)
-        self.assertTrue(self.flow.match_skipped)
+        self.assertEqual(self.flow.match_phase, "skipped")
         self.assertEqual(self.flow.step, "fit")
         self.flow.back()
         self.assertEqual(self.flow.step, "connect")
@@ -328,6 +328,16 @@ class SetupFlowTests(unittest.TestCase):
         self.connect()
         self.run_for(33)
         self.assertEqual((self.flow.step, self.flow.screen_phase), ("screen", "intro"))
+
+    def test_back_from_the_dots_of_a_doubted_fit_returns_to_the_pictures(self):
+        self.flow = SetupFlow(self.env, mode="match")
+        self.env.suspect = True
+        self.run_for(33)
+        self.flow.match_left("left_eye", self.ms * MS)
+        self.run_for(1300)
+        self.assertEqual(self.flow.step, "screen")
+        self.flow.back()
+        self.assertEqual((self.flow.step, self.flow.match_phase), ("match", "starting"))
 
     def test_trouble_names_paused_failed_and_silent_cameras_only_where_they_are_needed(self):
         self.flow.follow_cameras("first", "error")

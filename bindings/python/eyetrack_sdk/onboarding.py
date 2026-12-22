@@ -14,14 +14,15 @@ if TYPE_CHECKING:
 
 Mode = Literal["setup", "fit", "match", "screen"]
 Step = Literal["connect", "match", "fit", "screen", "done"]
-MatchPhase = Literal["starting", "waiting", "swapping", "matched"]
+MatchPhase = Literal["starting", "waiting", "swapping", "matched", "skipped"]
+"""The pictures of the match step. "skipped" means the wearer had matched these cameras before."""
 ScreenPhase = Literal["intro", "running", "passed", "failed", "interrupted"]
 """The dots of the screen step. "interrupted" means the cameras stopped under them."""
 Trouble = Literal["paused", "failed", "silent"]
 """Why a step that needs the cameras has to wait: the wearer paused them, they failed, or they send no pictures."""
 
 STEPS: tuple[Step, ...] = ("connect", "match", "fit", "screen", "done")
-MODE_STEPS: dict[Mode, tuple[Step, ...]] = {"setup": STEPS, "fit": ("fit",), "match": ("match",),
+MODE_STEPS: dict[Mode, tuple[Step, ...]] = {"setup": STEPS, "fit": ("fit",), "match": ("match", "fit", "screen"),
                                             "screen": ("screen",)}
 
 
@@ -58,7 +59,7 @@ class SetupFlow:
     through env (cameras, runtime, wearer store), so the flow runs in tests unchanged.
 
     mode "setup" walks every step; "fit" is the tray's Check fit; "match"
-    rechecks the pictures; "screen" re-runs Fit to screen.
+    rechecks the pictures, and goes on only without a usable fit; "screen" re-runs Fit to screen.
     """
     POLL_NS = 1_000_000_000
     MATCHED_NS = 1_200_000_000
@@ -70,7 +71,6 @@ class SetupFlow:
 
     def __init__(self, env: SetupEnv, *, mode: Mode = "setup", name: str = "") -> None:
         self.env, self.mode = env, mode
-        self.steps = MODE_STEPS[mode]
         self.step: Step = self.steps[0]
         self.name = name
         self.name_error: str | None = None
@@ -96,7 +96,6 @@ class SetupFlow:
         self.error: str | None = None
         self.finished = False
         self._force_match = False
-        self.match_skipped = False
         self.pending_swap: Swap | None = None
         """What the app needs to check the swap, once the cameras are back."""
         self.return_to: Step | None = None
@@ -106,6 +105,10 @@ class SetupFlow:
         self._pass_shown_since: int | None = None
         if self.step == "match":
             self._enter_match(force=True)
+
+    @property
+    def steps(self) -> tuple[Step, ...]:
+        return MODE_STEPS[self.mode]
 
     @property
     def can_continue(self) -> bool:
@@ -171,7 +174,7 @@ class SetupFlow:
 
     def reconnect_pair(self, plan: CameraPlan) -> None:
         self.reset_camera_evidence()
-        self.mode, self.steps, self.step = "setup", STEPS, "connect"
+        self.mode, self.step = "setup", "connect"
         self.screen_phase, self.return_to = "intro", None
         self.plan, self._polled_ns = plan, None
         self.error = "The camera connections changed. Start to check the new pair."
@@ -204,7 +207,6 @@ class SetupFlow:
 
     def _enter_match(self, force: bool = False) -> None:
         self.step, self.match_phase, self._phase_ns = "match", "starting", None
-        self.match_skipped = False
         self.matcher.reset()
         self._sequences.clear()
         self.pending_swap = None
@@ -218,7 +220,7 @@ class SetupFlow:
             self.error = str(error)
         if self.step == "fit" and self.mode != "fit" and self.env.assignment_confirmed() and self.env.fit_suspect():
             self.ready_since = None
-            self.mode, self.steps, self.step = "screen", ("screen",), "screen"
+            self.mode = self.step = "screen"
         self.trouble = self._find_trouble(now_ns)
 
     def _tick_step(self, now_ns: int) -> None:
@@ -268,7 +270,7 @@ class SetupFlow:
 
     def _tick_match(self, now_ns: int) -> None:
         if not self._force_match and self.match_phase != "matched" and self.env.assignment_confirmed():
-            self.match_phase, self.match_skipped = "matched", True
+            self.match_phase = "skipped"
             self._advance()
         elif self.match_phase == "matched":
             if self._phase_ns is None or now_ns - self._phase_ns >= self.MATCHED_NS:
@@ -333,17 +335,15 @@ class SetupFlow:
         if self.return_to:
             self.step, self.return_to = self.return_to, None
             if self.step == "fit" and self.mode == "fit" and not self.env.has_mapping():
-                self.mode, self.steps = "match", ("match", "fit", "screen")
-        elif self.mode != "match":
-            self.step = "fit"
-        elif self.env.fit_suspect():
-            self.steps, self.step = ("match", "screen"), "screen"
+                self.mode = "match"
+        elif self.mode == "match" and self.env.fit_suspect():
+            self.step = "screen"
             return
-        elif self.env.has_mapping():
+        elif self.mode == "match" and self.env.has_mapping():
             self.finish()
             return
         else:
-            self.steps, self.step = ("match", "fit", "screen"), "fit"
+            self.step = "fit"
         self.fit, self.fit_status, self._sequences = FitCheck(), None, {}
 
     def proceed(self, *, steady: bool = False) -> None:
@@ -382,7 +382,9 @@ class SetupFlow:
         if position == 0:
             return
         previous = self.steps[position - 1]
-        if previous == "match" and self.match_skipped:
+        if previous == "fit" and self.mode == "match" and self.env.fit_suspect():
+            previous = "match"  # The pictures led straight to the dots.
+        if previous == "match" and self.match_phase == "skipped":
             previous = self.steps[position - 2]
         if previous == "match":
             self._enter_match(force=True)
