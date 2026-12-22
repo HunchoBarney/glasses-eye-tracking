@@ -51,7 +51,7 @@ Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.
 
 Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
-The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
+The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. Windows sometimes gives a screen another name, for example after a restart or a new cable. The fit is still used then, but only if every screen has the same place and size and is known to be the same monitor model. If Windows cannot say which model it is, EyeTrack asks for a new fit, because the same number of pixels on a larger monitor would put the dot in the wrong place. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
 
 ## The dot
 
