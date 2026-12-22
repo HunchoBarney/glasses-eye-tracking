@@ -10,6 +10,10 @@ first estimate after that.
 
 The degree-based thresholds assume PIXELS_PER_DEGREE (about 48 px per degree
 for a 27-inch 1440p screen at 60 cm).
+
+The numbers in DotPresenter were chosen by trial, on simulated gaze only
+(tools/dot_motion_bench.py for the motion), and never on a wearer.
+docs/history.md shows what the motion ones change.
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ from dataclasses import dataclass
 
 from . import PixelFormat
 from .fit_checks import MAX_DISAGREEMENT
+from .live_gaze import MIN_QUALITY
 from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS
 
 Point = tuple[float, float]
@@ -54,17 +59,37 @@ class DotPresenter:
     eyes track)."""
 
     PIXELS_PER_DEGREE = 48.0
+
+    # Resting or moving. A distance is judged against the noise: the usual step
+    # between samples of a resting eye, never taken as less than a part of the dead zone.
     DEAD_ZONE_DEG = 0.3
-    SACCADE_DEG_PER_S = 30.0
-    SACCADE_CONFIRM_DEG = 1.0
-    NOISE_CONFIRM = 3.0
-    NOISE_RATE = 0.08
+    QUIET_PARTS = 6
+    NOISE_RATE = 0.08  # How much each sample changes the noise.
+    NOISE_CLIP_PX, NOISE_CLIP_GROWTH = 10, 5  # One sample's square counts up to 10 px squared or five times the last.
+    # Each pair is where moving is first suspected, and how much further it is certain. In noises.
+    STEP_RAMP = 1.25, 1.5  # Two samples in a row off to the same side.
+    TRAVEL_RAMP = 0.65, 1.5  # The dot ahead of its own slow trend.
+    FOLLOW_CONFIDENCE = 0.45  # Of the first ramp. From here on the dot follows.
+    FOLLOW_ZONE = 0.65  # So does a drift this far out of the dead zone, or one noise if that is less.
+    SETTLE_NS = 220_000_000  # It goes on following this long, so that it stops at the right place.
+
+    # How closely it follows: a low-pass filter while resting, almost the raw gaze while moving.
     SMOOTHING: Mapping[str, float] = {"min_cutoff": 1.0}
     PURSUIT_S = 0.010
     TREND_S = 0.060
-    RELEASE_S = 0.050
-    SETTLE_NS = 220_000_000
-    OFFSET_RATE = 0.05
+    RELEASE_S = 0.050  # How fast a movement is forgotten.
+
+    # A jump faster and further than this needs a second sample to confirm it, unless
+    # it carries on the way the dot was going already.
+    SACCADE_DEG_PER_S = 30.0
+    SACCADE_CONFIRM_DEG = 1.0
+    NOISE_CONFIRM = 3.0  # Or this many noises, if that is further.
+    SAME_WAY = 0.6  # Cosine of the angle between the two directions, so within 53 degrees.
+
+    # The usual distance between the two eyes' estimates, learned while both are seen.
+    OFFSET_RATE = 0.05  # Per picture at 30 per second.
+    OFFSET_MIN_WEIGHT = 0.25  # The first few pictures count for up to four times as much.
+
     HOLD_NS = 70_000_000
     BLINK_NS = 400_000_000
     LOST_GROW_NS = 2_000_000_000
@@ -125,6 +150,12 @@ class DotPresenter:
     def _blend(a: Point, b: Point, weight: float) -> Point:
         return a[0] + weight * (b[0] - a[0]), a[1] + weight * (b[1] - a[1])
 
+    @staticmethod
+    def _ramp(value: float, ramp: tuple[float, float]) -> float:
+        """0 up to where the ramp starts, then evenly up to 1."""
+        start, length = ramp
+        return min(1.0, max(0.0, (value - start) / length))
+
     def _measure_noise(self, point: Point, previous: Point, dt: float) -> None:
         """Residual of the middle sample from a straight path at its actual time."""
         dx, dy = self._delta(point, previous)
@@ -133,7 +164,8 @@ class DotPresenter:
             w = prior_dt / (prior_dt + dt)
             residual = math.hypot((1 - w) * x - w * dx, (1 - w) * y - w * dy)
             variance = residual * residual / (1 + w*w + (1 - w)**2)
-            limit = min(self.PIXELS_PER_DEGREE**2, max(100, self._noise_sq * 5))
+            limit = min(self.PIXELS_PER_DEGREE**2,
+                        max(self.NOISE_CLIP_PX**2, self._noise_sq * self.NOISE_CLIP_GROWTH))
             self._noise_sq += self.NOISE_RATE * (min(variance, limit) - self._noise_sq)
         self._step = dx, dy, dt
 
@@ -154,7 +186,7 @@ class DotPresenter:
         along = (tx*dx + ty*dy) / max(travel * distance, 1.0)
         self._fast_step = fast and self._px(point, self._anchor) > confirm
         noise = math.sqrt(self._noise_sq)
-        continuation = (travel > noise and along > .6 and
+        continuation = (travel > noise and along > self.SAME_WAY and
                         distance < confirm + min(self.PIXELS_PER_DEGREE, travel))
         if (self._fast_step and not continuation) or (self._pending_saccade and distance > confirm):
             if self._pending_saccade and support > confirm / 2:
@@ -173,16 +205,17 @@ class DotPresenter:
         """Blend fixation and pursuit cutoffs. The slower trend sets gain, never position."""
         assert self._anchor is not None and self._filtered is not None and self._trend is not None
         zone = self.DEAD_ZONE_DEG * self.PIXELS_PER_DEGREE
-        scale = max(zone / 6, noise)
-        confidence = min(1.0, max(0.0, (support / scale - 1.25) / 1.5))
-        moving = min(1.0, max(0.0, (travel / scale - .65) / 1.5))
+        scale = max(zone / self.QUIET_PARTS, noise)
+        confidence = self._ramp(support / scale, self.STEP_RAMP)
+        moving = self._ramp(travel / scale, self.TRAVEL_RAMP)
         self._gain = max(self._gain * math.exp(-dt / self.RELEASE_S), confidence, moving)
         alpha = 1 - math.exp(-2 * math.pi * self.SMOOTHING["min_cutoff"] * dt)
         alpha += (dt / (dt + self.PURSUIT_S) - alpha) * self._gain
         self._filtered = self._blend(self._filtered, point, alpha)
         weight = dt / (dt + self.TREND_S)
         self._trend = self._blend(self._trend, self._filtered, weight)
-        if confidence > .45 or self._px(self._filtered, self._anchor) > min(.65 * zone, scale):
+        if (confidence > self.FOLLOW_CONFIDENCE or
+                self._px(self._filtered, self._anchor) > min(self.FOLLOW_ZONE * zone, scale)):
             self._follow_until = sample_ns + self.SETTLE_NS
         if sample_ns < self._follow_until:
             self._anchor = self._filtered
@@ -191,7 +224,7 @@ class DotPresenter:
     def _usable(estimate: EyeEstimate, now_ns: int) -> bool:
         try:
             (x, y), quality, time_ns = estimate
-            return (math.isfinite(x) and math.isfinite(y) and 0.15 <= quality <= 1 and
+            return (math.isfinite(x) and math.isfinite(y) and MIN_QUALITY <= quality <= 1 and
                     type(time_ns) is int and 0 <= now_ns - time_ns <= MAX_INPUT_AGE_NS)
         except (TypeError, ValueError, OverflowError):
             return False
@@ -214,7 +247,7 @@ class DotPresenter:
             dt = (max(right_ns, left_ns) - self._raw_ns) / 1e9 if self._raw_ns is not None else 1 / 30
             rate = 1 - (1 - self.OFFSET_RATE) ** min(2, dt * 30)
             self._offset_weight += rate * (1 - self._offset_weight)
-            rate /= max(.25, self._offset_weight)
+            rate /= max(self.OFFSET_MIN_WEIGHT, self._offset_weight)
             ox += rate * residual[0]
             oy += rate * residual[1]
             self._offset = (ox, oy)
@@ -372,7 +405,8 @@ def correlation(first: Sequence[float] | None, second: Sequence[float] | None,
     b = [value - mean_b for value in second]
     energy_a = sum(w * v * v for w, v in zip(weights, a))
     energy_b = sum(w * v * v for w, v in zip(weights, b))
-    # Flat views (lens cap, a dark room) carry no structure to match.
+    # Flat views (lens cap, a dark room) carry no structure to match: their
+    # cells differ by less than half a grey level.
     if min(energy_a, energy_b) < total * 64.0:
         return None
     return sum(w * x * y for w, x, y in zip(weights, a, b)) / math.sqrt(energy_a * energy_b)
@@ -386,10 +420,12 @@ class EyePresence:
     does not."""
 
     INTERVAL_NS = 100_000_000
+    # Chosen by trial. On simulated eyes a fully closed one matched 0.37 to 0.47.
     MATCH = 0.6
     LEARN = 0.1
     # Cells that change while the eye moves (the eye opening) count less, so
-    # a closed lid over them does not read as a different view.
+    # a closed lid over them does not read as a different view. A cell is a sum
+    # of 16 samples, so this is a change of 2 grey levels.
     NOISE_FLOOR = 1024.0
 
     def __init__(self) -> None:
