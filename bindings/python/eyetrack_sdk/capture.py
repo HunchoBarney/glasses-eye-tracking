@@ -172,7 +172,7 @@ class CameraCapture:
         if status:
             code = api.sdk._native.et_capture_last_platform_code()
             message = api.sdk._native.et_status_message(status).decode("utf-8")
-            raise SdkError(status, f"{message} (platform code 0x{code:08x})")
+            raise SdkError(status, f"{message} (platform code 0x{code:08x})" if code else message)
         self._finalizer = weakref.finalize(self, _close, self._handle, api.sdk._native.et_capture_close)
         try:
             info = _Info()

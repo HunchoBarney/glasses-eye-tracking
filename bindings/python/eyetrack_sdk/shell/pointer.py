@@ -96,7 +96,7 @@ class PointerActions:
     def can_undo(self) -> bool:
         shell = self.shell
         return bool(self.last and self.last.fit == self._fit() and shell.controller.gaze_offset == self.last.after
-                    and not shell.head_motion() and shell.has_mapping())
+                    and not shell.head_movement.current() and shell.has_mapping())
 
     def undo(self):
         shell = self.shell

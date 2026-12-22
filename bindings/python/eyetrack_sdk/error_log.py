@@ -7,7 +7,6 @@ camera IDs can arrive inside an exception, so they are removed here.
 from __future__ import annotations
 
 import logging
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import re
 import sys
@@ -15,8 +14,8 @@ import threading
 
 PACKAGE = __package__
 FILE_NAME = "errors.log"
-MAX_BYTES = 256 * 1024
-OLD_FILES = 1
+OLD_FILE_NAME = "errors.log.1"
+MAX_BYTES = 256 * 1024  # In each of the two files.
 # The app ticks 60 times a second. One broken place must not push the first
 # error out of the log.
 REPEAT_AFTER_S = 60.0
@@ -40,6 +39,31 @@ def without_private_text(text: str) -> str:
 class _PrivateFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         return without_private_text(super().format(record))
+
+
+class _TwoSmallFiles(logging.FileHandler):
+    """Start a new file when this one is full, and keep only the one before it.
+
+    The standard RotatingFileHandler does the same, but it loads the network and
+    pickle modules, which cost this app 1 MiB of memory for nothing.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._make_room(len(self.format(record).encode(self.encoding)))
+        except Exception:  # As the standard handlers do: logging must never break the app.
+            self.handleError(record)
+            return
+        super().emit(record)
+
+    def _make_room(self, size: int) -> None:
+        path = Path(self.baseFilename)
+        if not path.exists() or path.stat().st_size + size < MAX_BYTES:
+            return
+        if self.stream:
+            self.stream.close()
+            self.stream = None  # The next write opens the new file.
+        path.replace(path.with_name(OLD_FILE_NAME))
 
 
 class _OncePerPlace(logging.Filter):
@@ -74,8 +98,7 @@ def start_error_log(folder: Path) -> logging.Handler | None:
     """
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(folder / FILE_NAME, maxBytes=MAX_BYTES, backupCount=OLD_FILES,
-                                      encoding="utf-8", delay=True)
+        handler = _TwoSmallFiles(folder / FILE_NAME, encoding="utf-8", delay=True)
     except OSError:
         return None
     handler.setLevel(logging.WARNING)

@@ -2,12 +2,12 @@
 
 namespace eyetrack::capture {
 
-et_status enumerate_platform(std::vector<et_camera_info>&) {
-    return ET_NOT_SUPPORTED;
+std::vector<et_camera_info> list_cameras() {
+    throw CaptureError{ET_NOT_SUPPORTED};
 }
 
-std::unique_ptr<Backend> make_backend() {
-    return {};
+void run_camera(const std::shared_ptr<State>&, const std::function<void()>&) {
+    throw CaptureError{ET_NOT_SUPPORTED};
 }
 
 }
