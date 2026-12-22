@@ -1,4 +1,5 @@
 """The local error log: what it keeps, what it removes and how large it grows."""
+import io
 import logging
 import os
 import subprocess
@@ -107,6 +108,13 @@ class ErrorLogTests(unittest.TestCase):
         self.assertIn("New error", self.text())
         self.assertNotIn("old", self.text())
         self.assertIn("old", (self.folder / error_log.OLD_FILE_NAME).read_text(encoding="utf-8"))
+
+    def test_a_message_that_cannot_be_written_never_reaches_the_app(self):
+        with patch("sys.stderr", io.StringIO()):
+            self.logger.warning("Not a number: %d", "text")
+            self.logger.warning("Lone surrogate: \ud800")
+        self.logger.warning("The next error")
+        self.assertIn("The next error", self.text())
 
     def test_the_log_does_not_load_network_modules(self):
         loaded = subprocess.run(

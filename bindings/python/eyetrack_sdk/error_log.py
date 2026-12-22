@@ -51,7 +51,7 @@ class _TwoSmallFiles(logging.FileHandler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             self._make_room(len(self.format(record).encode(self.encoding)))
-        except OSError:
+        except Exception:  # As the standard handlers do: logging must never break the app.
             self.handleError(record)
             return
         super().emit(record)
