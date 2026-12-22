@@ -250,8 +250,8 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertTrue(pump(lambda: motion.fresh and
                                  abs(shell.controller._last_dot[0].point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
-            self.assertIsNone(shell.jump_pointer())
-            self.assertIsNone(shell.fix_offset())
+            self.assertIsNone(shell.pointer_actions.jump())
+            self.assertIsNone(shell.pointer_actions.adjust())
             self.assertEqual(self.pointer.moves, [])
             pixels = bytes(len(pixels))
             self.assertTrue(pump(lambda: shell.status()["title"] == "Gaze on hold", 3))
@@ -281,7 +281,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         pump(lambda: False, 1.0)
         gaze = shell.controller.gaze_pixel()
         self.pointer.position = (gaze[0] + 40, gaze[1] - 20)
-        offset = shell.fix_offset()
+        offset = shell.pointer_actions.adjust()
         self.assertIsNotNone(offset)
         self.assertNotEqual(offset, (0.0, 0.0))
         self.assertEqual(CalibrationStore(self.data / "wearers", wearer=self.wearer.id).offset(), tuple(offset))
@@ -312,13 +312,13 @@ class TrayAppSimulationTests(unittest.TestCase):
         from unittest.mock import patch
         from eyetrack_sdk.shell.app import TrayApp
 
-        with patch("eyetrack_sdk.shell.app._Pointer", side_effect=AssertionError("real pointer")):
+        with patch("eyetrack_sdk.shell.app.PhysicalPointer", side_effect=AssertionError("real pointer")):
             shell = TrayApp(APP, data_dir=self.data, simulate=self.world, tray=False)
             self.addCleanup(shell.quit)
             self.assertTrue(pump(shell.can_point, 5))
-            target = shell.jump_pointer()
+            target = shell.pointer_actions.jump()
             self.assertIsNotNone(target)
-            self.assertEqual(shell.pointer.get(), target)
+            self.assertEqual(shell.pointer_actions.pointer.get(), target)
 
     def test_first_run_without_a_wearer_opens_setup_and_never_offers_the_obsbot(self):
         (self.data / "settings.json").unlink()
@@ -470,8 +470,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell._refresh_status(time.monotonic_ns())
         self.assertFalse(shell.flyout.fix.isEnabled())
         self.assertEqual(shell.status()["title"], "Gaze on hold")
-        self.assertIsNone(shell.jump_pointer())
-        self.assertIsNone(shell.fix_offset())
+        self.assertIsNone(shell.pointer_actions.jump())
+        self.assertIsNone(shell.pointer_actions.adjust())
         self.assertFalse(self.pointer.moves)
         self.world.closed.clear()
         self.assertTrue(pump(shell.can_point, 4))
