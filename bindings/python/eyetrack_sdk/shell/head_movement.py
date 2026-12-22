@@ -92,12 +92,7 @@ class HeadMovement:
         dot = self.shell.controller.dot_status or {}
         if dot.get("state") != "lost":
             return None
-        reason = dot.get("message") or "Waiting for the screen and both eyes."
-        if "Screen lock lost" in reason:
-            return "Lost the screen. Face all four edges and try again."
-        if "synchronized" in reason:
-            return "Keep still while the cameras catch up."
-        return reason
+        return dot.get("message") or "Waiting for the screen and both eyes."
 
     def _check_screen(self, motion):
         self.shell.clear_notices()
@@ -111,7 +106,8 @@ class HeadMovement:
         runtime = self.shell.controller.runtime
         with runtime.lock:
             motion.stop.set()
-            motion.error = motion.error or "Screen check timed out. Face the whole screen and try again."
+            motion.error = motion.error or (motion.problem if motion.silent else
+                                            "Screen check timed out. Face the whole screen and try again.")
             runtime.dot.clear()
         self._close_alignment()
         self.shell.warn_on_hold(motion.error)

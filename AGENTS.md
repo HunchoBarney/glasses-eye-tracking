@@ -16,9 +16,9 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 - After any replug, the wearer confirms the sides again before gaze counts.
 - Never open the OBSBOT. It is a normal USB camera and does appear in Windows' device list. Both the app and the C++ library block it; keep both blocks.
 - Never save a camera image or video without the owner's consent for that one session. Past consent does not carry over.
-- The only approved recorder is `tools/eye_recording.py`. Recordings stay on this PC, outside every repository and synced folder, and are deleted after use.
+- The only approved recorder is `tools/eye_recording`. Recordings stay on this PC, outside every repository and synced folder, and are deleted after use.
 - Never commit camera IDs, wearer files, recordings or secrets. `.local/` and `.build/` are ignored for this reason.
-- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `capture_check.py`, `track_diagnostic.py` and `eye_recording.py record` in `tools/` do open real ones.
+- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `capture_check.py` and `eye_recording record` in `tools/` do open real ones.
 
 **Calibration**
 
@@ -62,7 +62,7 @@ The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profil
 .\.venv\Scripts\python tools\verify.py --configuration Release
 ```
 
-This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs.
+This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs. On Windows, `--compiler clangcl` builds with Clang instead, as a second opinion on the C++.
 
 To run one Python test file after a build:
 

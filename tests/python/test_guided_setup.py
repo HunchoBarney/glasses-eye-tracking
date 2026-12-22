@@ -159,14 +159,14 @@ class GuidedSetupTests(unittest.TestCase):
 
     def test_auto_close_after_success_but_not_after_save_failure(self):
         self.flow.step = "done"
-        self.shell.controller.notice = "The screen mapping works but could not be saved: permissions"
+        self.shell.controller._fit_saved = False
         now = time.monotonic_ns()
         self.window.tick(now)
         self.window.tick(now + 4_000_000_000)
         self.app.processEvents()
         self.assertTrue(self.window.isVisible())
         self.assertIn("not saved", self.window.note.text())
-        self.shell.controller.notice = None
+        self.shell.controller._fit_saved = True
         self.window.tick(now + 5_000_000_000)
         self.window.tick(now + 9_000_000_000)
         self.until(lambda: self.shell.setup_window is None)

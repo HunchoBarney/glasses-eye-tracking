@@ -59,12 +59,14 @@ class Status:
 RECONNECT = "reconnect", "Reconnect now"
 CHECK_VIEWS = "check_fit", "Check eye views"
 DISCONNECTED = Status("Eye cameras disconnected", "danger", "Reconnecting on its own", *RECONNECT)
-# Camera faults with a known fix.
+# Camera faults with a known fix. Windows also reports a camera as busy when its USB
+# port has no bandwidth left, so "another app" is only likely.
 CAMERA_FAULTS = {
     FaultCode.CAMERA_MISSING: Status("Glasses not connected", "neutral",
                                      "Plug in the glasses. EyeTrack connects by itself", *RECONNECT),
     FaultCode.CAMERA_BUSY: Status("Eye camera in use", "warning",
-                                  "Another app is using an eye camera. Close it and EyeTrack reconnects", *RECONNECT),
+                                  "Another app may be using an eye camera. Close it, or try another USB port",
+                                  *RECONNECT),
     FaultCode.CAMERA_DENIED: Status("Camera access is off", "warning",
                                     "Turn on camera access for desktop apps in Windows settings. EyeTrack reconnects",
                                     *RECONNECT),

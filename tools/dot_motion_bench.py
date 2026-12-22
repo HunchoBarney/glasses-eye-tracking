@@ -8,11 +8,13 @@ first of two consecutive points within a third of a move (24 px cap), measured
 from the first valid input for that target. Over is mean peak overshoot.
 """
 import argparse
+from itertools import groupby, pairwise
 import math
 from pathlib import Path
 import random
 import statistics
 import sys
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
 
@@ -25,6 +27,14 @@ WIDTH, HEIGHT = 2560, 1440
 STEPS = {"word": 12, "line": 36, "jump": 480, "blink": 480}
 PURSUIT = {"pursuit": 1., "slow": .12, "rough": 1.}
 CASES = ("still", "noisy", "one-eye", *PURSUIT, *STEPS)
+WRONG_PX = 48
+
+
+class Row(NamedTuple):
+    t: float
+    goal: tuple[float, float]
+    valid: bool
+    point: tuple[float, float] | None
 
 
 def target(case, t):
@@ -73,68 +83,60 @@ def trial(case, hz, seed):
                 (p[0]*WIDTH, p[1]*HEIGHT) if p is not None else None for p in points]
 
 
-def rms(values):
-    return math.sqrt(statistics.mean(x*x for x in values))
+def rms(values: list[float]) -> float:
+    return math.sqrt(statistics.mean(x * x for x in values))
 
 
-def score(case, trials, stream):
-    errors, jitter, times, overshoot = [], [], [], []
-    rejected = missing = missed = moves = 0
-    numerator = denominator = 0
-    held, steps = [], []
+def score(case: str, trials: list[list[Row]]) -> str:
+    rows = [row for trial_rows in trials for row in trial_rows]
+    accepted = [[row for row in trial_rows if row.valid and row.point] for trial_rows in trials]
+    errors = [math.dist(row.goal, row.point) for trial_rows in accepted for row in trial_rows]
+    held = [math.dist(row.goal, row.point) for row in rows if row.point and not row.valid]
+    absent = sum(row.point is None for row in rows)
+    describe = pursuit_text if case in PURSUIT else moves_text if case in STEPS else jitter_text
+    return (f"RMS {rms(errors):6.2f} px  >{WRONG_PX} {sum(e > WRONG_PX for e in errors):4}/{len(errors)} "
+            f"reject {len(rows) - len(errors)} absent {absent}  {describe(case, accepted)}"
+            + (f" held RMS {rms(held):.1f} px" if held else ""))
+
+
+def pursuit_text(case: str, trials: list[list[Row]]) -> str:
+    along = speed = 0.
+    steps = []
     for rows in trials:
-        positions = []
-        last = started = hit = direction = None
-        previous = None
-        for t, goal, valid, outputs in rows:
-            point = outputs[stream]
-            missing += point is None
-            if not valid or point is None:
-                rejected += 1
-                if point is not None:
-                    held.append(math.dist(goal, point))
-                continue
-            err = math.dist(goal, point)
-            errors.append(err)
-            positions.append(point)
-            if case in PURSUIT:
-                residual = tuple(a-b for a, b in zip(goal, point))
-                if previous is not None:
-                    steps.append(math.dist(previous, residual))
-                previous = residual
-                prev = target(case, t-.001)
-                for a, b, c in zip(goal, prev, point):
-                    numerator += (a-b)*(a-c)
-                    denominator += (a-b)**2
-            if case in STEPS:
-                if last is not None and last != goal:
-                    missed += started is not None
-                    moves += 1
-                    started, hit, direction = t, None, math.copysign(1, goal[0]-last[0])
-                    overshoot.append(0)
-                if direction is not None:
-                    overshoot[-1] = max(overshoot[-1], direction * (point[0]-goal[0]))
-                if started is not None:
-                    if err > min(24, STEPS[case]/3):
-                        hit = None
-                    elif hit is None:
-                        hit = t
-                    else:
-                        times.append(1000*(hit-started))
-                        started = None
-                last = goal
-        missed += started is not None
-        if positions:
-            center = tuple(map(statistics.mean, zip(*positions)))
-            jitter.extend(math.dist(p, center) for p in positions)
-    extra = (f"lag {numerator/denominator:.1f} ms step RMS {rms(steps):.2f} px" if denominator else
-             f"miss {missed}/{moves} reach {statistics.median(times) if times else math.nan:.1f} ms "
-             f"over {statistics.mean(overshoot):.1f} px" if moves else
-             f"jitter {rms(jitter):.2f} px")
-    if held:
-        extra += f" held RMS {rms(held):.1f} px"
-    return (f"RMS {rms(errors):6.2f} px  >48 {sum(e>48 for e in errors):4}/{len(errors)} "
-            f"reject {rejected} absent {missing}  {extra}")
+        behind = [tuple(a - b for a, b in zip(row.goal, row.point)) for row in rows]
+        steps += [math.dist(before, after) for before, after in pairwise(behind)]
+        for row, error in zip(rows, behind):
+            per_ms = [a - b for a, b in zip(row.goal, target(case, row.t - .001))]
+            along += sum(v * e for v, e in zip(per_ms, error))
+            speed += sum(v * v for v in per_ms)
+    return f"lag {along / speed:.1f} ms step RMS {rms(steps):.2f} px"
+
+
+def moves_text(case: str, trials: list[list[Row]]) -> str:
+    near = min(24, STEPS[case] / 3)
+    reached, overshoot = [], []
+    for rows in trials:
+        visits = [list(visit) for _, visit in groupby(rows, key=lambda row: row.goal)]
+        for before, visit in pairwise(visits):
+            goal = visit[0].goal
+            direction = math.copysign(1, goal[0] - before[0].goal[0])
+            overshoot.append(max(0, *(direction * (row.point[0] - goal[0]) for row in visit)))
+            landed = (first.t for first, second in pairwise(visit)
+                      if max(math.dist(goal, first.point), math.dist(goal, second.point)) <= near)
+            reached.append(next(landed, math.nan) - visit[0].t)
+    times = [1000 * t for t in reached if math.isfinite(t)]
+    return (f"miss {len(reached) - len(times)}/{len(reached)} "
+            f"reach {statistics.median(times) if times else math.nan:.1f} ms "
+            f"over {statistics.mean(overshoot):.1f} px")
+
+
+def jitter_text(_case: str, trials: list[list[Row]]) -> str:
+    spread = []
+    for rows in filter(None, trials):
+        points = [row.point for row in rows]
+        centre = tuple(map(statistics.mean, zip(*points)))
+        spread += [math.dist(point, centre) for point in points]
+    return f"jitter {rms(spread):.2f} px"
 
 
 def main():
@@ -150,7 +152,8 @@ def main():
         for case in args.cases:
             trials = [list(trial(case, hz, seed)) for seed in range(args.seeds)]
             for i, name in enumerate(("raw", "sdk", "dot")):
-                print(f"{hz:6} {case:8} {name:3} {score(case, trials, i)}", flush=True)
+                stage = [[Row(t, goal, valid, points[i]) for t, goal, valid, points in rows] for rows in trials]
+                print(f"{hz:6} {case:8} {name:3} {score(case, stage)}", flush=True)
 
 
 if __name__ == "__main__":

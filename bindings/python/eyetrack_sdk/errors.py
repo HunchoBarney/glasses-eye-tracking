@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import IntEnum, StrEnum
+from enum import StrEnum
 
-from . import SdkError
+from . import SdkError, Status
 
 
 class FaultCode(StrEnum):
@@ -26,6 +26,10 @@ class Fault:
     message: str
 
 
+class CommandError(ValueError):
+    """An action that cannot be done now. The text tells the wearer why."""
+
+
 class FaultError(RuntimeError):
     """An exception whose cause is already known."""
 
@@ -34,23 +38,13 @@ class FaultError(RuntimeError):
         self.fault = Fault(code, message)
 
 
-class CameraStatus(IntEnum):
-    """The camera failures among et_status in include/eyetrack/sdk.h."""
-    DEVICE_NOT_FOUND = 11
-    PERMISSION_DENIED = 12
-    DEVICE_BUSY = 13
-    UNSUPPORTED_MODE = 14
-    PLATFORM_ERROR = 15
-    DEVICE_AMBIGUOUS = 19
-
-
 _CODE_FOR_STATUS = {
-    CameraStatus.DEVICE_NOT_FOUND: FaultCode.CAMERA_MISSING,
-    CameraStatus.PERMISSION_DENIED: FaultCode.CAMERA_DENIED,
-    CameraStatus.DEVICE_BUSY: FaultCode.CAMERA_BUSY,
-    CameraStatus.UNSUPPORTED_MODE: FaultCode.CAMERA_FAILED,
-    CameraStatus.PLATFORM_ERROR: FaultCode.CAMERA_FAILED,
-    CameraStatus.DEVICE_AMBIGUOUS: FaultCode.CAMERA_FAILED,
+    Status.DEVICE_NOT_FOUND: FaultCode.CAMERA_MISSING,
+    Status.PERMISSION_DENIED: FaultCode.CAMERA_DENIED,
+    Status.DEVICE_BUSY: FaultCode.CAMERA_BUSY,
+    Status.UNSUPPORTED_MODE: FaultCode.CAMERA_FAILED,
+    Status.PLATFORM_ERROR: FaultCode.CAMERA_FAILED,
+    Status.DEVICE_AMBIGUOUS: FaultCode.CAMERA_FAILED,
 }
 
 

@@ -13,11 +13,11 @@ from .capture import CameraCapture, CaptureApi
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
 from .dot_presenter import PARK_NS, EyePresence
-from .gaze_dot import DotState, GazeDotModel
+from .gaze_dot import GazeDotModel
 from .performance import RateMeter
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult
-from .samples import CameraRole, SampleApi, SourceKind
+from .samples import CameraRole, SampleApi
 from .tracking import CalibrationSession, EyeObservation
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,8 @@ class TrackingRuntime:
             with ExitStack() as stack:
                 captures = {}
                 configs = {config.role: config for config in self.profile}
-                self._find_eye_cameras()
+                if self.refresh_cameras is not None:
+                    self.refresh_cameras()
                 for role, camera_role in (("right_eye", CameraRole.RIGHT_EYE), ("left_eye", CameraRole.LEFT_EYE)):
                     if self.stop_event.is_set():
                         return
@@ -172,15 +173,6 @@ class TrackingRuntime:
             if self.feature_log is not None:
                 self.feature_log.close()
 
-    def _find_eye_cameras(self):
-        """refresh_cameras raises ValueError when the saved pair is not connected."""
-        if self.refresh_cameras is None:
-            return
-        try:
-            self.refresh_cameras()
-        except ValueError as error:
-            raise FaultError(FaultCode.CAMERA_MISSING, str(error)) from error
-
     @staticmethod
     def _read_eye(role, capture):
         """An open camera that is no longer found was unplugged, not missing from the start."""
@@ -212,7 +204,7 @@ class TrackingRuntime:
                                    detector=make_detector(self.detector, self.experimental))
             tracker_generation = None
             next_stats = time.monotonic() + 0.5
-            presence = EyePresence()
+            presence, presence_failed = EyePresence(), False
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -238,8 +230,13 @@ class TrackingRuntime:
                 try:
                     presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
                                      metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
-                except (AttributeError, TypeError, ValueError):
-                    pass  # Presence is optional evidence; never stop the eye pipeline for it.
+                except Exception:
+                    # Not knowing is no reason to hide the dot: count this frame as one that shows an eye.
+                    presence.last_eye_like_ns = metadata.received_time.value_ns
+                    if not presence_failed:
+                        logger.exception("Could not tell whether the %s camera sees an eye",
+                                         EYE_LABELS[role].lower())
+                    presence_failed = True
                 point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
                 observation = EyeObservation(
                     metadata.sequence, metadata.received_time, metadata.source_kind,
@@ -501,37 +498,6 @@ class TrackingRuntime:
         with self.lock:
             self.session.resume()
         self.input_event.set()
-
-    def pause_calibration(self):
-        with self.lock:
-            self.session.pause("Paused by you.")
-        self.input_event.set()
-
-    def collect(self):
-        with self.lock:
-            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                         if role in self.observations)
-            now = self.capture_api.now()
-            if not self.session.usable(pair, now):
-                return False
-            started = self.session.collect(now.value_ns)
-        self.input_event.set()
-        return started
-
-    def motion_preview(self, role="right_eye"):
-        """UI-only pupil position; never exported as a gaze sample."""
-        with self.lock:
-            eye = self.observations.get(role)
-            if eye is None or role not in self.selected_regions:
-                return DotState("Waiting for pupil")
-            age = _input_age_ms(eye.timestamp, self.capture_api.now())
-            if age is None or age > 100:
-                return DotState("Eye input is stale")
-            if (eye.source_kind != SourceKind.LIVE or eye.point is None or len(eye.point) != 2 or
-                not math.isfinite(eye.quality) or not 0.15 <= eye.quality <= 1 or
-                not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
-                return DotState("Pupil not tracked")
-            return DotState("Eye motion only", eye.point, int(age * 1e6))
 
     def snapshot(self):
         with self.lock:
