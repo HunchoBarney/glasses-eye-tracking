@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from .desktop_dot import DesktopDot, DotMarker
 from .dot_presenter import DotPresenter, DotView
 from .errors import Fault, FaultCode
+from .eye_stream import is_fresh
 from .samples import SourceKind, Timestamp
 
 if TYPE_CHECKING:
@@ -276,7 +277,7 @@ class DesktopOutput:
         sample, point = runtime.dot.last_valid_sample, runtime.dot.render(now).point
         if (point is None or sample is None or sample.sequence != session.gaze.sequence or
                 sample.calibration_id != session.calibration_id or
-                now.value_ns - sample.sample_time.value_ns > self.POINTER_MAX_AGE_NS):
+                not is_fresh(sample.sample_time, now, self.POINTER_MAX_AGE_NS)):
             return []
         return [session.gaze.unfiltered_point, point]
 
