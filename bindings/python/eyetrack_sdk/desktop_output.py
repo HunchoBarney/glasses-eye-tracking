@@ -38,7 +38,6 @@ class DesktopOutput:
         self.enabled = False
         self.fault: Fault | None = None
         self.retry_point: Pixel | None = None  # Where the dot waits, greyed, while the cameras reconnect.
-        self._undrawn_since: float | None = None
         self._sequence: int | None = None  # The last gaze given to the presenter.
         self._fit_frame: int | None = None  # The gaze that ended a fit, when the wearer still looked at its last dot.
         self._motion: HeadMotion | None = None
@@ -93,12 +92,9 @@ class DesktopOutput:
         if reference_fault and fit.running:
             self._draw(lambda: fit.abandon("Desktop marker unavailable. Check the display and reconnect."))
         dot_fault = self._draw(lambda: self._present_dot(cameras, fit))
-        if dot_fault:
-            self.dot.forget()
-            self._retire_stuck_dot(dot_fault)
-        else:
-            self._undrawn_since = None
         self.fault = dot_fault or reference_fault
+        if dot_fault:
+            self._retire_stuck_dot(dot_fault)
 
     def _draw(self, draw: Callable[[], None]) -> Fault | None:
         try:
@@ -110,17 +106,12 @@ class DesktopOutput:
         return None
 
     def _retire_stuck_dot(self, fault: Fault) -> None:
-        """A dot that is no longer redrawn still looks live. After as long as a
-        blink may last, grey it where it is, or hide it if that fails too."""
-        now = time.monotonic()
-        if self._undrawn_since is None:
-            self._undrawn_since = now
+        """A dot that was not redrawn still looks live. Grey it where it is at
+        once, or hide it if that fails too."""
         dot = self.dot
         drawn_at = dot.drawn_at
-        if drawn_at is None or now - self._undrawn_since < DotPresenter.BLINK_NS / 1e9:
-            return
-        if self._draw(lambda: dot.show_error(drawn_at, fault.message)):
-            dot.forget()
+        dot.forget()
+        if drawn_at is not None and self._draw(lambda: dot.show_error(drawn_at, fault.message)):
             self._draw(dot.hide)
 
     def _present_reference(self, cameras: CameraSession, fit: ScreenFit) -> None:
