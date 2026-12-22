@@ -80,6 +80,18 @@ class BusySettingsTests(rig.SavedWearerTest):
             self.start_app()
         self.assertEqual(path.read_bytes(), before)
 
+    def test_the_tray_icon_waits_until_every_saved_file_is_open(self):
+        from eyetrack_sdk.shell import app
+        for name, path in self.saved.items():
+            with (self.subTest(name), busy(path) as release, self.assertLogs("eyetrack_sdk", "WARNING"),
+                  patch.object(app.QSystemTrayIcon, "isSystemTrayAvailable", return_value=True),
+                  patch.object(app, "Tray") as tray):
+                self.clock.add(self.clock.ns + SECOND // 4, lambda: self.assertFalse(tray.called))
+                self.clock.add(self.clock.ns + SECOND // 2, release)
+                shell = self.start_app(tray=True, start=False)
+                tray.assert_called_once_with(shell)
+                shell.quit()
+
     def test_reconnecting_waits_for_the_camera_settings_and_keeps_the_confirmed_eyes(self):
         for name in ("cameras.json", "cameras.settings.json"):
             with self.subTest(name):

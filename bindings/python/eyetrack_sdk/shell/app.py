@@ -171,7 +171,7 @@ class TrayApp(QObject):
         self.reconnect = Reconnect(self)
         self.hotkeys = hotkeys or GlobalHotkeys()
         self.shortcuts = Shortcuts(self.hotkeys, self.hotkey)
-        self.tray = Tray(self) if tray and QSystemTrayIcon.isSystemTrayAvailable() else None
+        self.tray: Tray | None = None
         self._commands, self._hotkey_commands = self._list_commands()
         self.preferences = Preferences(self, login or StartWithWindows(), isolated=isolated)
         for apply in (self.preferences.apply_look, self.preferences.apply_visibility, self.preferences.apply_motion,
@@ -179,6 +179,9 @@ class TrayApp(QObject):
             apply()
         _when_free(self.wearers.restore)
         self._restore_cameras()
+        # Not before the saved files are open, because its menu can already ask the app to quit.
+        if tray and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = Tray(self)
         self.update_displays()
         qt_app.styleHints().colorSchemeChanged.connect(lambda _: self.preferences.apply_theme())
         for signal in qt_app.screenAdded, qt_app.screenRemoved:
