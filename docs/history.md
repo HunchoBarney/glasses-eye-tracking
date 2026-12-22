@@ -77,6 +77,14 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 - **Never disappearing, in simulation:** visible 100% of worn time against 91.3% before. Jitter while looking at one place fell from 12.6 to 5.2 px. Lag while following a moving target rose from 42 to 46 ms.
 - A fully closed eye can look like no eye at all, so the dot may fade after 2 s with eyes shut. It returns at the first pupil.
 
+## Published work behind the choices
+
+- **Calibration:** [Tobii Pro SDK calibration](https://www.developer.tobiipro.com/commonconcepts/calibration.html), [Tobii calibration validation](https://developer.tobiipro.com/tobiiprosdk/addons.html), [Pupil Core best practices](https://docs.pupil-labs.com/core/best-practices/).
+- **Picture rate:** [Andersson, Nyström and Holmqvist (2010)](https://doi.org/10.16910/jemr.3.3.6) on sampling error, and [Leube, Rifai and Wahl (2017)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7141092/), where a 120 Hz tracker found more fast eye movements than a 60 Hz one.
+- **The eye sensor:** the [GC0308 data sheet](http://whycan.com/files/members/3/GC0308_Datasheet.pdf) lists 640x480 at up to 30 pictures per second, which matches what the cameras accepted.
+- **Glare:** [ElSe](https://arxiv.org/abs/1511.06575) on filtering edges before choosing an ellipse.
+- **Camera identity:** Microsoft's [instance ID rules](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/instance-ids).
+
 ## Consent already used
 
 These were one-time permissions. All of the files were deleted.

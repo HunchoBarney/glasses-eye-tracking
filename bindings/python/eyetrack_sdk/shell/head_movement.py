@@ -93,8 +93,6 @@ class HeadMovement:
         if dot.get("state") != "lost":
             return None
         reason = dot.get("message") or "Waiting for the screen and both eyes."
-        if "Screen lock lost" in reason:
-            return "Lost the screen. Face all four edges and try again."
         if "synchronized" in reason:
             return "Keep still while the cameras catch up."
         return reason

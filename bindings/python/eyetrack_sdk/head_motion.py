@@ -1,16 +1,36 @@
 """Session-only, primary-display head compensation for an existing checked fit."""
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
 from collections import deque
 from contextlib import nullcontext
 
+from . import SdkError
 from .capture import CameraCapture
 from .desktop import display_normalized, display_pixel, virtual_normalized, virtual_pixel
 from .onboarding import excluded
 from .samples import CameraRole, SourceKind
+
+log = logging.getLogger(__name__)
+
+CAMERA_PROBLEM = "Scene camera unavailable. Check the 720p rig camera and try again."
+INTERNAL_PROBLEM = "Head movement stopped unexpectedly. Try again or use eyes only."
+# et_status 1-7 and 10 (sdk.h): we called the SDK wrongly, or it broke. Any
+# other failed status comes from the camera or its driver.
+INTERNAL_STATUSES = frozenset((1, 2, 3, 4, 5, 6, 7, 10))
+
+
+class SceneCameraError(ValueError):
+    """The scene camera is missing, is not the rig's, or sent images we cannot use."""
+
+
+def _is_camera_fault(error):
+    if isinstance(error, SdkError):
+        return error.status not in INTERNAL_STATUSES
+    return isinstance(error, SceneCameraError)
 
 
 class HeadMotion:
@@ -64,60 +84,86 @@ class HeadMotion:
                 families[item.role] = "".join(match.groups()).lower()
         if (families.get("left_eye") != families.get("right_eye") or
                 {families.get("left_eye"), families.get("world")} != {"0c456366", "32e49230"}):
-            raise ValueError("Not the configured glasses rig")
+            raise SceneCameraError("Not the configured glasses rig")
         device = config.device_instance_id
-        cameras = [c for c in runtime.capture_api.cameras()
-                   if c.device_id.casefold() == device.casefold()]
+        try:
+            cameras = [c for c in runtime.capture_api.cameras()
+                       if c.device_id.casefold() == device.casefold()]
+            runtime.check_camera_connections()
+        except SdkError:
+            raise
+        except RuntimeError as error:  # A camera was plugged in or out while we looked.
+            raise SceneCameraError(str(error)) from error
         if len(cameras) != 1 or excluded(cameras[0]):
-            raise ValueError("Scene camera not found")
-        runtime.check_camera_connections()
+            raise SceneCameraError("Scene camera not found")
         if self.stop.is_set() or runtime.stop_event.is_set() or not runtime.assignment_confirmed:
-            raise ValueError("Cameras changed")
+            raise SceneCameraError("Cameras changed while the preview was starting")
         return CameraCapture(runtime.capture_api, device, CameraRole.WORLD, width=1280,
                              height=720, fps_numerator=60, configuration_id=4)
 
     def _run(self, runtime, config):
         try:
-            from .screen_pose import ScreenTracker, scene_image, tags
-            tracker = ScreenTracker()
-            images = tuple(image.tobytes() for image in tags())
+            self._follow_screen(runtime, config)
+        except Exception as error:
+            # The last stop for this thread. The preview is optional, so nothing
+            # that goes wrong in it may reach eye tracking.
+            camera = _is_camera_fault(error)
+            if camera and (self.stop.is_set() or runtime.stop_event.is_set()):
+                return  # The wearer cancelled, or the cameras are closing. Nothing is wrong with this one.
+            log.log(logging.WARNING if camera else logging.ERROR, "Head movement preview stopped", exc_info=True)
             with runtime.lock:
-                self.load_reference()
-                self.tags = images
-            with self._capture(runtime, config) as capture:
-                while not self.stop.is_set() and not runtime.stop_event.is_set():
-                    frame = capture.read(timeout_ms=50)
-                    if frame is None:
-                        with runtime.lock:
-                            if runtime.session.motion is self and not self.ready(runtime.capture_api.now()):
-                                self.fresh = False
-                                runtime.dot.clear()
-                        continue
-                    m = frame.metadata
-                    if (m.camera_role != CameraRole.WORLD or m.source_kind != runtime.session.source_kind
-                            or m.origin_kind != m.source_kind):
-                        raise ValueError("Unexpected scene source")
-                    registering = self.registering
-                    gray = scene_image(frame, config.orientation)
-                    del frame
-                    quad = tracker.read(gray, m.received_time.value_ns, registering=registering)
-                    del gray
-                    with runtime.lock:
-                        if runtime.session.motion is not self or not runtime.assignment_confirmed:
-                            return
-                        if registering != self.registering:
-                            continue
-                        self.observe(quad, m.received_time, runtime.capture_api.now(), tracker.problem)
-                        if not self.poses:
-                            runtime.dot.clear()
-                    runtime.input_event.set()
-        except Exception:
-            with runtime.lock:
-                self.poses.clear()
-                self.fresh = False
-                self.error = "Scene camera unavailable. Check the 720p rig camera and try again."
+                self._fail(CAMERA_PROBLEM if camera else INTERNAL_PROBLEM)
                 if runtime.session.motion is self:
                     runtime.dot.clear()
+
+    def _fail(self, error):
+        self.error = self.error or error
+        self.fresh = False
+        self.poses.clear()
+        self.stop.set()
+
+    def _follow_screen(self, runtime, config):
+        from .screen_pose import ScreenTracker, tags
+        tracker = ScreenTracker()
+        images = tuple(image.tobytes() for image in tags())
+        with runtime.lock:
+            self.load_reference()
+            self.tags = images
+        with self._capture(runtime, config) as capture:
+            while not self.stop.is_set() and not runtime.stop_event.is_set():
+                frame = capture.read(timeout_ms=50)
+                if frame is None:
+                    with runtime.lock:
+                        if runtime.session.motion is self and not self.ready(runtime.capture_api.now()):
+                            self.fresh = False
+                            runtime.dot.clear()
+                    continue
+                stamp = frame.metadata.received_time
+                registering = self.registering
+                gray = self._scene_image(frame, runtime.session.source_kind, config.orientation)
+                del frame
+                quad = tracker.read(gray, stamp.value_ns, registering=registering)
+                del gray
+                with runtime.lock:
+                    if runtime.session.motion is not self or not runtime.assignment_confirmed:
+                        return
+                    if registering != self.registering:
+                        continue
+                    self.observe(quad, stamp, runtime.capture_api.now(), tracker.problem)
+                    if not self.poses:
+                        runtime.dot.clear()
+                runtime.input_event.set()
+
+    @staticmethod
+    def _scene_image(frame, source_kind, orientation):
+        from .screen_pose import scene_image
+        m = frame.metadata
+        if m.camera_role != CameraRole.WORLD or m.source_kind != source_kind or m.origin_kind != m.source_kind:
+            raise SceneCameraError("Unexpected scene source")
+        try:
+            return scene_image(frame, orientation)
+        except ValueError as error:
+            raise SceneCameraError(str(error)) from error
 
     def load_reference(self):
         from .screen_pose import plausible
@@ -218,6 +264,16 @@ class HeadMotion:
                 self.poses.clear()
 
     def correct(self, predictions, now):
+        """Head-corrected gaze per eye, or None. Runs on the eye-tracking thread, so an
+        error here must end the preview, not the tracking."""
+        try:
+            return self._correct(predictions, now)
+        except Exception:
+            log.exception("Head movement correction failed")
+            self._fail(INTERNAL_PROBLEM)
+            return None
+
+    def _correct(self, predictions, now):
         """Project each fitted ray at its own receipt time; never select a monitor."""
         self.fresh = False
         self.pending_pair = None
@@ -232,7 +288,7 @@ class HeadMotion:
         for eye, (point, stamp, quality) in predictions.items():
             match = self._at(stamp, now)
             if match is None:
-                self.problem = "Waiting for synchronized gaze."
+                self.problem = "Hold still while the cameras catch up."
                 self.pending_pair = self.poses[-1][0].value_ns, tuple(row[1] for row in predictions.values())
                 return None
             quad, pose_stamp = match

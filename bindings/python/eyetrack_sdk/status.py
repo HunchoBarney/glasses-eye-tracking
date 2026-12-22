@@ -11,12 +11,13 @@ from .errors import FaultCode
 LOST_AMBER_S = 5.0
 SIDE = {"right_eye": "Right", "left_eye": "Left"}
 
-# Camera faults with a known fix: title, color, detail.
+# Camera faults with a known fix: title, color, detail. Windows also reports a camera
+# as busy when its USB port has no bandwidth left, so "another app" is only likely.
 CAMERA_FAULTS = {
     FaultCode.CAMERA_MISSING: ("Glasses not connected", "neutral",
                                "Plug in the glasses. EyeTrack connects by itself"),
     FaultCode.CAMERA_BUSY: ("Eye camera in use", "warning",
-                            "Another app is using an eye camera. Close it and EyeTrack reconnects"),
+                            "Another app may be using an eye camera. Close it, or try another USB port"),
     FaultCode.CAMERA_DENIED: ("Camera access is off", "warning",
                               "Turn on camera access for desktop apps in Windows settings. EyeTrack reconnects"),
 }
