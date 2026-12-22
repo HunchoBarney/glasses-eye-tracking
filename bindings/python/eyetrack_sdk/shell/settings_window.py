@@ -434,7 +434,7 @@ class SettingsWindow(QWidget):
 
     def _wearers_key(self):
         return (self.app.settings["wearer"], self.app.has_mapping(), self.app.paused,
-                bool(self.app._draft), self.app.eye_mode(), getattr(self.app.controller, "fit_suspect", False))
+                bool(self.app.draft), self.app.eye_mode(), getattr(self.app.controller, "fit_suspect", False))
 
     def _page_wearers(self, layout):
         self.dynamic["wearers_key"] = self._wearers_key()
@@ -461,7 +461,7 @@ class SettingsWindow(QWidget):
             detail = "Screen fit saved" if wearer.has_mapping else "Needs screen setup"
             if wearer.id == current:
                 controls.append(Badge("Selected", "info"))
-                if self.app._draft:
+                if self.app.draft:
                     detail = "Kept until new setup finishes"
                 elif self.app.paused:
                     detail = "Tracking paused"
@@ -484,7 +484,7 @@ class SettingsWindow(QWidget):
             row.setToolTip(wearer.name)
             frame.layout().addWidget(row)
         layout.addWidget(frame)
-        if current and not self.app._draft and not self.app.has_mapping():
+        if current and not self.app.draft and not self.app.has_mapping():
             status = self.app.status()
             if status["action"]:
                 fix = button(status["action_label"])

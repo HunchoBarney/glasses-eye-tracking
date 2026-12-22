@@ -15,7 +15,7 @@ import tempfile
 import unicodedata
 
 from .calibration_store import CalibrationStore, app_data_dir
-from .camera_settings import _atomic_json
+from .camera_settings import write_json
 
 
 def _now():
@@ -191,5 +191,5 @@ class AppSettings:
                 raise ValueError(f"Unknown {key}")
         values = {**self.values, **changes}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_json(self.path, values)
+        write_json(self.path, values)
         self.values = values
