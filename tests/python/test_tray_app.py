@@ -1,6 +1,8 @@
 """The tray app on a simulated rig, headless (Qt offscreen). Skipped when
 PySide6 is not installed. No camera is opened: SimWorld draws the eyes."""
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -67,6 +69,18 @@ class FakePointer:
 def _observed(gaze):
     from eyetrack_sdk.sim import H, W
     return ((160 - 120 * (gaze[0] - 0.5)) / (W - 1), (120 + 70 * (gaze[1] - 0.5)) / (H - 1))
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class ImportTests(unittest.TestCase):
+    def test_source_text_only_the_engine_needs_is_not_kept_in_memory(self):
+        kept = subprocess.run(
+            [sys.executable, "-c", "import linecache, eyetrack_sdk.shell.app\n"
+             "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')"],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=True)
+        names = {Path(line).name for line in kept.stdout.splitlines()}
+        self.assertIn("setup_window.py", names, "PySide6 still reads what is imported after it")
+        self.assertFalse(names & {"tracking.py", "statistics.py"})
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
