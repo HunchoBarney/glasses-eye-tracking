@@ -38,7 +38,7 @@ A visible dot does not prove that it is accurate. A dashed ring means EyeTrack c
 
 ### Small head movements (preview)
 
-Normal tracking expects your head to stay still. To try small turns and nods, choose **Head movement** in the tray menu, then **Start preview**, and follow the dots. The scene camera needs to see all four dark edges of your main monitor. The preview lasts until you turn it off or quit, and pointer actions are off while it runs.
+Normal tracking expects your head to stay still. To try small turns and nods, choose **Head movement** in the tray menu, then **Start preview**, and follow the dots. The front camera needs to see all four dark edges of your main monitor. The preview lasts until you turn it off or quit, and pointer actions are off while it runs.
 
 ## If something goes wrong
 

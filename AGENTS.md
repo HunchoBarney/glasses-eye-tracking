@@ -81,7 +81,7 @@ $env:EYETRACK_LIBRARY = "$PWD\.build\windows-msvc\Release\eyetrack_sdk.dll"
 
 **The glasses**
 
-- The frame has no lenses. The scene camera is fixed above the bridge. Each eye camera sits on an adjustable arm below the eye and looks up, so expect tilted pupils, lashes and lower lids.
+- The frame has no lenses. The scene camera is fixed above the bridge; the wearer sees it called the front camera. Each eye camera sits on an adjustable arm below the eye and looks up, so expect tilted pupils, lashes and lower lids.
 - Touching an arm or shifting the glasses changes the fit. If both eyes shift together, the software cannot always tell.
 - Left and right always mean the wearer's own eyes.
 - Mounting on this rig: right eye upright, left eye and scene camera turned 180 degrees. Raw images stay as captured and are turned only when used.

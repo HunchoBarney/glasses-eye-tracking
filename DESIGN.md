@@ -17,7 +17,7 @@ flowchart TD
     G --> P[Pointer actions]
     M --> D[Dot: where to draw it<br/>and how sure to look]
     D --> S[Dot on screen]
-    W[Scene camera<br/>optional preview] -.-> H[Correct for small<br/>head movements]
+    W[Front camera<br/>optional preview] -.-> H[Correct for small<br/>head movements]
     H -.-> M
 ```
 
@@ -75,9 +75,9 @@ Pointer actions are stricter than the dot. They need a fresh valid sample from a
 
 Normal tracking assumes the head stays where it was during the fit. The optional preview allows small turns and nods on the main screen.
 
-- At the start, a temporary panel with four printed codes shows the scene camera where the screen is. The wearer looks at a few dots to confirm the existing fit still holds.
+- At the start, a temporary panel with four printed codes shows the front camera where the screen is. The wearer looks at a few dots to confirm the existing fit still holds.
 - After that, EyeTrack follows the four outer edges of the monitor. It ignores what is on the screen. One hidden edge can be bridged briefly; losing more than that asks the wearer to line up again.
-- Each eye picture is matched to a scene picture taken at almost the same time. The gaze point is then moved by however much the screen appears to have moved.
+- Each eye picture is matched to a front-camera picture taken at almost the same time. The gaze point is then moved by however much the screen appears to have moved.
 
 It is a flat approximation, not a 3D model of the head. It works best near the original seat. If both eye cameras slip together, it cannot tell that from an eye movement, which is one reason pointer actions stay off.
 
