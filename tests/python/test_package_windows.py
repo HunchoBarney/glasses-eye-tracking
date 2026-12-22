@@ -1,7 +1,8 @@
 import importlib.util
-from pathlib import Path, PurePosixPath
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -57,6 +58,13 @@ class WindowsPackageTests(unittest.TestCase):
             builder.package(self.output)
         with ZipFile(self.output) as archive:
             self.assertCountEqual(archive.namelist(), ["EyeTrack.exe", "runtime/sdk.dll"])
+
+    def test_a_failed_self_test_says_what_went_wrong_inside_the_app(self):
+        crashed = subprocess.CompletedProcess([], 1, stdout="", stderr="ModuleNotFoundError: No module named 'cv2'")
+        with patch.object(builder.subprocess, "run", return_value=crashed), \
+                patch.dict(builder.os.environ, SystemRoot="C:/Windows"):
+            with self.assertRaisesRegex(RuntimeError, "No module named 'cv2'"):
+                builder.smoke_test(self.output.parent, self.output.parent / "scratch")
 
     def test_failed_launch_does_not_leave_a_zip_or_overwrite_one(self):
         with patch.object(builder, "assemble", self.fake_build), \
