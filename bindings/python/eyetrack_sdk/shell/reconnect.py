@@ -35,14 +35,14 @@ class Reconnect:
         shell, controller = self.shell, self.shell.controller
         if shell.paused or controller.wants_quit or shell.camera_settings is None or shell.setup_needed:
             return
-        if controller.connection_state == "connected":
+        if controller.cameras.state == "connected":
             shell.notices.dismiss("reconnect")
             self._offered_eyes, self._pair_missing = None, False
             self._start_backoff()
             return
-        if controller.connection_state not in ("error", "stopped"):
+        if controller.cameras.state not in ("error", "stopped"):
             return
-        if controller.connection_state == "error" and now >= self._next_scan and not self._setup_is_looking():
+        if controller.cameras.state == "error" and now >= self._next_scan and not self._setup_is_looking():
             self._look_for_pair(now)
         if self._retry_at is None:
             self._retry_at = now + BACKOFF_S[min(self._attempts, len(BACKOFF_S) - 1)]

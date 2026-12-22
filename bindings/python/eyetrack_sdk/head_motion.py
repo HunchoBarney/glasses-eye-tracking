@@ -14,7 +14,7 @@ import time
 from collections import deque
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import CameraConfig, Orientation, SdkError, Status
 from .camera_settings import excluded
@@ -35,6 +35,7 @@ Point = tuple[float, float]
 
 CAMERA_PROBLEM = "Front camera unavailable. Check its cable and try again."
 INTERNAL_PROBLEM = "Head movement stopped unexpectedly. Try again or use eyes only."
+TIMED_OUT = "Screen check timed out. Face the whole screen and try again."
 
 # We called the SDK wrongly, or it broke. Any other failed status comes from the camera or its driver.
 INTERNAL_STATUSES = frozenset((
@@ -140,6 +141,17 @@ class ScenePoses:
         return (before[1] * until + after[1] * since) / (since + until)
 
 
+class ScreenCheck(NamedTuple):
+    """What the wearer sees while the screen is checked."""
+    step: int
+    """The position of its dot in CHECKS."""
+    target: Point
+    problem: str
+    tags: tuple[bytes, ...] | None
+    """The codes that tell the front camera where the screen is. None until they are made."""
+    only_centre: bool
+
+
 class HeadMotion:
     """One preview session. Its worker thread owns the images; everything else is shared under runtime.lock."""
 
@@ -166,6 +178,7 @@ class HeadMotion:
 
         self.registering = True
         self.index = 0
+        self.only_centre = False  # The screen was checked before, so its centre is enough.
         self.presented: int | None = None  # When the alignment screen first showed this target.
         self.hold: list[int] = []
 
@@ -298,7 +311,7 @@ class HeadMotion:
         from .screen_pose import saved_quad
         self.reference = saved_quad(self.saved)
         if self.reference is not None:
-            self.index = len(self.CHECKS) - 1
+            self.index, self.only_centre = len(self.CHECKS) - 1, True
 
     # Everything below runs under runtime.lock.
 
@@ -415,8 +428,17 @@ class HeadMotion:
 
     # Alignment.
 
+    def screen_check(self) -> ScreenCheck:
+        return ScreenCheck(self.index, self.target, self.problem, self.tags, self.only_centre)
+
+    def give_up(self) -> str:
+        """The check took too long, or has failed already. Gives the reason."""
+        self._fail(self.problem if self.silent else TIMED_OUT)
+        assert self.error is not None
+        return self.error
+
     def realign(self) -> None:
-        self.registering = True
+        self.registering = self.only_centre = True
         self.pending_pair = None
         self.presented = None
         self.hold.clear()

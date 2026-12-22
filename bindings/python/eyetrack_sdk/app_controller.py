@@ -6,28 +6,25 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Concatenate, cast
+from typing import TYPE_CHECKING, Concatenate, cast
 
 from .calibration_store import CalibrationStore, json_safe
 from .camera_profile import EYE_ROLES
 from .camera_session import CameraSession
-from .camera_settings import CameraSettings, device_key
 from .desktop import Display, virtual_normalized
 from .desktop_output import DesktopOutput
 from .errors import CommandError, Fault
+from .head_preview import HeadPreview
 from .screen_fit import ScreenFit
 from .steady import Steady
 
 if TYPE_CHECKING:
-    from .app_state import AppState, CalibrationState, CameraRow, Collection, ConnectionName, DotStatus, Readiness
+    from .app_state import AppState, CalibrationState, CameraRow, Collection, Readiness
+    from .camera_settings import CameraSettings
     from .desktop_dot import DotMarker
-    from .dot_presenter import DotPresenter
-    from .eye_views import EyeViews
-    from .fit_screens import FitPlan
-    from .head_motion import HeadMotion
     from .presentation import ReferencePresenter
     from .samples import Timestamp
-    from .shared_tracking import SharedTracking
+    from .shared_tracking import FitView, SharedTracking
 
 
 def _wearer_action[**P](method: Callable[Concatenate[AppController, P], None]
@@ -46,8 +43,9 @@ def _wearer_action[**P](method: Callable[Concatenate[AppController, P], None]
 class AppController:
     """The one object the windows talk to. Runs on the desktop UI thread only. Call tick() on every frame.
 
-    Three parts do the work: ``cameras`` opens and closes the eye cameras, ``fit`` looks after the
-    wearer's screen fit, and ``output`` draws on the desktop and says where the pointer may go."""
+    Four parts do the work: ``cameras`` opens and closes the eye cameras, ``fit`` looks after the
+    wearer's screen fit, ``output`` draws on the desktop and says where the pointer may go, and
+    ``preview`` is the optional head movement."""
     PUBLISH_SECONDS = 0.15
 
     def __init__(self, runtime_factory: Callable[[], SharedTracking], *, reference: ReferencePresenter | None = None,
@@ -60,6 +58,7 @@ class AppController:
         self.cameras = CameraSession(runtime_factory)
         self.output = DesktopOutput(reference, dot_marker)
         self.fit = ScreenFit(self.cameras, self.output, calibration_store, self._say)
+        self._preview = HeadPreview(self.cameras, self.fit, self.output)
         self._steady: dict[str, Steady] = {}
         self._next_publish = 0.0
         self.state: AppState
@@ -80,27 +79,6 @@ class AppController:
     # What the windows read.
 
     @property
-    def runtime(self) -> SharedTracking | None:
-        return self.cameras.runtime
-
-    @property
-    def runtime_id(self) -> str:
-        """Another one for every camera session."""
-        return self.cameras.runtime_id
-
-    @property
-    def connection_state(self) -> ConnectionName:
-        return self.cameras.state
-
-    @property
-    def stopped(self) -> bool:
-        return self.cameras.stopped
-
-    @property
-    def eye_views(self) -> EyeViews | None:
-        return self.cameras.eye_views
-
-    @property
     def fault(self) -> Fault | None:
         """The one problem to tell the wearer about: the cameras first, then the
         display, then a stream that has only just gone quiet."""
@@ -113,66 +91,13 @@ class AppController:
         return self.fit.screens.displays
 
     @property
-    def fit_displays(self) -> tuple[Display, ...]:
-        return self.fit.displays
+    def preview(self) -> HeadPreview:
+        self._check_owner()
+        return self._preview
 
-    @property
-    def fit_scope(self) -> str:
-        return self.fit.scope
-
-    @property
-    def has_mapping(self) -> bool:
-        return self.fit.usable
-
-    @property
-    def fit_suspect(self) -> bool:
-        return self.fit.suspect
-
-    @property
-    def fit_failure(self) -> str | None:
-        return self.fit.failure
-
-    @property
-    def fit_saved(self) -> bool:
-        """False when the last passed fit could not be written to disk."""
-        return self.fit.saved
-
-    @property
-    def needs_full_fit(self) -> bool:
-        """The short check of a doubted fit failed, so only a new fit will do."""
-        return self.fit.needs_full
-
-    @property
-    def gaze_offset(self) -> tuple[float, float]:
-        return self.fit.offset
-
-    @property
-    def dot_status(self) -> DotStatus | None:
-        """What the dot shows now, for the app to put in words. None without a dot."""
-        return self.output.dot.status
-
-    @property
-    def dot_presenter(self) -> DotPresenter:
-        return self.output.presenter
-
-    @property
-    def output_enabled(self) -> bool:
-        return self.output.enabled
-
-    @output_enabled.setter
-    def output_enabled(self, enabled: bool) -> None:
-        self.output.enabled = enabled
-
-    @property
-    def calibration_store(self) -> CalibrationStore | None:
-        return self.fit.store
-
-    @calibration_store.setter
-    def calibration_store(self, store: CalibrationStore | None) -> None:
-        self.fit.store = store
-
-    def fit_plan(self, scope: str, *, check: bool = False) -> FitPlan:
-        return self.fit.plan(scope, check=check)
+    def fit_now(self) -> FitView | None:
+        """The screen fit at this moment, where ``state`` can be a little behind. None without cameras."""
+        return self.cameras.runtime.fit if self.cameras.runtime is not None else None
 
     def can_use_saved_fit(self, scope: str) -> bool:
         self._check_owner()
@@ -248,8 +173,8 @@ class AppController:
         self.fit.take_warning()
         self.fit.store = store
         self.fit.forget()
-        if self.runtime is not None:
-            self.runtime.reset("Switched wearer.")
+        if self.cameras.runtime is not None:
+            self.cameras.runtime.reset("Switched wearer.")
         self.output.retry_point = None
         self.output.hide()
         self.output.restart()
@@ -280,14 +205,14 @@ class AppController:
     @_wearer_action
     def confirm_cameras(self) -> None:
         """The wearer says each camera shows the eye it is named after."""
-        settings, runtime = self._change_cameras(), self.runtime
+        settings, runtime = self._change_cameras(), self.cameras.runtime
         if runtime is None or not self.cameras.connected or not runtime.camera_views_ready():
             raise CommandError("Wait for fresh images from both eye cameras before confirming their sides.")
         settings.confirm(runtime.profile, runtime.camera_connections)
         runtime.confirm_camera_assignment()
 
     def _connected_runtime(self) -> SharedTracking:
-        runtime = self.runtime
+        runtime = self.cameras.runtime
         if runtime is None or not self.cameras.connected:
             raise CommandError("Start the eye cameras before using this control.")
         return runtime
@@ -298,8 +223,8 @@ class AppController:
         self._connected_runtime()
         if self.fit.running:
             raise CommandError("Cancel calibration before correcting a pupil lock.")
-        assert self.eye_views is not None  # They come with the runtime.
-        self.eye_views.select_pupil(role, sequence=sequence, generation=generation, x=x, y=y)
+        assert self.cameras.eye_views is not None  # They come with the runtime.
+        self.cameras.eye_views.select_pupil(role, sequence=sequence, generation=generation, x=x, y=y)
         self.output.forget_gaze()
         if not self.fit.usable:
             self.fit.surface = None
@@ -366,68 +291,11 @@ class AppController:
         self.fit.offset = offset
         self.output.restart()
 
-    # The head-movement preview.
-
-    def start_motion(self) -> tuple[HeadMotion, dict[str, Any]]:
-        """Start the head-movement preview on the active fit. Returns it with
-        the key its screen reference is saved under."""
-        from .head_motion import HeadMotion
-        self._check_owner()
-        runtime, store = self.runtime, self.fit.store
-        if runtime is None or self.gaze_pixel() is None or store is None or sum(d.primary for d in self.displays) != 1:
-            raise CommandError("Confirm the eyes and check your saved fit first.")
-        config = next((item for item in runtime.profile if item.role == "world"), None)
-        if config is None or (runtime.simulated and getattr(runtime.world, "scene", None) is None):
-            raise CommandError("Use the glasses profile with all three cameras.")
-        worker = runtime.scene_worker
-        if worker and worker.thread and worker.thread.is_alive():
-            raise CommandError("Front camera is closing. Try again in a moment.")
-        key = {"fit": runtime.fit.calibration_id, "offset": list(self.fit.offset),
-               "camera": device_key(config.device_instance_id, config.platform),
-               "orientation": int(config.orientation)}
-        motion = HeadMotion(self.fit.displays, self.fit.offset, store.scene_reference(key))
-        with runtime.lock:
-            if not runtime.trusted or not runtime.fit.usable or runtime.fit.calibration_id != key["fit"]:
-                raise CommandError("Check both eyes and your saved screen fit first.")
-            runtime.start_motion(motion, config)
-        return motion, key
-
-    def realign_motion(self) -> HeadMotion | None:
-        """Check the screen again for the running preview, with a new scene
-        worker if the last one failed. None when there is nothing to realign."""
-        from .head_motion import HeadMotion
-        self._check_owner()
-        runtime = self.runtime
-        if runtime is None or not self.cameras.tracking:
-            return None
-        with runtime.lock:
-            motion = runtime.motion
-            if (motion is None or not runtime.trusted or not self.fit.usable or
-                    motion.fit_id != runtime.fit.calibration_id or motion.displays != self.fit.displays):
-                return None
-            if motion.error:
-                if motion.thread and motion.thread.is_alive():
-                    raise CommandError("Front camera is closing. Try again in a moment.")
-                scene_camera = next(config for config in runtime.profile if config.role == "world")
-                motion = HeadMotion(self.fit.displays, self.fit.offset)
-                runtime.start_motion(motion, scene_camera)
-            elif motion.registering:
-                return None
-            else:
-                motion.realign()
-                runtime.dot.clear()
-            return motion
-
-    def stop_motion(self) -> None:
-        self._check_owner()
-        if self.runtime is not None and self.runtime.stop_motion():
-            self.output.forget_gaze()
-
     # What is published.
 
     def _publish(self) -> None:
         """Refresh the plain-data snapshot the windows read."""
-        runtime, fault = self.runtime, self.fault
+        runtime, fault = self.cameras.runtime, self.fault
         fit: CalibrationState
         readiness: Readiness
         cameras: dict[str, CameraRow] = {}
@@ -447,14 +315,15 @@ class AppController:
                    "collection": cast("Collection", collection), "fit_suspect": self.fit.suspect}
             cameras = self._camera_rows(runtime, now)
         state: AppState = {
-            "runtime_id": self.runtime_id, "test_mode": simulated,
-            "connection": {"state": self.connection_state},
+            "runtime_id": self.cameras.runtime_id, "test_mode": simulated,
+            "connection": {"state": self.cameras.state},
             "fault": {"code": fault.code, "message": fault.message} if fault else None,
             "notice": self.notice,
             "cameras": cameras,
             "readiness": readiness,
             "calibration": fit,
-            "output": {"enabled": self.output.enabled, "visible": self.output.dot.visible, "dot": self.dot_status},
+            "output": {"enabled": self.output.enabled, "visible": self.output.dot.visible,
+                       "dot": self.output.dot.status},
             "offset": list(self.fit.offset),
         }
         self.state = cast("AppState", json_safe(state))

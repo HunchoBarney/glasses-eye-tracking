@@ -30,11 +30,11 @@ class CameraMode:
         """The mode to switch back to, when that alone would bring the dot back. The
         saved fits are read once for each session, screen layout and wearer."""
         shell, controller = self.shell, self.shell.controller
-        if (not shell.setup.assignment_confirmed() or shell.wearers.draft or controller.has_mapping
-                or controller.fit_suspect or controller.state["calibration"]["stage"] != "align"):
+        if (not shell.setup.assignment_confirmed() or shell.wearers.draft or controller.fit.usable
+                or controller.fit.suspect or controller.state["calibration"]["stage"] != "align"):
             self._offer = None
             return None
-        key = controller.runtime_id, controller.displays, controller.calibration_store
+        key = controller.cameras.runtime_id, controller.displays, controller.fit.store
         if self._offer is None or self._offer[0] != key:
             self._offer = key, self.saved()
         return self._offer[1]

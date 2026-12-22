@@ -175,15 +175,15 @@ class ReplacingAFitTests(rig.ControllerTest):
     def test_cancel_replacement_restores_checked_fit_offset_and_output_preference(self):
         store, original = self.saved_fit()
         saved = store.path.read_bytes()
-        self.controller.output_enabled = False
+        self.controller.output.enabled = False
         self.start_fit()
         self.command(self.controller.cancel_screen_fit)
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
         self.assertEqual(self.runtime.session.calibration_id, original)
-        self.assertFalse(self.controller.output_enabled)
-        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        self.assertFalse(self.controller.output.enabled)
+        self.assertEqual(self.controller.fit.offset, (0.05, -0.02))
         self.assertEqual(store.path.read_bytes(), saved)
-        self.controller.output_enabled = True
+        self.controller.output.enabled = True
         self.controller.tick()
         self.assert_no_gaze_action()
         self.gaze((0.5, 0.5))
@@ -200,19 +200,19 @@ class ReplacingAFitTests(rig.ControllerTest):
                 session.checks.dots[-1] = replace(session.checks.dots[-1], miss=(0.25, 0.0))
             self.acknowledge()
             self.feed(600 * MS)
-        self.assertTrue(self.controller.has_mapping)
-        self.assertIn("independent check", self.controller.fit_failure)
+        self.assertTrue(self.controller.fit.usable)
+        self.assertIn("independent check", self.controller.fit.failure)
         self.assertEqual(session.calibration_id, original)
         self.assertEqual(store.path.read_bytes(), saved)
-        self.assertEqual(self.controller.gaze_offset, (0.05, -0.02))
+        self.assertEqual(self.controller.fit.offset, (0.05, -0.02))
         self.assert_no_gaze_action()
         self.gaze((0.5, 0.5))
         self.assertIsNotNone(self.controller.gaze_pixel())
         self.complete_fit()
-        self.assertIsNone(self.controller.fit_failure)
+        self.assertIsNone(self.controller.fit.failure)
         self.assertNotEqual(session.calibration_id, original)
         self.assertEqual(store.load()[1]["calibration_id"], session.calibration_id)
-        self.assertEqual(self.controller.gaze_offset, (0.0, 0.0))
+        self.assertEqual(self.controller.fit.offset, (0.0, 0.0))
         self.assertEqual(store.offset(), (0.0, 0.0))
 
     def test_display_change_aborts_replacement_without_claiming_success(self):
@@ -220,12 +220,12 @@ class ReplacingAFitTests(rig.ControllerTest):
         layout = self.controller.displays
         self.start_fit()
         self.controller.update_displays(())
-        self.assertFalse(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit.usable)
         self.controller.update_displays(layout)
-        self.assertTrue(self.controller.has_mapping)
-        self.assertIn("display", self.controller.fit_failure)
+        self.assertTrue(self.controller.fit.usable)
+        self.assertIn("display", self.controller.fit.failure)
         self.start_fit()
-        self.assertIsNone(self.controller.fit_failure)
+        self.assertIsNone(self.controller.fit.failure)
 
     def test_replug_during_replacement_prevents_rollback(self):
         self.saved_fit()
@@ -233,7 +233,7 @@ class ReplacingAFitTests(rig.ControllerTest):
         self.runtime.connection_check = lambda: False
         self.command(self.controller.cancel_screen_fit)
         self.assertFalse(self.runtime.assignment_confirmed)
-        self.assertFalse(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit.usable)
         self.assert_no_gaze_action()
 
     def test_cancel_cannot_restore_a_different_detector_or_camera(self):
@@ -245,7 +245,7 @@ class ReplacingAFitTests(rig.ControllerTest):
                 self.start_fit()
                 with patch.object(self.runtime, field, replacement):
                     self.command(self.controller.cancel_screen_fit)
-                    self.assertFalse(self.controller.has_mapping)
+                    self.assertFalse(self.controller.fit.usable)
 
     def test_displaced_fit_does_not_restore_previous_mapping(self):
         self.saved_fit()
@@ -257,13 +257,13 @@ class ReplacingAFitTests(rig.ControllerTest):
         session.training[0] = (tuple(value + 0.04 for value in center), target)
         self.wait_for_dot()
         self.hold_still()
-        self.assertFalse(self.controller.has_mapping)
-        self.assertIn("glasses moved", self.controller.fit_failure)
+        self.assertFalse(self.controller.fit.usable)
+        self.assertIn("glasses moved", self.controller.fit.failure)
         layout = self.controller.displays
         self.controller.update_displays(())
         self.controller.update_displays(layout)
         self.controller.tick()
-        self.assertFalse(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit.usable)
 
     def test_sustained_disagreement_blocks_rollback_even_after_layout_churn(self):
         self.saved_fit()
@@ -271,34 +271,34 @@ class ReplacingAFitTests(rig.ControllerTest):
             self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
         self.start_fit()
         self.command(self.controller.cancel_screen_fit)
-        self.assertFalse(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit.usable)
         layout = self.controller.displays
         self.controller.update_displays(())
         self.controller.tick()
         self.controller.update_displays(layout)
         self.controller.tick()
-        self.assertFalse(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit.usable)
 
     def test_a_fit_that_could_not_be_written_stays_marked_until_one_is_saved(self):
         store, _ = self.saved_fit()
-        self.assertTrue(self.controller.fit_saved)
-        self.controller.runtime.cancel_calibration()
+        self.assertTrue(self.controller.fit.saved)
+        self.controller.cameras.runtime.cancel_calibration()
         with patch.object(store, "save", side_effect=OSError("disk full")):
             self.complete_fit()
-        self.assertTrue(self.controller.has_mapping, "the new fit works for now")
-        self.assertFalse(self.controller.fit_saved)
+        self.assertTrue(self.controller.fit.usable, "the new fit works for now")
+        self.assertFalse(self.controller.fit.saved)
         self.start_fit()
         self.command(self.controller.cancel_screen_fit)
-        self.assertTrue(self.controller.has_mapping)
-        self.assertFalse(self.controller.fit_saved, "cancelling returns to the same unsaved fit")
-        self.controller.runtime.cancel_calibration()
+        self.assertTrue(self.controller.fit.usable)
+        self.assertFalse(self.controller.fit.saved, "cancelling returns to the same unsaved fit")
+        self.controller.cameras.runtime.cancel_calibration()
         self.complete_fit()
-        self.assertTrue(self.controller.fit_saved)
+        self.assertTrue(self.controller.fit.saved)
 
     def test_a_new_session_forgets_that_an_earlier_fit_was_not_saved(self):
         store, _ = self.saved_fit()
-        self.controller.runtime.cancel_calibration()
+        self.controller.cameras.runtime.cancel_calibration()
         with patch.object(store, "save", side_effect=OSError("disk full")):
             self.complete_fit()
         self.controller.use_calibration_store(store)
-        self.assertTrue(self.controller.fit_saved)
+        self.assertTrue(self.controller.fit.saved)

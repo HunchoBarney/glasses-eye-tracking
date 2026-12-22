@@ -7,13 +7,18 @@ import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout
 
 from ..errors import CommandError
-from .overlay import OffsetTarget
+from . import theme
+from .screens import to_physical
+from .widgets import Label
 
 if TYPE_CHECKING:
+    from PySide6.QtGui import QPaintEvent
+
     from ..sim import SimPointer
     from .app import TrayApp
 
@@ -101,7 +106,7 @@ class PointerActions:
         if not shell.can_point():
             shell.notices.notify("Dot unchanged", self.problem(), kind="warning")
             return None
-        before = shell.controller.gaze_offset
+        before = shell.controller.fit.offset
         try:
             after = shell.controller.fix_offset(self.pointer.get() if target is None else target)
         except (CommandError, OSError) as error:
@@ -113,8 +118,8 @@ class PointerActions:
 
     def can_undo(self) -> bool:
         shell = self.shell
-        return bool(self.last and self.last.fit == self._fit() and shell.controller.gaze_offset == self.last.after
-                    and not shell.head_movement.current() and shell.controller.has_mapping)
+        return bool(self.last and self.last.fit == self._fit() and shell.controller.fit.offset == self.last.after
+                    and not shell.head_movement.current() and shell.controller.fit.usable)
 
     def undo(self) -> None:
         shell, last = self.shell, self.last
@@ -146,14 +151,11 @@ class PointerActions:
     def _fit(self) -> tuple[object, ...] | None:
         """Which fit is showing the dot. Any change makes an open target or an undo out of date."""
         controller = self.shell.controller
-        runtime = controller.runtime
-        if runtime is None:
-            return None
-        with runtime.lock:
-            return controller.runtime_id, controller.calibration_store, runtime.session.calibration_id
+        fit = controller.fit_now()
+        return (controller.cameras.runtime_id, controller.fit.store, fit.calibration_id) if fit else None
 
     def _save(self, offset: tuple[float, float], title: str, actions: Sequence[tuple[str, str]] = ()) -> None:
-        store = self.shell.controller.calibration_store
+        store = self.shell.controller.fit.store
         saved, fit = store.load() if store else None, self._fit()
         try:
             if not store or not saved or not fit or saved[1].get("calibration_id") != fit[2]:
@@ -166,3 +168,61 @@ class PointerActions:
             return
         self.shell.notices.notify(title, "Saved for this wearer.", kind="success", actions=actions,
                                   seconds=8 if actions else 3)
+
+
+class Cross(QPushButton):
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.rect().center())
+        if not self.isEnabled():
+            painter.setOpacity(.36)
+        ring = p.accent if self.hasFocus() or self.underMouse() else p.border
+        painter.setPen(QPen(QColor(ring), 2))
+        painter.drawEllipse(QPointF(), 28, 28)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.text))
+        radius = 19 if self.isDown() else 22
+        painter.drawEllipse(QPointF(), radius, radius)
+        painter.setPen(QPen(QColor(p.bg), 2))
+        painter.drawLine(QPointF(-8, 0), QPointF(8, 0))
+        painter.drawLine(QPointF(0, -8), QPointF(0, 8))
+
+
+class OffsetTarget(QDialog):
+    """A deliberate target, independent of the mouse position that opened the menu."""
+    chosen = Signal(tuple)
+
+    def __init__(self) -> None:
+        super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
+        self.setObjectName("window")
+        self.setWindowTitle("Adjust the dot")
+        self.setFixedSize(380, 240)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        title = Label("Look at the cross", size=25, weight=QFont.Weight.DemiBold, display=True)
+        layout.addWidget(title, 0, Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(Label("Keep still. Click the cross or press Enter.", role="muted"),
+                         0, Qt.AlignmentFlag.AlignCenter)
+        self.target = Cross()
+        self.target.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.target.setAccessibleName("Adjust dot here")
+        self.target.setStyleSheet("min-height: 64px; padding: 0; border: none;")
+        self.target.setFixedSize(64, 64)
+        self.target.setDefault(True)
+        self.target.setEnabled(False)
+        self.target.clicked.connect(self._choose)
+        layout.addWidget(self.target, 1, Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(Label("Esc to cancel", size=13, role="muted"),
+                         0, Qt.AlignmentFlag.AlignCenter)
+        QTimer.singleShot(450, self, lambda: self.target.setEnabled(True))
+
+    def _choose(self) -> None:
+        point = self.target.mapToGlobal(self.target.rect().center())
+        screen = QGuiApplication.screenAt(point)
+        if screen is None:
+            self.reject()
+            return
+        self.chosen.emit(to_physical(screen, QPointF(point)))
+        self.accept()

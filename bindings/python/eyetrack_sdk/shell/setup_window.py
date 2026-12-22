@@ -194,7 +194,7 @@ class SetupWindow(QWidget):
 
     def tick(self, now_ns: int) -> None:
         flow, controller = self.flow, self.env.controller
-        flow.follow_cameras(controller.runtime_id, "paused" if self.shell.paused else controller.connection_state)
+        flow.follow_cameras(controller.cameras.runtime_id, "paused" if self.shell.paused else controller.cameras.state)
         if self._not_needed():
             self.close()
             return
@@ -356,7 +356,7 @@ class SetupWindow(QWidget):
         self.tick(time.monotonic_ns())
 
     def _choose(self, role: str) -> None:
-        if self.flow.session != self.env.controller.runtime_id:
+        if self.flow.session != self.env.controller.cameras.runtime_id:
             return
         try:
             self.match_page.choose(role)
@@ -365,7 +365,7 @@ class SetupWindow(QWidget):
         self.tick(time.monotonic_ns())
 
     def _select_pupil(self, view: EyeView, x: float, y: float) -> None:
-        if self.flow.session != self.env.controller.runtime_id:
+        if self.flow.session != self.env.controller.cameras.runtime_id:
             return
         try:
             self.env.select_pupil(view, x, y)

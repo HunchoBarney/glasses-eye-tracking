@@ -87,7 +87,7 @@ class OverlayTests(unittest.TestCase):
 class TrayAppSimulationTests(rig.SavedWearerTest):
     def test_everyday_start_shows_the_dot_with_zero_clicks_and_says_tracking(self):
         shell = self.everyday_start()
-        self.assertTrue(shell.controller.has_mapping)
+        self.assertTrue(shell.controller.fit.usable)
         self.wait_for(lambda: shell.status().title == "Tracking", 3)
         self.assertTrue(shell.overlay.visible)
 
@@ -116,7 +116,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.wait_for(lambda: shell.controller.state["calibration"]["collection"]["phase"] == "capture", 8)
         self.assert_described(shell.controller.state, AppState)
         self.world.plugged = False
-        self.wait_for(lambda: shell.controller.connection_state == "error", 5)
+        self.wait_for(lambda: shell.controller.cameras.state == "error", 5)
         self.assert_described(shell.controller.state, AppState)
 
     def test_one_failed_drawing_changes_nothing_the_wearer_sees_for_long(self):
@@ -126,7 +126,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
                 self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.wait_for(lambda: place.called, 2)
             self.assertFalse(shell.overlay.visible, "the old dot must not look live")
-        self.assertTrue(shell.controller.has_mapping)
+        self.assertTrue(shell.controller.fit.usable)
         self.wait_for(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2)
 
     def test_fix_offset_moves_the_dot_onto_the_pointer_and_survives_a_restart(self):
@@ -142,7 +142,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.assertEqual(CalibrationStore(self.data / "wearers", wearer=self.wearer.id).offset(), tuple(offset))
         shell.quit()
         again = self.everyday_start()
-        self.assertEqual(tuple(again.controller.gaze_offset), tuple(offset))
+        self.assertEqual(tuple(again.controller.fit.offset), tuple(offset))
 
     def test_undoing_an_adjustment_waits_for_new_gaze_before_pointer_actions(self):
         self.look_steadily()
@@ -174,10 +174,10 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         shell.hotkey("toggle_dot")
         self.wait_for(lambda: shell.overlay.visible, 3)
         shell.hotkey("pause")
-        self.wait_for(lambda: shell.controller.runtime is None, 5)
+        self.wait_for(lambda: shell.controller.cameras.runtime is None, 5)
         self.assertEqual(shell.status().title, "Paused")
         shell.hotkey("pause")
-        self.wait_for(lambda: shell.controller.has_mapping, 10)
+        self.wait_for(lambda: shell.controller.fit.usable, 10)
 
     def test_simulation_never_constructs_the_desktop_pointer(self):
         with patch("eyetrack_sdk.shell.app.PhysicalPointer", side_effect=AssertionError("real pointer")):
@@ -216,7 +216,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.assertIsNone(window.flow.plan)
         scan.set_result(self.world.cameras())
         self.wait_for(window.next.isEnabled, 3)
-        self.assertIsNone(shell.controller.runtime)
+        self.assertIsNone(shell.controller.cameras.runtime)
 
     def test_interrupted_setup_resumes_and_a_replug_mid_swap_requires_new_evidence(self):
         from eyetrack_sdk.camera_plan import plan_cameras
@@ -248,7 +248,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         window.next.click()
         self.assertTrue(shell.stage.active)
         self.assertFalse(window.isVisible())
-        shell.controller.runtime.session.pause("Paused by the test.")
+        shell.controller.cameras.runtime.session.pause("Paused by the test.")
         self.wait_for(lambda: shell.stage.paused, 2)
         self.assertIn("Space", shell.stage.detail)
         QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Space)
@@ -257,7 +257,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.wait_for(window.isVisible, 2)
         self.assertEqual(window.next.text(), "Try again")
         self.assertFalse(shell.stage.active)
-        self.wait_for(lambda: shell.controller.has_mapping and shell.overlay.visible, 3)
+        self.wait_for(lambda: shell.controller.fit.usable and shell.overlay.visible, 3)
 
     def test_restored_live_map_does_not_mask_failed_refit_or_poison_next_success(self):
         shell = self.everyday_start()
@@ -267,9 +267,9 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         shell.controller.fit.failure = "The replacement failed its checks."
         window.tick(self.clock.ns)
         self.assertEqual(window.flow.screen_phase, "failed")
-        self.assertEqual(window.pages["screen"].message.text(), shell.controller.fit_failure)
+        self.assertEqual(window.pages["screen"].message.text(), shell.controller.fit.failure)
         self.assertEqual(window.next.text(), "Try again")
-        self.assertTrue(shell.controller.has_mapping)
+        self.assertTrue(shell.controller.fit.usable)
         shell.controller.fit.failure = None
         window.flow.screen_phase = "running"
         window.tick(self.clock.ns)
@@ -281,8 +281,8 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         shell.controller.fit.failure = None
         self.world.detection = {"left": 1, "right": 1}
         self.wait_for(lambda: shell.controller.state["readiness"]["can_calibrate"], 5)
-        shell.screen_fit.start(shell.controller.fit_scope)
-        runtime = shell.controller.runtime
+        shell.screen_fit.start(shell.controller.fit.scope)
+        runtime = shell.controller.cameras.runtime
         with runtime.lock:
             runtime.session.stage, runtime.session.message = "failed", "Declined by validation."
             self.assertEqual(shell.screen_fit.result(), ("failed", "Declined by validation."))
@@ -321,7 +321,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         shell.open_flyout()
         self.assertTrue(shell.flyout.fix.isEnabled())
         self.world.closed = {"left", "right"}
-        self.wait_for(lambda: (shell.controller.dot_status or {}).get("state") == "lost", 4)
+        self.wait_for(lambda: (shell.controller.output.dot.status or {}).get("state") == "lost", 4)
         shell.refresh_status(self.clock.ns)
         self.assertFalse(shell.flyout.fix.isEnabled())
         self.assertEqual(shell.status().title, "Gaze on hold")
@@ -340,11 +340,11 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         window.next.click()
         self.wait_for(shell.setup.views_ready, 5)
         window.close()
-        self.wait_for(lambda: shell.controller.runtime is None, 3)
+        self.wait_for(lambda: shell.controller.cameras.runtime is None, 3)
         self.assertTrue(shell.setup_needed)
         shell.reveal()
         self.assertTrue(shell.setup_window.isVisible())
-        self.assertIsNone(shell.controller.runtime)
+        self.assertIsNone(shell.controller.cameras.runtime)
 
 
 if __name__ == "__main__":

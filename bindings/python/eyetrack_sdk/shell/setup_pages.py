@@ -195,7 +195,7 @@ class ConnectPage(Page):
             self._show_result(*self._missing(plan))
             self.mark.set("camera", p.warning if plan else p.muted)
             self.picture.set_signal("warning" if plan else None)
-        _say(self.problem, self.flow.name_error or self.flow.error or self.env.shell.cameras.profile_problem)
+        _say(self.problem, self.flow.name_error or self.flow.error or self.env.saved_pair_problem)
         return self._footer(plan)
 
     def _footer(self, plan: CameraPlan | None) -> Footer:
@@ -212,7 +212,7 @@ class ConnectPage(Page):
         self.hint.setText(hint)
 
     def _pair(self, plan: CameraPlan) -> tuple[str, str, str]:
-        hint = ("Your eye cameras are on." if self.env.controller.connection_state == "connected" else
+        hint = ("Your eye cameras are on." if self.env.controller.cameras.state == "connected" else
                 "Start turns them on.")
         hint += " No video is saved."
         if self._opens_at_login:
@@ -225,7 +225,7 @@ class ConnectPage(Page):
     def _missing(self, plan: CameraPlan | None) -> tuple[str, str]:
         if plan is None:
             return "Looking for glasses…", PLUG_IN
-        if problem := self.env.shell.cameras.scan_problem:
+        if problem := self.env.scan_problem:
             return "Can’t check the cameras", problem
         if plan.problem == TOO_MANY_PAIRS:
             return "Which cameras are yours?", "Unplug the extra cameras. Leave only the glasses connected."
@@ -478,7 +478,7 @@ class ResultPage(Page):
 
     def _passed(self, heading: str, now_ns: int) -> Footer:
         self._write(heading, self._next_steps())
-        if not self.env.controller.fit_saved:
+        if not self.env.controller.fit.saved:
             return Footer("Fit not saved. Check folder permissions.", "Close", back=False)
         self.flow.show_pass(now_ns)
         return Footer("EyeTrack stays on when this window closes.", "Close", back=False)

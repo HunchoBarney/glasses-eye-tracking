@@ -65,7 +65,7 @@ class HeadMovementTests(rig.SavedWearerTest):
     def align(self, shell):
         """Look at every dot of the open screen check."""
         motion, panel = shell.head_movement.current(), shell.head_movement.alignment
-        self.wait_for(lambda: motion.tags is not None, 5)
+        self.wait_for(lambda: panel.check.tags is not None, 5)
         panel.resize(960, 540)
         image = QImage(960, 540, QImage.Format.Format_Grayscale8)
         panel.render(image)
@@ -118,7 +118,7 @@ class HeadMovementTests(rig.SavedWearerTest):
         self.front.see_nothing()
         self.wait_for(lambda: shell.status().title == "Gaze on hold", 3)
         self.assertTrue(shell.overlay.visible)
-        self.assertEqual(shell.controller.dot_status["state"], "lost")
+        self.assertEqual(shell.controller.output.dot.status["state"], "lost")
         self.assert_pointer_off(shell)
         shell.head_movement.realign()
         self.align(shell)

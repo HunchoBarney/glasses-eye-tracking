@@ -98,7 +98,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
         with patch.object(controller.fit, "screens", FitScreens((first, second))):
-            self.assertEqual(controller.fit_displays, (first,))
+            self.assertEqual(controller.fit.displays, (first,))
             self.wait_for(shell.can_point, 4)
             shell.head_movement.start()
             motion = shell.head_movement.current()
@@ -110,7 +110,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
             shell.head_movement.realign()
             self.assertIsNone(shell.head_movement.alignment)
             self.assertIs(shell.head_movement.current(), motion)
-            motion.displays = controller.fit_displays
+            motion.displays = controller.fit.displays
             shell.head_movement.realign()
             self.assertIsNotNone(shell.head_movement.alignment)
             self.assertIsNot(shell.head_movement.current(), motion)
@@ -197,7 +197,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         shell = self.everyday_start()
         self.world.plugged = False
         self.wait_for(lambda: shell.toast.isVisible() and
-                      shell.controller.connection_state == "error", 4)
+                      shell.controller.cameras.state == "error", 4)
         self.world.connection = lambda config: "replug-" + config.device_instance_id[-4:]
         shell.camera_settings.read_connection = self.world.connection
         self.world.plugged = True
@@ -248,7 +248,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         self.assertIsNone(shell.setup_window)
         controller = shell.controller
         plan = FitPlan(targets=10, seconds=33, check_targets=5, check_seconds=18)
-        with patch.object(controller, "fit_plan", return_value=plan):
+        with patch.object(controller.fit, "plan", return_value=plan):
             settings = shell.open_settings()
             settings.body.fit.click()
             window = shell.setup_window
@@ -285,7 +285,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
         with (patch.object(controller.fit, "screens", FitScreens((first, second))),
-              patch.object(type(controller), "fit_scope", "main"),
+              patch.object(type(controller.fit), "scope", "main"),
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
               patch.object(controller, "use_saved_fit", side_effect=CommandError("Connection changed")) as switch):
             window = shell.open_setup("screen")
