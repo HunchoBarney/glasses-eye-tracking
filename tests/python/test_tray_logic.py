@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from busy_file import busy
+
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import FaultCode
 from eyetrack_sdk.hotkeys import (
@@ -179,6 +181,13 @@ class WearerAndSettingsTests(unittest.TestCase):
         path.write_text("{broken")
         self.assertEqual(AppSettings(path).values, DEFAULT_SETTINGS)
 
+
+    def test_a_busy_settings_file_is_an_error_not_an_empty_one(self):
+        path = self.root / "settings.json"
+        AppSettings(path).set(dot_size="large", wearer="priya-raman")
+        with busy(path), self.assertRaises(OSError):
+            AppSettings(path)
+        self.assertEqual(AppSettings(path)["wearer"], "priya-raman")
 
     def test_a_deeply_nested_settings_file_means_the_defaults(self):
         path = self.root / "settings.json"

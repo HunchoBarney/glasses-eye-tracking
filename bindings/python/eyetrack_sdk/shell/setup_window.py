@@ -38,6 +38,7 @@ CAMERA_PROBLEMS: dict[FaultCode | None, str] = {
     FaultCode.CAMERA_BUSY: "Another app may be using a camera. Close it, or try another USB port.",
     FaultCode.CAMERA_DENIED: "Windows is blocking the cameras. Turn on camera access for desktop apps in "
                              "Windows settings.",
+    FaultCode.SETTINGS_BUSY: "Another app may be using the saved camera settings.",
 }
 
 

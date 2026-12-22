@@ -33,8 +33,9 @@ class Wearers:
         self._before = _Before(None, False, False)
 
     def restore(self) -> None:
-        """Use the person selected last time."""
+        """Use the person selected last time. Raises OSError while their file cannot be opened."""
         if wearer := self.current():
+            wearer.store.find((), required=True)
             self.name = wearer.name
             self.shell.controller.calibration_store = wearer.store
 

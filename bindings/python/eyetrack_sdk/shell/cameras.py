@@ -89,9 +89,12 @@ class Cameras:
         return cameras
 
     def saved(self) -> tuple[CameraConfig, ...] | None:
+        """None when no pair is saved, or its file is damaged. Raises OSError while the file cannot be opened."""
         try:
-            return load_camera_profile(self.profile) if self.profile.is_file() else None
-        except (OSError, ValueError):
+            return load_camera_profile(self.profile)
+        except FileNotFoundError:
+            return None
+        except ValueError:
             logger.warning("Could not read the saved cameras", exc_info=True)
             return None
 

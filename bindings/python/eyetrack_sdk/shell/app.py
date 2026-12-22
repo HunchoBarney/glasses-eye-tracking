@@ -74,6 +74,10 @@ if TYPE_CHECKING:
 linecache.clearcache()
 logger = logging.getLogger(__name__)
 
+BUSY_RETRY_S = 0.05
+# How long to wait for busy settings before saying so.
+QUIET_WAIT_S = 1
+
 
 class _Idle:
     """ReferencePresenter's after_idle on Qt: runs after the paint it follows."""
@@ -93,6 +97,30 @@ def connected_displays() -> tuple[Display, ...] | None:
     primary = QGuiApplication.primaryScreen()
     return tuple(Display(screen.name() or f"screen{index}", *physical_rect(screen), screen is primary)
                  for index, screen in enumerate(QGuiApplication.screens()))
+
+
+def _when_free[T](read: Callable[[], T]) -> T:
+    """Read saved settings, which another program may hold open. EyeTrack never starts without them,
+    because the next change would save the defaults over them."""
+    explain_at, notice = time.monotonic() + QUIET_WAIT_S, None
+    while True:
+        try:
+            saved = read()
+        except OSError:
+            logger.warning("Saved settings cannot be opened yet", exc_info=True)
+        else:
+            if notice is not None:
+                notice.close()
+            return saved
+        if notice is None and time.monotonic() >= explain_at:
+            notice = QMessageBox(QMessageBox.Icon.Warning, "EyeTrack", "EyeTrack can’t open its settings yet.")
+            notice.setInformativeText("Another app may be using them. EyeTrack starts as soon as they are free.")
+            notice.addButton("Quit", QMessageBox.ButtonRole.RejectRole)
+            notice.show()
+        QApplication.processEvents()
+        if notice is not None and not notice.isVisible():
+            raise SystemExit
+        time.sleep(BUSY_RETRY_S)
 
 
 def _bring_forward(window: QWidget) -> None:
@@ -118,7 +146,7 @@ class TrayApp(QObject):
         qt_app.setWindowIcon(QIcon(QPixmap.fromImage(app_image())))
         data = Path(data_dir or app_data_dir())
         isolated = data_dir is not None or simulate is not None
-        self.settings = AppSettings(data / "settings.json")
+        self.settings = _when_free(lambda: AppSettings(data / "settings.json"))
         self.paused = False
         self.setup_suspended = False
         """Setup was closed before it was done. The cameras stay off until it is opened again."""
@@ -149,7 +177,7 @@ class TrayApp(QObject):
         for apply in (self.preferences.apply_look, self.preferences.apply_visibility, self.preferences.apply_motion,
                       self.preferences.apply_theme):
             apply()
-        self.wearers.restore()
+        _when_free(self.wearers.restore)
         self._restore_cameras()
         self.update_displays()
         qt_app.styleHints().colorSchemeChanged.connect(lambda _: self.preferences.apply_theme())
@@ -176,8 +204,8 @@ class TrayApp(QObject):
     def _restore_cameras(self) -> None:
         if self.cameras.profile.is_file():
             try:
-                self.controller.camera_settings = self.cameras.load()
-            except (OSError, ValueError):
+                self.controller.camera_settings = _when_free(self.cameras.load)
+            except ValueError:
                 logger.warning("Could not read the saved cameras", exc_info=True)
 
     # What the parts ask about the whole app ----------------------------------------

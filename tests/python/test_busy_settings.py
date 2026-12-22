@@ -1,0 +1,138 @@
+"""Saved settings that Windows will not open for a moment, because another program holds the file."""
+import json
+import unittest
+from unittest.mock import patch
+
+import app_rig as rig
+from busy_file import busy
+
+from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.errors import FaultCode
+from eyetrack_sdk.onboarding import CameraPlan
+from eyetrack_sdk.sim import EYE_DEVICES
+from eyetrack_sdk.wearers import AppSettings
+
+SECOND = 1_000_000_000
+
+
+class BusySettingsTests(rig.SavedWearerTest):
+    def setUp(self):
+        super().setUp()
+        self.look_steadily()
+        AppSettings(self.data / "settings.json").set(wearer=self.wearer.id, appearance="light", dot_size="large")
+        self.cameras().set_mode("detail")
+        self.saved = {name: self.data / name for name in ("settings.json", "cameras.json", "cameras.settings.json")}
+        self.saved["the wearer's file"] = self.wearer.store.path
+
+    def cameras(self):
+        return CameraSettings(self.data / "cameras.json", self.world.cameras, read_connection=self.world.connection)
+
+    def notices(self):
+        from PySide6.QtWidgets import QMessageBox
+        return [window for window in self.app.topLevelWidgets()
+                if isinstance(window, QMessageBox) and window.isVisible()]
+
+    def start_while_busy(self, path, seconds):
+        """Start the app and free the file after this long. Gives the app and every notice it showed."""
+        shown = []
+        with busy(path) as release, self.assertLogs("eyetrack_sdk", "WARNING"):
+            for ms in range(100, int(seconds * 1000), 100):
+                self.clock.add(self.clock.ns + ms * 1_000_000, lambda: shown.extend(self.notices()))
+            self.clock.add(self.clock.ns + int(seconds * SECOND), release)
+            shell = self.start_app()
+        self.assertEqual(self.notices(), [])
+        return shell, [f"{notice.text()} {notice.informativeText()}" for notice in dict.fromkeys(shown)]
+
+    def test_a_short_wait_at_the_start_loses_nothing_and_says_nothing(self):
+        for name, path in self.saved.items():
+            before = {each: file.read_bytes() for each, file in self.saved.items()}
+            with self.subTest(name):
+                shell, notices = self.start_while_busy(path, .5)
+                self.assertEqual(notices, [])
+                self.wait_for(shell.can_point, 5)
+                self.assertIsNone(shell.setup_window)
+                self.assertEqual(shell.wearers.name, self.wearer.name)
+                self.assertEqual({each: file.read_bytes() for each, file in self.saved.items()}, before)
+                shell.toggle_dot()
+                shell.toggle_dot()
+                shell.quit()
+                kept = AppSettings(self.saved["settings.json"])
+                self.assertEqual((kept["wearer"], kept["appearance"], kept["dot_size"]),
+                                 (self.wearer.id, "light", "large"))
+
+    def test_a_long_wait_is_explained_and_ends_by_itself(self):
+        shell, notices = self.start_while_busy(self.saved["settings.json"], 5)
+        words = ("EyeTrack can’t open its settings yet. Another app may be using them. "
+                 "EyeTrack starts as soon as they are free.")
+        self.assertEqual(notices, [words])
+        self.wait_for(shell.can_point, 5)
+        self.assertEqual(shell.wearers.name, self.wearer.name)
+
+    def test_closing_the_notice_quits_and_leaves_the_file_alone(self):
+        path = self.saved["settings.json"]
+        before = path.read_bytes()
+
+        def press_quit():
+            self.notices()[0].buttons()[0].click()
+
+        self.clock.add(self.clock.ns + 2 * SECOND, press_quit)
+        with busy(path), self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaises(SystemExit):
+            self.start_app()
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_reconnecting_waits_for_the_camera_settings_and_keeps_the_confirmed_eyes(self):
+        for name in ("cameras.json", "cameras.settings.json"):
+            with self.subTest(name):
+                shell = self.everyday_start()
+                before = self.saved[name].read_bytes()
+                with busy(self.saved[name]):
+                    shell.restart_cameras()
+                    self.wait_for(lambda: shell.status().title == "Can’t open the camera settings", 4)
+                    self.assertEqual(shell.controller.fault.code, FaultCode.SETTINGS_BUSY)
+                    self.wait_for(lambda: "Another app may be using them" in shell.toast.text.text(), 1)
+                self.wait_for(shell.can_point, 12)
+                self.assertIsNone(shell.setup_window)
+                self.assertEqual(self.saved[name].read_bytes(), before)
+                shell.quit()
+
+    def test_a_mode_that_cannot_be_saved_says_so_without_a_path(self):
+        shell = self.everyday_start()
+        with busy(self.saved["cameras.settings.json"]):
+            shell.camera_mode.use("fast")
+        self.assertEqual(shell.toast.title.text(), "Camera mode not changed")
+        self.assertEqual(shell.toast.text.text(),
+                         "Could not save the camera settings. Another app may be using them. Try again.")
+        self.assertEqual((shell.camera_mode.current(), self.cameras().eye_mode), ("detail", "detail"))
+
+    def test_setup_never_replaces_a_camera_list_it_could_not_read(self):
+        shell = self.start_app(start=False)
+        cameras = {camera.device_id: camera for camera in self.world.cameras()}
+        before = self.saved["cameras.json"].read_bytes()
+        with (busy(self.saved["cameras.json"]), patch("eyetrack_sdk.camera_settings.os.replace") as replace,
+              self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaisesRegex(OSError, "Could not save")):
+            shell.setup.begin(CameraPlan(tuple(cameras[device] for device in EYE_DEVICES)), self.wearer.name)
+        self.assertNotIn("cameras.json", [call.args[1].name for call in replace.call_args_list])
+        self.assertEqual(self.saved["cameras.json"].read_bytes(), before)
+
+    def test_setup_keeps_looking_while_the_camera_list_is_busy(self):
+        shell = self.start_app(start=False)
+        with busy(self.saved["cameras.json"]):
+            window = shell.open_setup("setup")
+            self.wait(2)
+            self.assertIsNone(window.flow.plan)
+            self.assertIsNone(window.flow.error)
+        self.wait_for(lambda: window.flow.plan is not None, 2)
+        self.assertTrue(window.flow.plan.from_profile)
+
+    def test_a_damaged_file_is_not_mistaken_for_a_busy_one(self):
+        self.saved["settings.json"].write_text("{broken")
+        with self.assertLogs("eyetrack_sdk", "WARNING") as log:
+            shell = self.start_app()
+        self.assertIn("settings.json is damaged", "".join(log.output))
+        self.assertEqual(shell.wearers.name, self.wearer.name, "the only saved person")
+        shell.toggle_dot()
+        self.assertFalse(json.loads(self.saved["settings.json"].read_text())["show_dot"])
+
+
+if __name__ == "__main__":
+    unittest.main()
