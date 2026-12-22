@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from eyetrack_sdk import CameraConfig, Orientation, Sdk
 from eyetrack_sdk.experimental import EyeFeature
@@ -47,6 +47,25 @@ class Base(unittest.TestCase):
                                 detector="pure", feature=feature(valid), confidence=confidence,
                                 state="tracking" if valid else "lost", reason=reason)
         return recorder
+
+
+class FailingFile:
+    """A file on a disk that takes only half of what it is given, a few times."""
+
+    def __init__(self, file, failures, reports_them=True):
+        self.file, self.failures, self.reports_them = file, failures, reports_them
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def write(self, data):
+        if not self.failures:
+            return self.file.write(data)
+        self.failures -= 1
+        written = self.file.write(data[:len(data) // 2])
+        if self.reports_them:
+            raise OSError(28, "No space left on device")
+        return written
 
 
 class RecorderTests(Base):
@@ -114,6 +133,56 @@ class RecorderTests(Base):
                                          detector="v9", feature=feature(), confidence=0.5, state="x"))
         recorder.close()
         recorder.close()
+
+    def fill(self, recorder, count):
+        for sequence in range(count):
+            recorder.record("right_eye", sequence=sequence, timestamp=stamp(sequence), source_kind=SourceKind.LIVE,
+                            detector="v9", feature=feature(), confidence=0.5, state="tracking")
+
+    def test_a_write_that_fails_halfway_is_logged_once_and_repeats_no_rows(self):
+        for reports_the_failure in (True, False):
+            with self.subTest(reports_the_failure=reports_the_failure):
+                self.path = self.path.with_name(f"full-{reports_the_failure}.jsonl")
+                recorder = FeatureRecorder(self.path, flush_seconds=0)
+                recorder._file = FailingFile(recorder._file, failures=2, reports_them=reports_the_failure)
+                with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
+                    self.fill(recorder, 8)
+                    recorder.close()
+                self.assertEqual(len(logs.records), 1)
+                self.assertEqual((recorder.write_errors, recorder.rows_written), (2, 8))
+                self.assertEqual([row["seq"] for row in read_feature_log(self.path).rows], list(range(8)))
+
+    def test_a_full_disk_is_not_tried_again_for_every_frame(self):
+        recorder = FeatureRecorder(self.path, flush_rows=2, flush_seconds=60)
+        recorder._file = FailingFile(recorder._file, failures=1000)
+        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING"):
+            self.fill(recorder, 100)
+        self.assertEqual(recorder.write_errors, 1)
+        recorder._file.failures = 0
+        recorder.close()
+        self.assertEqual(len(read_feature_log(self.path).rows), 100)
+
+    def test_a_failure_to_close_is_counted_not_raised(self):
+        recorder = FeatureRecorder(self.path)
+        file = recorder._file
+        self.addCleanup(file.close)
+        recorder._file = Mock(wraps=file)
+        recorder._file.close.side_effect = OSError(5, "Input/output error")
+        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
+            recorder.close()
+        self.assertEqual((recorder.write_errors, len(logs.records)), (1, 1))
+
+    def test_a_refused_frame_does_not_hide_a_later_disk_failure(self):
+        recorder = FeatureRecorder(self.path)
+        recorder._file = FailingFile(recorder._file, failures=1)
+        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
+            self.assertFalse(recorder.record("right_eye", sequence=1, timestamp=None, source_kind=SourceKind.LIVE,
+                                             detector="v9", feature=feature(), confidence=0.5, state="tracking"))
+            self.fill(recorder, 1)
+            recorder.flush()
+            recorder.close()
+        self.assertEqual(len(logs.records), 2)
+        self.assertIn("could not be written", logs.output[1])
 
     def test_close_is_idempotent_final_and_never_overwrites(self):
         recorder = self.write([("right_eye", 1, 10, True, 0.9, None)])
@@ -315,7 +384,7 @@ class RuntimeHookTests(unittest.TestCase):
                 return PupilTrackingResult(EyeFeature.missing(), (0, 0, 320, 240), "lost", reason)
 
         with patch("eyetrack_sdk.runtime.PupilTracker", Tracker):
-            runtime._eye_loop(role, Capture(), Orientation.IDENTITY, None)
+            runtime._eye_loop(role, Capture(), Orientation.IDENTITY)
         runtime.close()
         rows = read_feature_log(self.path).rows
         self.assertEqual([row["seq"] for row in rows], [1, 2, 3])

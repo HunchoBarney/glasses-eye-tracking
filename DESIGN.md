@@ -1,314 +1,108 @@
-# Live eye-tracking controls
+# How EyeTrack works
 
-## Desktop interface
+EyeTrack turns pictures of two eyes into a dot on the screen. This page explains the idea and the reasons behind it. For installing and using the app, see [README.md](README.md). For rules, see [AGENTS.md](AGENTS.md).
 
-The app is one PySide6 tray process (GLAS-13, following the GLAS-11 spec):
-`eyetrack_sdk/shell/` owns the tray icon and flyout, first-run setup, settings,
-the Qt gaze-dot overlay, the Fit to screen stage, toasts and global shortcuts.
-It replaced the loopback browser UI and the Tk markers. PySide6 is the only new
-dependency (LGPLv3, used unmodified as a dynamically loaded library) and lives in
-the project venv (`requirements-app.txt`). Launch with `EyeTrack.bat` or
-`tools/eyetrack.pyw`; no arguments.
+## From camera to dot
 
-Boundaries that carry over from the browser UI:
+```mermaid
+flowchart TD
+    R[Right eye camera] --> RP[Find and follow the pupil]
+    L[Left eye camera] --> LP[Find and follow the pupil]
+    RP --> M[Turn each pupil position<br/>into a point on the screen]
+    LP --> M
+    F[(Saved screen fit)] --> M
+    M --> C{Fresh, and<br/>do the eyes agree?}
+    C -->|yes| G[Valid gaze sample]
+    C -->|no| I[Invalid sample, with a reason]
+    G --> P[Pointer actions]
+    M --> D[Dot: where to draw it<br/>and how sure to look]
+    D --> S[Dot on screen]
+    W[Scene camera<br/>optional preview] -.-> H[Correct for small<br/>head movements]
+    H -.-> M
+```
 
-- `runtime.py` owns `TrackingRuntime`: lock around every session mutation and
-  read, native capture ownership, join-before-close, latest-frame mailbox and
-  generation rejection. Reconnect builds a new runtime only after the old closes.
-- `AppController` owns display choice, readiness, connection lifecycle and command
-  serialization, all on the UI thread (`run(action)`); the tray never mutates the
-  calibration FSM directly.
-- `ReferencePresenter` acknowledges a calibration target only after it painted;
-  the Qt stage window is its marker. Escape cancels; Space cannot skip settling.
-- `EyeViews` replaces the preview transport: pixels, ellipse, ROI and sequence
-  come from one immutable tuple, only the newest view per eye is kept, and a
-  pupil click maps back to the exact frame the wearer saw or is refused.
-- No recording and no image files. Wearer files hold numbers and text only.
+1. **Capture.** The C++ library reads each eye camera on its own thread and keeps only the newest picture. A slow reader skips pictures instead of falling behind.
+2. **Find the pupil.** The first search covers the whole picture. After that it looks near the last position and measures the pupil again in every new picture. If the pupil is not visible, the result says so; it never repeats the old position.
+3. **Map to the screen.** The saved screen fit gives each eye its own formula from pupil position to screen position.
+4. **Check.** A sample is valid only if it is recent and, when both eyes are visible, they point to nearly the same place. One visible eye is enough.
+5. **Show.** The dot is drawn separately from the sample. It can stay on screen, with a different look, while the sample is invalid.
 
-Pure logic stays outside the widgets so it is tested without Qt: `onboarding.py`
-(camera discovery that excludes the OBSBOT, wink matching, fit check, setup
-steps), `status.py` (tray copy), `wearers.py` (wearers and preferences) and
-`hotkeys.py` (RegisterHotKey and the HKCU Run value). `sim.py` is a simulated rig
-used by tests, renders and timings; it never opens a camera.
+## Three different things
 
-Fit to screen and startup stay head-still. The optional Windows head movement
-preview does not use the older blinking-fiducial world pipeline.
+People mix these up, so the code and the app keep them apart:
 
-### Head movement preview
+- **The pupil was found** in the camera picture.
+- **The screen fit was checked** against dots it had not seen.
+- **The dot is visible.** This alone does not mean the gaze is current or accurate.
 
-The wearer explicitly enables a separate 720p60 scene worker for the current
-confirmed rig. Four temporary ArUco codes identify the primary screen and the
-active-area inset inside its physical rim. The first alignment checks the saved
-fit at three non-collinear points and the center; it does not learn gaze from
-those points. Only the reference quadrilateral and its key (fit, offset, mounted
-scene camera) are saved beside the fit. Re-enabling or recovering needs one
-center check. There is no desktop capture or recording. Stop, changing wearer,
-layout invalidation and new fits retire the worker.
+## The screen fit
 
-At the original seat, the checked eye models approximate where each head-relative
-ray intersects the reference monitor plane. Apply the saved offset there, convert
-from virtual desktop to primary-local coordinates, then apply
-`inverse(H_now) @ H_reference`, where each H maps that screen's unit square
-to the upright camera image. Return to virtual coordinates before binocular
-fusion, smoothing, sample publication and dot rendering. This assumes nearly
-coincident eye/camera centers, a rigid mount and a roughly pinhole lens.
-Parallax, lens distortion, changes in seating and errors in the original fit
-remain. This is not a metric 3D head or eye model. A common shift of both eye
-cameras can still look like eye movement. Pointer actions are therefore off
-throughout the preview.
+The wearer looks at a series of dots. Some dots build the formula and different dots check it. If the checks fail, no fit is saved.
 
-During normal use, fit four lines to outward dark-to-light transitions near the
-last physical bezel. No screen-content feature matching, global search or
-guessed missing corners. Require consensus on each edge, plausible shape and
-bounded inter-frame changes. The previous velocity only proposes where to
-search, never a gaze transform. Brief occlusion requires another supporting
-frame; after 250 ms without a fix, ask for explicit re-identification. Thin,
-low-contrast, touching, partially visible or curved displays can lose lock.
+One screen takes ten dots and roughly 40 seconds:
 
-Match each eye by host receipt time, not publication or paint time. Interpolate
-bracketing corners across at most 48 ms, otherwise allow a neighbor within
-24 ms. Only poses up to 55 ms old participate. Receipt is not exposure time;
-camera latency differences are unmeasured. Require both fresh eyes, agreement
-before and after correction, and points on the registered screen. Invalid
-samples never fall back to the uncorrected estimate. The dot holds visibly;
-it is not proof of current gaze. See `tools/head_motion_bench.py` for the
-synthetic camera, head pivot, independent eye features, held-out targets,
-error tails and rejection counts. No worn validation yet.
+| Dots | Purpose |
+|---:|---|
+| 5 | Build the formula |
+| 1 | The first dot again, to notice if the glasses moved |
+| 4 | Check the result |
 
-## Audit and decisions
+Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.6 seconds of "Captured". Collection starts only once the dot is really on screen. The pace is deliberately calm, because a faster version was hard to follow.
 
-- The previous all-screen window covered the desktop. Replace it with normal
-  compact controls, an 88×88 dot, and a more readable 128×128 calibration marker.
-  On Windows the markers are click-through, do not activate, and use absolute
-  display coordinates. Negative monitor origins and gaps are handled explicitly.
-- Averaging pupil-image coordinates was incorrectly emitted as valid,
-  calibration-free screen gaze. Motion preview is now UI-only, selectable per
-  eye, with its own visible label and freshness checks. It never enters the
-  SDK gaze stream.
-- The old calibration always used 9 training and 5 validation points, double
-  counted progress, could retry indefinitely, and could change its 3D feature
-  basis during acquisition. The screen workflow now uses fixed pupil-coordinate
-  features. The adapting 3D model remains an independent diagnostic.
-- Quick setup uses 5 training points with a three-term affine mapping and 4
-  disjoint checks. Detailed setup retains the native 9-point quadratic mapping
-  and 5 checks. The quick mode is an engineering option, not a claim of Tobii
-  performance on these cameras. Both retain the existing quality, freshness,
-  binocular disagreement, held-out discrepancy, and scatter gates.
-- Collection starts only after the UI acknowledges the stationary target.
-  The reference moves over 350 ms, then shrinks during a full 1.2-second settle.
-  Acquisition lasts 1.2 seconds with no sample-count early exit. A successful
-  target stays in place for a 600 ms "Captured" cue, timed from its UI
-  acknowledgement. Only the reference marker is animated; gaze is not smoothed.
-  The sequence begins with a 2.4-second countdown and introduces the independent
-  checks separately for 1.8 seconds. Targets follow the perimeter instead of
-  repeatedly jumping between opposite corners.
-- "Relaxed auto" progresses automatically. "Press Space" waits for the participant
-  at each target. Space/Capture cannot bypass presentation or minimum settling.
-  Keyboard repeats cannot start subsequent points. Pause/Resume preserves
-  completed points, including a point paused during its confirmation cue.
-  Tracking loss waits, then pauses. Three failed acquisition attempts pause on
-  that point. Independent checks are never used to refit.
-- Accepted holds need at least 12 new binocular pairs spanning at least 800 ms
-  and supported input within 100 ms of the capture deadline. A short burst followed
-  by stale/missing input cannot complete a hold. Training-fit failures stay visible
-  with a reason instead of being silently reset to the alignment screen.
-- Moving the controls does not change the calibrated screen. Selecting another
-  display or changing display geometry invalidates its mapping. A checked mapping
-  applies to the selected display; motion preview can span the desktop.
-- Pupil acquisition runs off the UI thread. 3D fitting is limited to 6 Hz while
-  current ellipses still produce current-frame predictions. Previews stay bounded
-  at 30 Hz, and status updates at 5 Hz. No held or predicted gaze dot.
+Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
-## Published sources reviewed
+The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
 
-1. [Tobii Pro SDK: calibration](https://www.developer.tobiipro.com/commonconcepts/calibration.html)
-   describes a settling/shrinking marker, typical 2/5/9-point layouts, and
-   recollecting points with poor data. Its point counts assume Tobii's underlying
-   tracker; they cannot be used with our quadratic fit unchanged.
-2. [Tobii: calibration validation](https://developer.tobiipro.com/tobiiprosdk/addons.html)
-   separates new validation stimuli from model fitting and reports accuracy and
-   precision relative to expected fixation positions.
-3. [Pupil Core: best practices](https://docs.pupil-labs.com/core/best-practices/)
-   recommends robust pupil detection before calibration, representative viewing
-   geometry, disjoint validation targets, and checks for headset slippage.
-   [Screen-marker choreography](https://docs.pupil-labs.com/core/software/pupil-capture/#choreographies)
-   explicitly supports adjusting marker size and sample duration when participants
-   have trouble following the markers. Our durations above are an adaptation for
-   this rig and the user's pacing feedback, not a claim of identical vendor timing.
-4. [Pupil Labs: pye3d](https://docs.pupil-labs.com/core/developer/pye3d/)
-   describes distinct eye-model time scales and explicit corneal-refraction
-   correction. Our experimental model does not yet implement that complete system.
-5. [Neon: data streams](https://docs.pupil-labs.com/neon/data-collection/data-streams/)
-   and [calibration-free operation](https://pupil-labs.com/blog/calibration-free-eye-tracking)
-   describe trained gaze estimation in scene-camera coordinates. This does not
-   provide a drop-in, calibration-free desktop estimator for arbitrary GC0308
-   mounting geometry.
+## The dot
 
-Only published descriptions inform these changes. No proprietary binaries,
-model weights, vendor code, or new dependencies were installed or copied.
+The dot must not vanish while the glasses are on, so it changes its look instead:
 
-## Camera identity and sampling rate — 2026-11-15
+| Situation | What the wearer sees |
+|---|---|
+| Both eyes tracked | A ring with a soft halo. A wider halo means less certainty |
+| One eye tracked | The same ring with a slightly wider halo |
+| The eyes disagree | The halo grows with the disagreement |
+| A blink | No change |
+| Eyes lost | The ring turns dashed and stays put while the halo grows |
+| Camera problem | A grey dashed ring at the last position |
+| Glasses off | The dot fades out, and returns when an eye is seen |
 
-Windows interface IDs can encode a USB connection rather than a unique physical
-camera. Matching an old ID, or assigning the only remaining camera, does not
-establish eye laterality. On this rig one eye's USB parent reports `SN0001`; the
-other has a location-derived parent. Neither the camera name nor the order of
-enumeration is used to assign an eye. See Microsoft's
-[instance-ID contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/instance-ids).
+Smoothing keeps the dot still while the eye rests and lets it follow at once when the eye really moves. A big jump needs a second picture to confirm it, so one bad measurement does not throw the dot across the screen.
 
-The desktop now provides explicit camera selection, Swap eyes, and confirmation
-from fresh previews. Left/right mean the wearer's eyes. Changing a source keeps
-the mounting orientation attached to its eye role, moves known intrinsics with
-their sensor, and clears calibration. Unknown replacement sensors have no assumed
-intrinsics. Reconnect reloads the saved profile and joins old workers before
-opening new handles; source selection is restricted to configured hardware
-families so unrelated webcams are never substituted.
+Pointer actions are stricter than the dot. They need a fresh valid sample from a trusted fit, and they stay off during a held dot, a doubtful fit or the head-movement preview.
 
-`camera_settings.py` stores confirmation beside the profile in a bounded settings
-JSON. It binds confirmation to the profile contents and both eyes' Windows PnP
-last-arrival timestamps, queried through Configuration Manager. A replug at the
-same interface ID therefore still requires another check. The runtime checks for
-connection changes every 500 ms and before calibration/confirmation, clears the
-map on a change, and blocks calibrated output until the sides are confirmed.
-Previews remain available for checking the assignment. Unknown arrival metadata
-requires confirmation in each new app camera session. Browser reload and changing
-capture mode alone do not invalidate a confirmed, unchanged connection.
+## Head movement preview
 
-Sampling-rate decisions use these sources:
+Normal tracking assumes the head stays where it was during the fit. The optional preview allows small turns and nods on the main screen.
 
-- [Andersson, Nyström & Holmqvist (2010)](https://doi.org/10.16910/jemr.3.3.6)
-  model the temporal uncertainty caused by sampling frequency. The required rate
-  depends on the event and effect size; low-rate data are not universally useless.
-- [Leube, Rifai & Wahl (2017)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7141092/)
-  compared mobile 60/120 Hz trackers with a 1000 Hz reference during reading.
-  The 120 Hz tracker detected more saccades and estimated their duration better.
-  That supports preferring a genuinely usable high-rate eye stream for fast
-  movements; it does not validate our cameras or algorithms.
-- [Tobii's sampling-frequency guidance](https://connect.tobii.com/s/article/eye-tracker-sampling-frequency?language=en_US)
-  distinguishes latency and duration uncertainty. At 30 Hz an interval is 33.3 ms;
-  at 120 Hz it is 8.3 ms. A display animation cannot recover missing eye samples.
-- [Neon's documented streams](https://docs.pupil-labs.com/neon/data-collection/data-streams/)
-  use hardware-synchronized 200 Hz eye cameras and a separate 30 Hz scene camera.
-  The scene rate is not the expected rate for eye movement measurements.
-- The [GC0308 sensor datasheet](http://whycan.com/files/members/3/GC0308_Datasheet.pdf)
-  specifies VGA at up to 30 fps at 24 MHz. A
-  [GC0308 module datasheet](https://www.iadiy.com/image/catalog/IADIY/products/camera-module/camera-modules-datasheet/small-usb-camera-module-CM03M120M5S.pdf)
-  documents 320×240 monochrome at 120 fps. Module-specific formats and coverage
-  must still be measured on the actual rig.
+- At the start, a temporary panel with four printed codes shows the scene camera where the screen is. The wearer looks at a few dots to confirm the existing fit still holds.
+- After that, EyeTrack follows the four outer edges of the monitor. It ignores what is on the screen. One hidden edge can be bridged briefly; losing more than that asks the wearer to line up again.
+- Each eye picture is matched to a scene picture taken at almost the same time. The gaze point is then moved by however much the screen appears to have moved.
 
-Actual Windows SDK checks on both configured eyes, six seconds per mode with
-independent capture readers, no footage saved:
+It is a flat approximation, not a 3D model of the head. It works best near the original seat. If both eye cameras slip together, it cannot tell that from an eye movement, which is one reason pointer actions stay off.
 
-| Requested MJPEG mode | Right host delivery | Left host delivery | Receipt-gap observations |
-| --- | --- | --- | --- |
-| 640×480 / 30 fps | 29.27 Hz | 29.26 Hz | Median ~32 ms; 95th percentile ~48 ms |
-| 320×240 / 120 fps | 122.80 Hz | 122.96 Hz | Bursty; median ~14.5 ms despite ~8.1 ms mean |
+## Which camera is which eye
 
-Both runs had zero SDK skips/errors and zero exactly identical adjacent buffers.
-This does **not** prove unique exposures, synchronization, exposure duration, or
-photon-to-gaze latency. Both eyes rejected 640×480 MJPEG at 60/120 fps and 320×240
-YUYV at 120 fps. These tests do not establish every available camera mode.
+Windows identifies a USB connection, not a physical camera. After replugging, the same ID can belong to the other eye. EyeTrack therefore asks the wearer to close the left eye and pick the picture that shows it closed. It asks again after the cameras are reconnected.
 
-An additional eight-second Fast runtime check, including the world stream,
-reported ~122/123 processed frames/s in its final rolling window, with 42/27
-consumer skips over the run and no camera error. The Windows connection stamps
-were available and the unconfirmed-assignment calibration gate rejected setup as
-intended. Processing throughput is not a count of validated gaze samples.
+## Two camera modes
 
-Setup exposes Wide and Fast capture choices and saves the selection. Diagnostics
-separates negotiated resolution/rate, host capture delivery, processing, and input
-age. Wide remains the default because earlier worn-eye checks found that Fast
-crops the view and can lose the pupil at large eye rotations. Fast is appropriate
-only when the mounted pupil stays visible through the needed gaze range.
-Interpolation is not a substitute for measured samples. For dependable high-rate
-research, verify coverage, timing, held-out gaze error, noise, and data loss; a
-different eye sensor/lens may be necessary to obtain high rate with wide coverage.
+| | Wide | Fast |
+|---|---|---|
+| Picture | 640x480 | 320x240 |
+| Rate | 30 per second | 120 per second |
+| View | The whole eye area | A crop; the pupil can leave it |
 
-Verification for this change: 238 Python tests and 386 subtests passed. A real
-loopback browser check with explicitly SIMULATED images exercised confirmation,
-reload, swap, mode restart, diagnostics, and explicit reassignments at 1120×800
-light and 900×640 dark layouts, with zero JavaScript errors. No camera imagery
-was saved. This is Windows software/capture verification, not wearer accuracy or
-macOS verification.
+Wide is the default because a pupil that is out of view cannot be tracked at any rate. At 30 pictures per second, very fast eye movements are only seen every 33 ms, and no smoothing can bring back what happened in between.
 
-## Prescription lenses and intermittent detection — 2026-11-15
+## Look and wording
 
-The wearer confirmed that both eye cameras look **through** their prescription
-lenses. This adds reflections and refraction to the camera path. The preferred
-mount puts the eye-camera sightline on the eye side of the lenses (or around
-their edge), so it reaches the pupil without crossing a prescription lens.
-The wearer's forward vision still passes through their corrective lenses.
-Changing camera placement requires another screen calibration.
+The app follows the look of the Nothing Headphone (1) page in Nothing's own app: black or off-white surfaces, stacked rounded groups, one red signal colour and a dot-matrix wordmark. Dark is the default; Light and System are in General. All drawings are original. Colour is never the only sign of a problem, and every message says what to do next.
 
-Sources informing this work:
+## What is not proven
 
-- [Pupil Labs developer guidance on glasses](https://github.com/pupil-labs/pupil/issues/724)
-  recommends keeping corrective lenses out of the eye-camera view, and notes
-  that reflections covering the pupil are a problem.
-- [ElSe: Ellipse Selection](https://arxiv.org/abs/1511.06575) discusses real-world
-  illumination, glasses reflections and filtering edges before ellipse selection.
-  No implementation or dataset was copied.
-- [Gaze Tracking System for User Wearing Glasses](https://pmc.ncbi.nlm.nih.gov/articles/PMC3958289/)
-  uses controlled illuminator selection to reduce glasses reflections. This
-  illustrates why illumination geometry matters; this rig does not have that
-  paper's multi-illuminator hardware.
+- Accuracy on a real wearer has not been measured. Simulation shows how the software behaves, not how well it sees.
+- The time from an eye movement to the dot is unknown. Arrival time is measured; exposure time is not.
+- Camera capture has not been tried on a Mac, and the tray app is for Windows.
 
-Detector **8** fixes two reproduced partial-glare failures:
-
-- The old mask skipped every reflection touching the ROI border or exceeding
-  2% of its area. It now also excludes saturated connected regions (threshold
-  at least 240/255, at most 20% of the ROI), including long bands. Ordinary
-  broad bright backgrounds retain their existing protection against masking.
-- Contrast uses paired measurements on unmasked inner/outer arcs, with at least
-  12 pairs required. A bright reflection is no longer treated as the pupil's
-  interior brightness. Edge search samples uniformly in ellipse coordinates,
-  matching the angular coverage gate. Image-space rays previously over-sampled
-  the short axis: a tested partially obscured oval produced only 54 points and
-  failed before fitting despite sufficient boundary in ellipse coordinates.
-
-The 56-point gate, ellipse support/coverage thresholds, contrast threshold,
-residual/quality checks, displacement checks and two-frame reacquisition remain.
-No previous coordinate substitutes for a missing current pupil. Priors from
-detector 7 are rejected. These changes cover partial, mostly saturated reflections;
-they do not recover an edge hidden by a large/diffuse reflection or a lens frame.
-
-Before the change, a synthetic bright band caused missing features in all six
-orientations; shifted bands could return a valid center displaced by 10–11 pixels.
-Regressions now check center/radius fidelity, rejection of misleading reflection
-edges, unchanged source pixels, tracker continuity through a partial band, and
-invalidity when the pupil disappears entirely. The live samples collected have
-not established a reduction in the wearer's cutouts. The physical sightline
-correction still needs to be checked on the worn rig.
-
-The UI now separates frame-processing rate from the fraction of frames with
-detected pupils over the last two seconds. This bounded
-diagnostic expires with stalled input and includes blink losses. It is detection
-availability, not confidence or gaze accuracy. Intermittent detection shows
-practical visibility/reflection guidance; no calibration acceptance gate is relaxed.
-
-Verification: 243 Python tests passed through the native verification gate.
-MSVC Release and Debug each passed 36/36 CTest entries and the installed C consumer.
-Synthetic browser checks passed detection percentages, low-support guidance,
-recovery copy and light/dark laptop layouts with zero JavaScript errors.
-No camera imagery was saved; macOS was not built or run.
-
-## Visual and interaction system
-
-Soft off-white surfaces, system typography, a restrained blue primary action,
-parallel eye views and explicit keyboard focus. Dark mode follows the operating
-system. Setup, enlarged live views and technical diagnostics have separate
-navigation. The dot control stays beside the primary eye views. Normal window
-controls remain native to the platform. Escape cancels calibration; manual
-capture uses Space or Capture point. Correct lock supports pointer selection
-and arrow keys/Enter. Quit EyeTrack and normal close release cameras.
-Small windows retain calibration and dot controls without horizontal overflow.
-Decorative transitions respect reduced motion; measured coordinates are never
-interpolated into invented gaze samples.
-
-## Validation limits
-
-Synthetic workflow checks establish software behavior, not wearer accuracy.
-Camera placement, measured intrinsics, refraction, head movement, and independent
-accuracy measurements remain open. Window overlays are implemented and checked
-on Windows; macOS retains the portable console but desktop overlays are explicitly
-unavailable until a native implementation and Mac verification exist.
+Earlier versions, camera measurements and the published work behind these choices are in [docs/history.md](docs/history.md).
