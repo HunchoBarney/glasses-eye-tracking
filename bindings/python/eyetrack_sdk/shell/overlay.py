@@ -8,111 +8,160 @@ with the dot; it is excluded from screen capture with WDA_EXCLUDEFROMCAPTURE.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import ctypes as ct
 import math
 import sys
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (QCloseEvent, QColor, QFont, QGuiApplication, QImage, QKeyEvent, QPainter, QPainterPath,
+                           QPaintEvent, QPen, QPolygonF, QScreen)
 from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout, QWidget
 
 from .. import dot_style
 from . import theme
 from .widgets import Label
 
+if TYPE_CHECKING:
+    from ..head_motion import HeadMotion
+    from ..runtime import TrackingRuntime
+
+Rect = tuple[int, int, int, int]
+"""Left, top, width and height in physical pixels."""
 SIZES = {"small": 13 / 16, "medium": 1.0, "large": 22 / 16}
 OPACITIES = {"low": 0.5, "medium": 0.8, "high": 1.0}
 WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x11
 
 
-def _rgba(color, alpha):
+class Look(TypedDict):
+    """How the dot is painted. halo and edge are as the tracker gave them, in physical pixels and radians."""
+    state: str
+    halo: float
+    edge: float | None
+    test: bool
+    ratio: float
+    opacity: float
+    scale: float
+    style: str
+
+
+def _rgba(color: tuple[int, int, int], alpha: float) -> QColor:
     value = QColor(*color)
     value.setAlphaF(alpha)
     return value
 
 
-def paint_dot(painter, centre, state="tracking", halo=dot_style.MIN_HALO, *, edge=None, test=False,
-              scale=1.0, style="ring", accent=dot_style.ACCENT):
+def paint_dot(painter: QPainter, centre: QPointF, state: str = "tracking", halo: float = dot_style.MIN_HALO, *,
+              edge: float | None = None, test: bool = False, scale: float = 1.0, style: str = "ring") -> None:
     """Draw one dot look centred at centre (logical px). The caller sets the
     painter opacity."""
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    halo = max(dot_style.MIN_HALO, min(dot_style.MAX_HALO, float(halo)))
-    if state not in ("error", "motion"):
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_rgba(accent, dot_style.HALO_FILL_ALPHA))
-        painter.drawEllipse(centre, halo, halo)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(_rgba(accent, dot_style.HALO_EDGE_ALPHA), 1.0))
-        painter.drawEllipse(centre, halo - 0.5, halo - 0.5)
-    outer = dot_style.RING_OUTER * scale
-    dark, light_width = dot_style.DARK_STROKE * scale, dot_style.LIGHT_STROKE * scale
-    middle = outer - dark / 2
-    light = (dot_style.GREY if state == "error" else dot_style.AMBER if state == "motion" else dot_style.WHITE)
-    dashed = state in ("lost", "error")
-    if style == "solid" and state not in ("error", "motion"):
-        painter.setPen(QPen(_rgba(dot_style.BLACK, dot_style.DARK_ALPHA), dark * 0.7))
-        painter.setBrush(_rgba(accent, 0.95) if not dashed else Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(centre, outer - dark * 0.35, outer - dark * 0.35)
-        pen = QPen(_rgba(dot_style.WHITE, 1.0), light_width)
-        if dashed:
-            pen.setDashPattern([2.0, 1.4])
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(centre, outer - dark * 0.35, outer - dark * 0.35)
+    special = state in ("error", "motion")
+    if not special:
+        _paint_halo(painter, centre, max(dot_style.MIN_HALO, min(dot_style.MAX_HALO, float(halo))))
+    if style == "solid" and not special:
+        _paint_solid(painter, centre, scale, dashed=state == "lost")
     else:
-        if state != "error":
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(_rgba(dot_style.WHITE, dot_style.FILL_ALPHA))
-            painter.drawEllipse(centre, outer - dark, outer - dark)
-        rect = QRectF(centre.x() - middle, centre.y() - middle, 2 * middle, 2 * middle)
-        for color, width in (((*dot_style.BLACK,), dark), (light, light_width)):
-            pen = QPen(_rgba(color, dot_style.DARK_ALPHA if width == dark else 1.0), width)
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            if dashed:
-                step = 360 / dot_style.DASHES
-                for index in range(dot_style.DASHES):
-                    painter.drawArc(rect, int((index + 0.2) * step * 16), int(step * 0.6 * 16))
-            else:
-                painter.drawEllipse(rect)
+        _paint_ring(painter, centre, scale, state)
     if edge is not None:
-        base, tip, half = outer + 1.0 * scale, outer + 7.0 * scale, 4.0 * scale
-        ux, uy = math.cos(edge), math.sin(edge)
-        points = QPolygonF([
-            QPointF(centre.x() + ux * base - uy * half, centre.y() + uy * base + ux * half),
-            QPointF(centre.x() + ux * tip, centre.y() + uy * tip),
-            QPointF(centre.x() + ux * base + uy * half, centre.y() + uy * base - ux * half)])
-        outline = QPen(_rgba(dot_style.BLACK, dot_style.DARK_ALPHA), 2.5)
-        outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(outline)
-        painter.setBrush(_rgba(light, 1.0))
-        painter.drawPolygon(points)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawPolygon(points)
+        _paint_edge_pointer(painter, centre, scale, edge, _light(state))
     if test:
-        label = QFont()
-        label.setPixelSize(max(8, round(8 * scale)))
-        label.setBold(True)
-        painter.setFont(label)
-        box = QRectF(centre.x() - 15, centre.y() + outer + 3, 30, 12)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(14, 20, 18, 204))
-        painter.drawRoundedRect(box, 3, 3)
-        painter.setPen(QColor(255, 228, 166))
-        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "TEST")
+        _paint_test_label(painter, centre, scale)
     painter.restore()
 
 
-def window_size(halo, scale):
+def _light(state: str) -> tuple[int, int, int]:
+    return {"error": dot_style.GREY, "motion": dot_style.AMBER}.get(state, dot_style.WHITE)
+
+
+def _paint_halo(painter: QPainter, centre: QPointF, radius: float) -> None:
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(_rgba(dot_style.ACCENT, dot_style.HALO_FILL_ALPHA))
+    painter.drawEllipse(centre, radius, radius)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(_rgba(dot_style.ACCENT, dot_style.HALO_EDGE_ALPHA), 1.0))
+    painter.drawEllipse(centre, radius - 0.5, radius - 0.5)
+
+
+def _paint_solid(painter: QPainter, centre: QPointF, scale: float, *, dashed: bool) -> None:
+    dark = dot_style.DARK_STROKE * scale
+    radius = dot_style.RING_OUTER * scale - dark * 0.35
+    painter.setPen(QPen(_rgba(dot_style.BLACK, dot_style.DARK_ALPHA), dark * 0.7))
+    painter.setBrush(Qt.BrushStyle.NoBrush if dashed else _rgba(dot_style.ACCENT, 0.95))
+    painter.drawEllipse(centre, radius, radius)
+    pen = QPen(_rgba(dot_style.WHITE, 1.0), dot_style.LIGHT_STROKE * scale)
+    if dashed:
+        pen.setDashPattern([2.0, 1.4])
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(centre, radius, radius)
+
+
+def _paint_ring(painter: QPainter, centre: QPointF, scale: float, state: str) -> None:
+    outer, dark = dot_style.RING_OUTER * scale, dot_style.DARK_STROKE * scale
+    if state != "error":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_rgba(dot_style.WHITE, dot_style.FILL_ALPHA))
+        painter.drawEllipse(centre, outer - dark, outer - dark)
+    middle = outer - dark / 2
+    rect = QRectF(centre.x() - middle, centre.y() - middle, 2 * middle, 2 * middle)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for color, width in ((_rgba(dot_style.BLACK, dot_style.DARK_ALPHA), dark),
+                         (_rgba(_light(state), 1.0), dot_style.LIGHT_STROKE * scale)):
+        pen = QPen(color, width)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.setPen(pen)
+        if state in ("lost", "error"):
+            step = 360 / dot_style.DASHES
+            for index in range(dot_style.DASHES):
+                painter.drawArc(rect, int((index + 0.2) * step * 16), int(step * 0.6 * 16))
+        else:
+            painter.drawEllipse(rect)
+
+
+def _paint_edge_pointer(painter: QPainter, centre: QPointF, scale: float, angle: float,
+                        color: tuple[int, int, int]) -> None:
+    """A small arrowhead outside the ring, towards where the wearer looks past the screen."""
+    outer = dot_style.RING_OUTER * scale
+    base, tip, half = outer + 1.0 * scale, outer + 7.0 * scale, 4.0 * scale
+    ux, uy = math.cos(angle), math.sin(angle)
+    points = QPolygonF([
+        QPointF(centre.x() + ux * base - uy * half, centre.y() + uy * base + ux * half),
+        QPointF(centre.x() + ux * tip, centre.y() + uy * tip),
+        QPointF(centre.x() + ux * base + uy * half, centre.y() + uy * base - ux * half)])
+    outline = QPen(_rgba(dot_style.BLACK, dot_style.DARK_ALPHA), 2.5)
+    outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(outline)
+    painter.setBrush(_rgba(color, 1.0))
+    painter.drawPolygon(points)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawPolygon(points)
+
+
+def _paint_test_label(painter: QPainter, centre: QPointF, scale: float) -> None:
+    """Simulated gaze always says so."""
+    font = QFont()
+    font.setPixelSize(max(8, round(8 * scale)))
+    font.setBold(True)
+    painter.setFont(font)
+    box = QRectF(centre.x() - 15, centre.y() + dot_style.RING_OUTER * scale + 3, 30, 12)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(14, 20, 18, 204))
+    painter.drawRoundedRect(box, 3, 3)
+    painter.setPen(QColor(255, 228, 166))
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "TEST")
+
+
+def window_size(halo: float, scale: float) -> int:
     return dot_style.size_for(max(dot_style.MIN_HALO, min(dot_style.MAX_HALO, halo)), scale) + 8
 
 
 class _Win32:
     """Click-through, no-activate, top-most and hidden from capture."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         from ctypes import wintypes as wt
         self.user32 = ct.WinDLL("user32", use_last_error=True)
         get_long = self.user32.GetWindowLongPtrW if ct.sizeof(ct.c_void_p) == 8 else self.user32.GetWindowLongW
@@ -123,31 +172,31 @@ class _Win32:
         self.user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
         self.user32.SetWindowDisplayAffinity.restype = wt.BOOL
 
-    def click_through(self, hwnd):
+    def click_through(self, hwnd: int) -> None:
         style = self.get_long(hwnd, -20)
         # TRANSPARENT | TOOLWINDOW | TOPMOST | LAYERED | NOACTIVATE
         self.set_long(hwnd, -20, style | 0x20 | 0x80 | 0x8 | 0x80000 | 0x08000000)
 
-    def exclude_from_capture(self, hwnd, exclude):
+    def exclude_from_capture(self, hwnd: int, exclude: bool) -> bool:
         return bool(self.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if exclude else WDA_NONE))
 
 
-_win32 = None
+_win32: _Win32 | None = None
 
 
-def win32():
+def win32() -> _Win32 | None:
     global _win32
     if _win32 is None and sys.platform == "win32" and QGuiApplication.platformName() == "windows":
         _win32 = _Win32()
     return _win32
 
 
-def physical_rect(screen):
+def physical_rect(screen: QScreen) -> Rect:
     geometry, ratio = screen.geometry(), screen.devicePixelRatio()
     return (geometry.x(), geometry.y(), round(geometry.width() * ratio), round(geometry.height() * ratio))
 
 
-def screen_at(point):
+def screen_at(point: tuple[float, float]) -> QScreen | None:
     for screen in QGuiApplication.screens():
         left, top, width, height = physical_rect(screen)
         if left <= point[0] < left + width and top <= point[1] < top + height:
@@ -155,7 +204,7 @@ def screen_at(point):
     return None
 
 
-def to_logical(screen, point):
+def to_logical(screen: QScreen, point: tuple[float, float]) -> QPointF:
     geometry, ratio = screen.geometry(), screen.devicePixelRatio()
     return QPointF(geometry.x() + (point[0] - geometry.x()) / ratio,
                    geometry.y() + (point[1] - geometry.y()) / ratio)
@@ -166,7 +215,7 @@ class DotWindow(QWidget):
              Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus |
              Qt.WindowType.NoDropShadowWindowHint)
 
-    def __init__(self, screen, hide_from_capture=True):
+    def __init__(self, screen: QScreen, hide_from_capture: bool) -> None:
         super().__init__(None, self.FLAGS)
         self.setWindowTitle("EyeTrack gaze dot")
         for attribute in (Qt.WidgetAttribute.WA_TranslucentBackground, Qt.WidgetAttribute.WA_ShowWithoutActivating,
@@ -174,12 +223,13 @@ class DotWindow(QWidget):
             self.setAttribute(attribute)
         self.setScreen(screen)
         self.screen_rect = physical_rect(screen)
-        self.look = None
+        self.look: Look | None = None
         self.hide_from_capture = hide_from_capture
         self._native = False
-        self.capture_excluded = None
+        self.capture_excluded: bool | None = None
+        """Whether Windows agreed to keep the dot out of recordings. None before it was asked."""
 
-    def _prepare(self):
+    def _prepare(self) -> None:
         if self._native:
             return
         self._native = True
@@ -189,13 +239,13 @@ class DotWindow(QWidget):
             native.click_through(hwnd)
             self.capture_excluded = native.exclude_from_capture(hwnd, self.hide_from_capture)
 
-    def set_hidden_from_capture(self, value):
+    def set_hidden_from_capture(self, value: bool) -> None:
         self.hide_from_capture = value
         native = win32()
         if self._native and native is not None:
             self.capture_excluded = native.exclude_from_capture(int(self.winId()), value)
 
-    def place(self, centre, look):
+    def place(self, centre: QPointF, look: Look) -> None:
         size = window_size(look["halo"] / look["ratio"], look["scale"])
         self.look = look
         left, top = round(centre.x() - size / 2), round(centre.y() - size / 2)
@@ -206,7 +256,7 @@ class DotWindow(QWidget):
             self._prepare()
         self.update()
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         if not self.look:
             return
         painter = QPainter(self)
@@ -222,29 +272,27 @@ class DotWindow(QWidget):
 
 
 class DotOverlay:
-    """The dot marker the controller drives (present/show/hide/close), with
+    """The dot marker the controller drives (present/hide/close), with
     the wearer's style. hidden_by_user hides it without stopping tracking."""
 
-    def __init__(self, *, style="ring", size="medium", opacity="medium", hide_from_capture=True):
+    def __init__(self, *, style: str = "ring", size: str = "medium", opacity: str = "medium") -> None:
         self.style, self.size, self.opacity = style, size, opacity
-        self.hide_from_capture = hide_from_capture
+        self.hide_from_capture = True
         self.hidden_by_user = False
-        self.windows = {}
+        self.windows: dict[str, DotWindow] = {}
         self.visible = False
-        self.last = None
+        self._present_again: Callable[[], None] | None = None
 
-    def configure(self, *, style=None, size=None, opacity=None, hide_from_capture=None):
-        self.style = style or self.style
-        self.size = size or self.size
-        self.opacity = opacity or self.opacity
-        if hide_from_capture is not None and hide_from_capture != self.hide_from_capture:
+    def configure(self, *, style: str, size: str, opacity: str, hide_from_capture: bool) -> None:
+        self.style, self.size, self.opacity = style, size, opacity
+        if hide_from_capture != self.hide_from_capture:
             self.hide_from_capture = hide_from_capture
             for window in self.windows.values():
                 window.set_hidden_from_capture(hide_from_capture)
-        if self.last is not None and self.visible:
-            self.present(*self.last[0], **self.last[1])
+        if self._present_again and self.visible:
+            self._present_again()
 
-    def _window(self, screen):
+    def _window(self, screen: QScreen) -> DotWindow:
         key = screen.name()
         window = self.windows.get(key)
         if window is None or window.screen_rect != physical_rect(screen):
@@ -253,8 +301,10 @@ class DotOverlay:
             window = self.windows[key] = DotWindow(screen, self.hide_from_capture)
         return window
 
-    def present(self, point, *, state="tracking", halo_px=16.0, opacity=1.0, edge=None, test=False):
-        self.last = ((point,), dict(state=state, halo_px=halo_px, opacity=opacity, edge=edge, test=test))
+    def present(self, point: tuple[float, float] | None, *, state: str = "tracking", halo_px: float = 16.0,
+                opacity: float = 1.0, edge: float | None = None, test: bool = False) -> None:
+        self._present_again = lambda: self.present(point, state=state, halo_px=halo_px, opacity=opacity, edge=edge,
+                                                   test=test)
         screen = screen_at(point) if point is not None else None
         if screen is None or opacity <= 0 or self.hidden_by_user:
             self.hide()
@@ -269,16 +319,13 @@ class DotOverlay:
             "scale": SIZES[self.size], "style": self.style})
         self.visible = True
 
-    def show(self, point, *, kind="motion", radius=11, progress=0.0, label=""):
-        self.present(point, state="motion")
-
-    def hide(self):
+    def hide(self) -> None:
         for window in self.windows.values():
             if window.isVisible():
                 window.hide()
         self.visible = False
 
-    def close(self):
+    def close(self) -> None:
         for window in self.windows.values():
             window.close()
         self.windows.clear()
@@ -286,7 +333,7 @@ class DotOverlay:
 
 
 class Cross(QPushButton):
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -309,7 +356,7 @@ class OffsetTarget(QDialog):
     """A deliberate target, independent of the mouse position that opened the menu."""
     chosen = Signal(tuple)
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         self.setObjectName("window")
         self.setWindowTitle("Adjust the dot")
@@ -333,7 +380,7 @@ class OffsetTarget(QDialog):
                          0, Qt.AlignmentFlag.AlignCenter)
         QTimer.singleShot(450, self, lambda: self.target.setEnabled(True))
 
-    def _choose(self):
+    def _choose(self) -> None:
         point = self.target.mapToGlobal(self.target.rect().center())
         screen = QGuiApplication.screenAt(point)
         if screen is None:
@@ -348,7 +395,7 @@ class OffsetTarget(QDialog):
 class AlignScreen(QWidget):
     """An intentional, temporary screen identity and saved-fit check."""
 
-    def __init__(self, runtime, motion, cancel):
+    def __init__(self, runtime: TrackingRuntime, motion: HeadMotion, cancel: Callable[[], None] | None) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool)
         self.runtime, self.motion, self.cancel = runtime, motion, cancel
@@ -360,22 +407,22 @@ class AlignScreen(QWidget):
         self.setCursor(Qt.CursorShape.BlankCursor)
         self.last = None
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self.close()
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
         if self.cancel:
             self.cancel()
         event.accept()
 
-    def refresh(self):
+    def refresh(self) -> None:
         state = self.motion.index, self.motion.problem, self.motion.tags is not None
         if state != self.last:
             self.last = state
             self.update()
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         with self.runtime.lock:
             motion = self.motion
             index, target, text, tags = motion.index, motion.target, motion.problem, motion.tags
@@ -417,7 +464,7 @@ class AlignScreen(QWidget):
 class StageWindow(QWidget):
     """One dimmed display during Fit to screen. Targets are painted here."""
 
-    def __init__(self, stage, screen, primary):
+    def __init__(self, stage: ScreenFitStage, screen: QScreen, primary: bool) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool)
         self.setWindowTitle("EyeTrack fit to screen")
@@ -427,84 +474,103 @@ class StageWindow(QWidget):
         self.setGeometry(screen.geometry())
         self.setCursor(Qt.CursorShape.BlankCursor)
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self.stage.cancelled()
         elif event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return) and not event.isAutoRepeat():
             self.stage.resume()
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
         if self in self.stage.windows:
             self.stage.cancelled()
         event.accept()
 
-    def paintEvent(self, _event):
+    def paintEvent(self, event: QPaintEvent) -> None:
+        stage, target = self.stage, self.stage.target
+        here = target is not None and target.screen == self.screen_rect
+        local = target.centre - QPointF(self.geometry().topLeft()) if here else None
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(0, 0, 0, 228))
-        target = self.stage.target
-        if target and target[0] == self.screen_rect:
-            _, centre, kind, radius, progress = target
-            local = centre - QPointF(self.geometry().topLeft())
-            accent = QColor(theme.SIGNAL)
-            if kind == "confirmed":
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(accent)
-                painter.drawEllipse(local, 14, 14)
-                pen = QPen(QColor("#ffffff"), 2.2)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen)
-                path = QPainterPath(local + QPointF(-5.5, 0.5))
-                path.lineTo(local + QPointF(-1.5, 4.5))
-                path.lineTo(local + QPointF(6, -4))
-                painter.drawPath(path)
-            else:
-                painter.setPen(QPen(QColor(255, 255, 255, 235), 2))
-                painter.setBrush(QColor(255, 255, 255, 26))
-                painter.drawEllipse(local, radius, radius)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#ffffff"))
-                painter.drawEllipse(local, 2.5, 2.5)
-                if progress > 0:
-                    pen = QPen(accent, 3)
-                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    painter.setPen(pen)
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    ring = radius + 5
-                    painter.drawArc(QRectF(local.x() - ring, local.y() - ring, 2 * ring, 2 * ring),
-                                    90 * 16, int(-360 * 16 * progress))
-        if self.stage.paused:
-            painter.setPen(QColor("#ffffff"))
-            painter.setFont(theme.font(29, QFont.Weight.DemiBold, display=True))
-            painter.drawText(self.rect().adjusted(16, -180, -16, 0), Qt.AlignmentFlag.AlignCenter,
-                             self.stage.caption)
-            painter.setFont(theme.font(16))
-            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
-            width = min(540, self.width() - 40)
-            painter.drawText(QRectF((self.width() - width) / 2, self.height() / 2 - 60, width, 120), flags,
-                             self.stage.reason)
-            painter.setFont(theme.font(16, QFont.Weight.DemiBold))
-            painter.drawText(self.rect().adjusted(16, 180, -16, 0), Qt.AlignmentFlag.AlignCenter, self.stage.detail)
-        elif (target and target[0] == self.screen_rect) or (not target and self.primary):
-            caption = theme.font(18 if self.width() >= 600 else 15, QFont.Weight.DemiBold, display=True)
-            painter.setFont(caption)
-            painter.setPen(QColor(255, 255, 255, 235))
-            y = 24 if target and local.y() > self.height() * .66 else self.height() - 100
-            bottom = QRectF(0, y, self.width(), 26)
-            painter.drawText(bottom, Qt.AlignmentFlag.AlignCenter, self.stage.caption)
-            painter.setFont(theme.font(14))
-            painter.setPen(QColor(255, 255, 255, 170))
-            painter.drawText(QRectF(0, y + 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
-                             self.stage.detail)
-            width = min(self.stage.total * 14, self.width() - 40)
-            painter.setPen(Qt.PenStyle.NoPen)
-            for index in range(self.stage.total):
-                pitch = width / self.stage.total
-                painter.setBrush(QColor(theme.SIGNAL) if index < self.stage.done else QColor(255, 255, 255, 75))
-                painter.drawEllipse(QPointF((self.width() - width) / 2 + (index + .5) * pitch, y + 62), 3, 3)
+        if local is not None and target.kind == "confirmed":
+            self._paint_captured(painter, local)
+        elif local is not None:
+            self._paint_target(painter, local, target.radius, target.progress)
+        if stage.paused:
+            self._paint_paused(painter)
+        elif local is not None or (target is None and self.primary):
+            low = local is not None and local.y() > self.height() * .66
+            self._paint_caption(painter, 24 if low else self.height() - 100)
         painter.end()
-        if target and target[0] == self.screen_rect and _event.region().contains(local.toPoint()):
-            self.stage.painted = target
+        if local is not None and event.region().contains(local.toPoint()):
+            stage.painted = target
+
+    @staticmethod
+    def _paint_captured(painter: QPainter, centre: QPointF) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.SIGNAL))
+        painter.drawEllipse(centre, 14, 14)
+        pen = QPen(QColor("#ffffff"), 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        path = QPainterPath(centre + QPointF(-5.5, 0.5))
+        path.lineTo(centre + QPointF(-1.5, 4.5))
+        path.lineTo(centre + QPointF(6, -4))
+        painter.drawPath(path)
+
+    @staticmethod
+    def _paint_target(painter: QPainter, centre: QPointF, radius: float, progress: float) -> None:
+        painter.setPen(QPen(QColor(255, 255, 255, 235), 2))
+        painter.setBrush(QColor(255, 255, 255, 26))
+        painter.drawEllipse(centre, radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawEllipse(centre, 2.5, 2.5)
+        if progress > 0:
+            pen = QPen(QColor(theme.SIGNAL), 3)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            ring = radius + 5
+            painter.drawArc(QRectF(centre.x() - ring, centre.y() - ring, 2 * ring, 2 * ring),
+                            90 * 16, int(-360 * 16 * progress))
+
+    def _paint_paused(self, painter: QPainter) -> None:
+        stage = self.stage
+        painter.setPen(QColor("#ffffff"))
+        painter.setFont(theme.font(29, QFont.Weight.DemiBold, display=True))
+        painter.drawText(self.rect().adjusted(16, -180, -16, 0), Qt.AlignmentFlag.AlignCenter, stage.caption)
+        painter.setFont(theme.font(16))
+        width = min(540, self.width() - 40)
+        painter.drawText(QRectF((self.width() - width) / 2, self.height() / 2 - 60, width, 120),
+                         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, stage.reason)
+        painter.setFont(theme.font(16, QFont.Weight.DemiBold))
+        painter.drawText(self.rect().adjusted(16, 180, -16, 0), Qt.AlignmentFlag.AlignCenter, stage.detail)
+
+    def _paint_caption(self, painter: QPainter, top: float) -> None:
+        """What to do, how far along the fit is, and one small dot for each target."""
+        stage = self.stage
+        painter.setFont(theme.font(18 if self.width() >= 600 else 15, QFont.Weight.DemiBold, display=True))
+        painter.setPen(QColor(255, 255, 255, 235))
+        painter.drawText(QRectF(0, top, self.width(), 26), Qt.AlignmentFlag.AlignCenter, stage.caption)
+        painter.setFont(theme.font(14))
+        painter.setPen(QColor(255, 255, 255, 170))
+        painter.drawText(QRectF(0, top + 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter, stage.detail)
+        width = min(stage.total * 14, self.width() - 40)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index in range(stage.total):
+            painter.setBrush(QColor(theme.SIGNAL) if index < stage.done else QColor(255, 255, 255, 75))
+            x = (self.width() - width) / 2 + (index + .5) * width / stage.total
+            painter.drawEllipse(QPointF(x, top + 62), 3, 3)
+
+
+class Target(NamedTuple):
+    """The dot shown now, on one screen in its logical pixels."""
+    screen: Rect
+    centre: QPointF
+    kind: str
+    radius: float
+    progress: float
 
 
 class ScreenFitStage:
@@ -512,20 +578,22 @@ class ScreenFitStage:
     reference marker the ReferencePresenter moves. Esc cancels."""
     CAPTION = "Keep your head still and look at each dot until it fills"
 
-    def __init__(self, on_cancel, on_resume):
+    def __init__(self, on_cancel: Callable[[], None], on_resume: Callable[[], None]) -> None:
         self.on_cancel, self.on_resume = on_cancel, on_resume
-        self.windows = []
-        self.target = self.painted = None
+        self.windows: list[StageWindow] = []
+        self.target: Target | None = None
+        self.painted: Target | None = None
+        """The target that is really on screen. Images count only from then on."""
         self.caption, self.detail, self.progress = self.CAPTION, "Esc stops", 0.0
         self.done = self.total = 0
         self.paused, self.reason = False, ""
         self._progress_state = None
 
     @property
-    def active(self):
+    def active(self) -> bool:
         return bool(self.windows)
 
-    def open(self):
+    def open(self) -> None:
         if self.windows:
             return
         primary = QGuiApplication.primaryScreen()
@@ -535,13 +603,14 @@ class ScreenFitStage:
             window.show()
         self.focus()
 
-    def focus(self):
+    def focus(self) -> None:
         main = next(window for window in self.windows if window.primary)
         main.raise_()
         main.activateWindow()
         main.setFocus()
 
-    def set_progress(self, done, total, phase, message=None, retry=None, *, rechecking=False):
+    def set_progress(self, done: int, total: int, phase: str, message: str | None = None, retry: str | None = None, *,
+                     rechecking: bool = False) -> None:
         state = done, total, phase, message, retry, rechecking
         if state == self._progress_state:
             return
@@ -559,38 +628,40 @@ class ScreenFitStage:
         for window in self.windows:
             window.update()
 
-    def resume(self):
+    def resume(self) -> None:
         if self.active and self.paused:
             self.on_resume()
 
-    def cancelled(self):
+    def cancelled(self) -> None:
         self.on_cancel()
 
-    def show(self, point, *, kind="target", radius=14, progress=0.0, label=""):
+    def show(self, point: tuple[float, float], *, kind: str = "target", radius: float = 14, progress: float = 0.0,
+             label: str = "") -> bool:
+        """Move the target and paint it now. True once it is really on screen."""
         screen = screen_at(point)
-        target = (physical_rect(screen), to_logical(screen, point), kind, radius, progress) if screen else None
+        target = Target(physical_rect(screen), to_logical(screen, point), kind, radius, progress) if screen else None
         if target and self.target == target and self.painted == target:
             return True
         previous = self.target
         self.target = target
         self.painted = None
         for window in self.windows:
-            if target and window.screen_rect == target[0] and previous and previous[:2] == target[:2]:
-                centre = target[1] - QPointF(window.geometry().topLeft())
-                extent = max(previous[3], target[3]) + 10
+            if target and window.screen_rect == target.screen and previous and previous[:2] == target[:2]:
+                centre = target.centre - QPointF(window.geometry().topLeft())
+                extent = max(previous.radius, target.radius) + 10
                 window.repaint(QRectF(centre.x() - extent, centre.y() - extent,
                                       2 * extent, 2 * extent).toAlignedRect())
-            elif (target and window.screen_rect == target[0]) or (previous and window.screen_rect == previous[0]):
+            elif window.screen_rect in [shown.screen for shown in (target, previous) if shown]:
                 window.repaint()
         return target is not None and self.painted == target
 
-    def hide(self):
+    def hide(self) -> None:
         if self.target is not None:
             self.target = self.painted = None
             for window in self.windows:
                 window.update()
 
-    def close(self):
+    def close(self) -> None:
         windows, self.windows = self.windows, []
         for window in windows:
             window.close()

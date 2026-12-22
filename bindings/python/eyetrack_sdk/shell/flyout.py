@@ -1,24 +1,24 @@
 """Everyday tracking controls and short-lived notifications."""
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QEvent, QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPainter, QPaintEvent, QPen, QScreen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from ..status import Status
 from . import theme
 from .instrument import Illustration
-from .widgets import Icon, Label, Switch, Wordmark
+from .widgets import Icon, Label, Switch, Wordmark, button
 
 
 class _Surface(QWidget):
     """Rounded surface with a soft shadow, painted (no native frame)."""
     MARGIN = 14
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -36,8 +36,10 @@ class _Surface(QWidget):
 
 
 class MenuRow(QAbstractButton):
-    def __init__(self, icon_name, text, shortcut="", *, trailing=None, accent=False, tile=False):
+    def __init__(self, icon_name: str, text: str, command: str, shortcut: str = "", *,
+                 trailing: QWidget | None = None, accent: bool = False, tile: bool = False) -> None:
         super().__init__()
+        self.command = command
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(86 if tile else 42)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -61,15 +63,15 @@ class MenuRow(QAbstractButton):
         if trailing is not None:
             layout.addWidget(trailing)
 
-    def enterEvent(self, _event):
+    def enterEvent(self, _event: QEnterEvent) -> None:
         self._hover = True
         self.update()
 
-    def leaveEvent(self, _event):
+    def leaveEvent(self, _event: QEvent) -> None:
         self._hover = False
         self.update()
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
         elif event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
@@ -77,7 +79,7 @@ class MenuRow(QAbstractButton):
         else:
             super().keyPressEvent(event)
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -108,12 +110,16 @@ class FlyoutModel:
     setup_needed: bool
 
 
+FIX_ICONS = {"setup": "play", "resume": "play", "reconnect": "refresh", "match": "eye", "fit_screen": "target",
+             "check_fit": "glasses"}
+
+
 class Flyout(_Surface):
     """Status and direct actions, rebuilt only when available commands change."""
     action = Signal(str)
     WIDTH = 336
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint |
                          Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -152,22 +158,26 @@ class Flyout(_Surface):
         for column in range(2):
             self.menu.setColumnStretch(column, 1)
         outer.addLayout(self.menu)
-        self._signature = None
-        self.dot_switch = None
-        self.area = None
+        self._signature: tuple | None = None
+        self._line = 0
+        self.dot_switch: Switch | None = None
+        self.dot_row: MenuRow | None = None
+        self.fix: MenuRow | None = None
+        """Adjust dot. It needs fresh gaze."""
+        self.area: QRect | None = None
 
-    def _row(self, icon_name, text, shortcut="", action=None, trailing=None, accent=False, column=None):
-        row = MenuRow(icon_name, text, shortcut, trailing=trailing, accent=accent,
-                      tile=column is not None and action in ("fix_offset", "motion"))
-        row.command = action
-        if action:
-            row.clicked.connect(lambda: self.action.emit(action))
+    def _row(self, icon_name: str, text: str, command: str, shortcut: str = "", *, trailing: QWidget | None = None,
+             accent: bool = False, column: int | None = None) -> MenuRow:
+        """Add one command, across the menu or in one of its two columns."""
+        row = MenuRow(icon_name, text, command, shortcut, trailing=trailing, accent=accent,
+                      tile=column is not None and command in ("fix_offset", "motion"))
+        row.clicked.connect(lambda: self.action.emit(command))
         self.menu.addWidget(row, self._line, column or 0, 1, 2 if column is None else 1)
         if column != 0:
             self._line += 1
         return row
 
-    def update_view(self, model: FlyoutModel):
+    def update_view(self, model: FlyoutModel) -> None:
         status = model.status
         self.title.setText(status.title)
         self.detail.setText(status.detail)
@@ -189,66 +199,64 @@ class Flyout(_Surface):
         if self.isVisible() and self.area:
             self._resize()
 
-    def _focus(self, command=None):
+    def _focus(self, command: str | None = None) -> None:
         rows = [self.menu.itemAt(i).widget() for i in range(self.menu.count())]
         enabled = [row for row in rows if isinstance(row, MenuRow) and row.isEnabled()]
         if enabled:
             next((row for row in enabled if row.command == command), enabled[0]).setFocus()
 
-    def _resize(self):
+    def _resize(self) -> None:
         height = self.content.layout().totalHeightForWidth(self.WIDTH - 26)
         self.setFixedHeight(min(self.area.height() - 4, height + self.MARGIN * 2 + 22))
         self.move(self.x(), self.area.bottom() - self.height() - 1)
 
-    def _rebuild(self, model):
+    def _rebuild(self, model: FlyoutModel) -> None:
         while self.menu.count():
-            item = self.menu.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
+            row = self.menu.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
         self._line = 0
+        self.dot_switch = self.dot_row = self.fix = None
         status = model.status
         if status.action:
-            icons = {"setup": "play", "resume": "play", "reconnect": "refresh", "match": "eye",
-                     "fit_screen": "target", "check_fit": "glasses"}
-            self._row(icons.get(status.action, "info"), status.action_label, action=status.action,
-                      accent=True)
-        self.dot_switch = self.fix = None
-        failed = model.failed
+            self._row(FIX_ICONS.get(status.action, "info"), status.action_label, status.action, accent=True)
         if model.has_mapping and not model.paused:
-            self.dot_switch = Switch(model.show_dot, "Show gaze dot")
-            self.dot_switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.dot_switch.toggled.connect(lambda _: self.action.emit("toggle_dot"))
-            self.dot_row = self._row("orbit", "Show gaze dot", "" if "toggle_dot" in failed else "Ctrl+Alt+G",
-                                     action="toggle_dot", trailing=self.dot_switch)
-            if model.motion:
-                self._row("glasses", "Use eyes only", "End preview", "stop_motion")
-            else:
-                self.fix = self._row("target", "Adjust dot…", action="fix_offset", column=0)
-                self._row("display", "Head movement", action="motion", column=1).setToolTip("Preview head movement")
-                if model.can_undo:
-                    self._row("left", "Undo adjustment", action="undo_offset")
+            self._add_dot_rows(model)
         if status.action == "reconnect":
-            self._row("camera", "Check connection", action="setup")
+            self._row("camera", "Check connection", "setup")
         elif not model.motion and not model.setup_needed and not status.action:
-            self._row("glasses", "Check eye views", action="check_fit")
-        if not model.setup_needed and status.action != "resume":
-            self._row("play" if model.paused else "pause",
-                      "Resume tracking" if model.paused else "Pause tracking",
-                      "Close cameras" if "pause" in failed else "Ctrl+Alt+P", "pause")
+            self._row("glasses", "Check eye views", "check_fit")
+        if not model.setup_needed and not model.paused:
+            self._row("pause", "Pause tracking", "pause", "Close cameras" if "pause" in model.failed else "Ctrl+Alt+P")
         if status.action != "wearers":
-            wearer = self._row("person", "Switch or add wearer", action="wearers", trailing=Icon("chevron", 15))
-            name = model.wearer_name
-            if name:
-                wearer.label.setText(wearer.label.fontMetrics().elidedText(f"Wearer · {name}", Qt.TextElideMode.ElideRight, 201))
-                wearer.setToolTip(f"Switch or add wearer · {name}")
-                wearer.setAccessibleDescription(name)
-        if failed:
-            self._row("warn", "Shortcut unavailable", "Review", "shortcuts")
-        self._row("gear", "Settings", action="settings", column=0)
-        self._row("power", "Quit EyeTrack", action="quit", column=1)
+            self._add_wearer_row(model.wearer_name)
+        if model.failed:
+            self._row("warn", "Shortcut unavailable", "shortcuts", "Review")
+        self._row("gear", "Settings", "settings", column=0)
+        self._row("power", "Quit EyeTrack", "quit", column=1)
 
-    def open_at(self, anchor, screen):
+    def _add_dot_rows(self, model: FlyoutModel) -> None:
+        self.dot_switch = Switch(model.show_dot, "Show gaze dot")
+        self.dot_switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.dot_switch.toggled.connect(lambda _: self.action.emit("toggle_dot"))
+        self.dot_row = self._row("orbit", "Show gaze dot", "toggle_dot",
+                                 "" if "toggle_dot" in model.failed else "Ctrl+Alt+G", trailing=self.dot_switch)
+        if model.motion:
+            self._row("glasses", "Use eyes only", "stop_motion", "End preview")
+            return
+        self.fix = self._row("target", "Adjust dot…", "fix_offset", column=0)
+        self._row("display", "Head movement", "motion", column=1).setToolTip("Preview head movement")
+        if model.can_undo:
+            self._row("left", "Undo adjustment", "undo_offset")
+
+    def _add_wearer_row(self, name: str | None) -> None:
+        row = self._row("person", "Switch or add wearer", "wearers", trailing=Icon("chevron", 15))
+        if name:
+            row.label.setText(row.label.fontMetrics().elidedText(f"Wearer · {name}", Qt.TextElideMode.ElideRight, 201))
+            row.setToolTip(f"Switch or add wearer · {name}")
+            row.setAccessibleDescription(name)
+
+    def open_at(self, anchor: QRect, screen: QScreen) -> None:
         """Above the tray icon (anchor: its QRect), inside the work area."""
         area = self.area = screen.availableGeometry()
         compact = area.height() < 490
@@ -273,7 +281,7 @@ class Toast(_Surface):
     action = Signal(str)
     WIDTH = 360
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
                          Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus |
                          Qt.WindowType.NoDropShadowWindowHint)
@@ -301,8 +309,8 @@ class Toast(_Surface):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
 
-    def notify(self, title, text="", *, kind="info", actions=(), seconds=4.0, screen=None):
-        from .widgets import button
+    def notify(self, title: str, text: str = "", *, kind: str = "info", actions: Sequence[tuple[str, str]] = (),
+               seconds: float = 4.0, screen: QScreen | None = None) -> None:
         p = theme.current()
         self.icon.set({"success": "check", "warning": "warn", "danger": "warn"}.get(kind, "info"),
                       p.status(kind))

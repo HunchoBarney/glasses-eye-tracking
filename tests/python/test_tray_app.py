@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NotRequired, get_args, get_origin, get_type_hints, is_typeddict
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -86,7 +87,7 @@ class ImportTests(unittest.TestCase):
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class OverlayTests(unittest.TestCase):
     def test_launcher_prefers_both_release_builds_before_debug_postfix(self):
-        from eyetrack_sdk.shell.app import LIBRARY_CANDIDATES
+        from eyetrack_sdk.shell.cameras import LIBRARY_CANDIDATES
         self.assertEqual([(item.parent.name, item.name) for item in LIBRARY_CANDIDATES],
                          [("Release", "eyetrack_sdk.dll")] * 2 + [("Debug", "eyetrack_sdkd.dll")] * 2)
 
@@ -173,9 +174,9 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell = self.shell()
         self.addCleanup(shell.quit)
         started = time.monotonic_ns()
-        self.assertTrue(pump(lambda: "first_dot_ns" in shell.measure, 15), "no dot within 15 s")
+        self.assertTrue(pump(lambda: shell.first_dot_ns is not None, 15), "no dot within 15 s")
         self.assertIsNone(shell.setup_window, "an everyday start opens no window")
-        self.assertLess((shell.measure["first_dot_ns"] - started) / 1e9, 10)
+        self.assertLess((shell.first_dot_ns - started) / 1e9, 10)
         return shell
 
     def test_everyday_start_shows_the_dot_with_zero_clicks_and_says_tracking(self):
@@ -183,6 +184,34 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(shell.controller.has_mapping)
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
         self.assertTrue(shell.overlay.visible)
+
+    def assert_described(self, value, kind):
+        """Every key is in the type, and every key the type requires is there."""
+        fields = get_type_hints(kind, include_extras=True)
+        optional = {name for name, hint in fields.items() if get_origin(hint) is NotRequired}
+        self.assertLessEqual(value.keys(), fields.keys())
+        self.assertLessEqual(fields.keys() - optional, value.keys())
+        for name, hint in fields.items():
+            nested = next((part for part in (hint, *get_args(hint)) if is_typeddict(part)), None)
+            if nested and value.get(name) is not None:
+                rows = value[name].values() if get_origin(hint) is dict else (value[name],)
+                for row in rows:
+                    self.assert_described(row, nested)
+
+    def test_the_published_state_is_what_its_type_says(self):
+        from eyetrack_sdk.app_state import AppState
+        shell = self.everyday()
+        shell.controller.tick()
+        self.assertEqual(set(shell.controller.state["cameras"]), {"left_eye", "right_eye"})
+        self.assert_described(shell.controller.state, AppState)
+        self.world.detection = {"left": 1, "right": 1}
+        self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
+        shell.screen_fit.start("main")
+        self.assertTrue(pump(lambda: shell.controller.state["calibration"]["collection"]["phase"] == "capture", 8))
+        self.assert_described(shell.controller.state, AppState)
+        self.world.plugged = False
+        self.assertTrue(pump(lambda: shell.controller.connection_state == "error", 5))
+        self.assert_described(shell.controller.state, AppState)
 
     def test_one_failed_drawing_changes_nothing_the_wearer_sees_for_long(self):
         from unittest.mock import patch
@@ -231,9 +260,9 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.world.scene.read.assert_not_called()
         initial = self.wearer.store.load()
         shell.open_settings("cameras")
-        controls = shell.settings_window.dynamic
+        controls = shell.settings_window.body
         with patch("eyetrack_sdk.head_motion.CameraCapture", side_effect=AssertionError("Real camera")) as camera:
-            controls["motion"].click()
+            controls.motion.click()
             motion = shell.head_movement.current()
             self.assertIsNotNone(motion)
             self.assertTrue(pump(lambda: motion.tags is not None, 5))
@@ -317,7 +346,6 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.overlay.visible, 3))
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.runtime is None, 5))
-        shell._status = None
         self.assertEqual(shell.status().title, "Paused")
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.has_mapping, 10))
@@ -362,13 +390,13 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertTrue(release.wait(3))
             return self.world.cameras()
 
-        shell.enumerate_cameras = discover
+        shell.cameras.plugged_in = discover
         shell.startup()
         window = shell.setup_window
         self.assertTrue(entered.wait(2))
         self.assertTrue(window.isVisible())
         self.assertFalse(window.next.isEnabled())
-        window.pages["connect"]["name"].setText("New wearer")
+        window.pages["connect"].name.setText("New wearer")
         self.assertIsNone(window.flow.plan)
         release.set()
         self.assertTrue(pump(window.next.isEnabled, 3))
@@ -391,10 +419,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertEqual(window.flow.match_phase, "swapping")
         epoch = 2
         self.assertTrue(pump(lambda: window.flow.match_phase == "waiting", 5))
-        self.assertFalse(shell.assignment_confirmed())
+        self.assertFalse(shell.setup.assignment_confirmed())
         self.assertIsNone(window.flow.pending_swap)
         window.flow.match_left("left_eye", time.monotonic_ns())
-        self.assertTrue(shell.assignment_confirmed())
+        self.assertTrue(shell.setup.assignment_confirmed())
         self.assertTrue(pump(lambda: window.flow.step == "fit", 4))
 
     def test_stage_pause_resume_escape_and_cancelled_refit_restores_the_checked_fit(self):
@@ -416,7 +444,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(window.isVisible, 2))
         self.assertEqual(window.next.text(), "Try again")
         self.assertFalse(shell.stage.active)
-        self.assertTrue(pump(lambda: shell.has_mapping() and shell.overlay.visible, 3))
+        self.assertTrue(pump(lambda: shell.controller.has_mapping and shell.overlay.visible, 3))
 
     def test_restored_live_map_does_not_mask_failed_refit_or_poison_next_success(self):
         shell = self.everyday()
@@ -426,33 +454,34 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell.controller.fit_failure = "The replacement failed its checks."
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "failed")
-        self.assertEqual(window.pages["screen"]["message"].text(), shell.controller.fit_failure)
+        self.assertEqual(window.pages["screen"].message.text(), shell.controller.fit_failure)
         self.assertEqual(window.next.text(), "Try again")
-        self.assertTrue(shell.has_mapping())
+        self.assertTrue(shell.controller.has_mapping)
         shell.controller.fit_failure = None
         window.flow.screen_phase = "running"
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "passed")
-        self.assertEqual(window.pages["screen"]["message"].text(), "")
+        self.assertEqual(window.pages["screen"].message.text(), "")
 
     def test_failed_session_survives_until_controller_handles_the_replacement(self):
         shell = self.everyday()
         shell.controller.fit_failure = None
         self.world.detection = {"left": 1, "right": 1}
         self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
-        shell.start_screen_fit()
+        shell.screen_fit.start(shell.controller.fit_scope)
         runtime = shell.controller.runtime
         with runtime.lock:
             runtime.session.stage, runtime.session.message = "failed", "Declined by validation."
-            self.assertEqual(shell.screen_fit_state(), ("failed", "Declined by validation."))
+            self.assertEqual(shell.screen_fit.result(), ("failed", "Declined by validation."))
             self.assertEqual(runtime.session.stage, "failed")
 
     def test_final_capture_shows_all_completed_points_not_the_previous_index(self):
         shell = self.shell(start=False)
         self.addCleanup(shell.quit)
         shell.controller.state["calibration"] = {
-            "stage": "validate", "collection": {"target": [10, 10], "phase": "captured", "completed": 10}}
-        shell._update_stage()
+            "stage": "validate", "message": "",
+            "collection": {"target": [10, 10], "phase": "captured", "completed": 10}}
+        shell.screen_fit.show_progress()
         self.assertEqual(shell.stage.progress, 1.0)
         self.assertIn("10 of 10", shell.stage.detail)
 
@@ -467,7 +496,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         window.next.click()
         self.assertTrue(pump(lambda: shell.setup_window is None, 2))
         settings = shell.open_settings("dot")
-        switch = settings.dynamic["switches"]["show_dot"]
+        switch = settings.body.switches["show_dot"]
         self.assertTrue(switch.isChecked())
         shell.hotkey("toggle_dot")
         self.assertFalse(switch.isChecked())
@@ -481,7 +510,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(shell.flyout.fix.isEnabled())
         self.world.closed = {"left", "right"}
         self.assertTrue(pump(lambda: (shell.controller.dot_status or {}).get("state") == "lost", 4))
-        shell._refresh_status(time.monotonic_ns())
+        shell.refresh_status(time.monotonic_ns())
         self.assertFalse(shell.flyout.fix.isEnabled())
         self.assertEqual(shell.status().title, "Gaze on hold")
         self.assertIsNone(shell.pointer_actions.jump())
@@ -495,10 +524,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell = self.shell()
         self.addCleanup(shell.quit)
         window = shell.setup_window
-        window.pages["connect"]["name"].setText("Test")
+        window.pages["connect"].name.setText("Test")
         self.assertTrue(pump(window.next.isEnabled, 3))
         window.next.click()
-        self.assertTrue(pump(shell.views_ready, 5))
+        self.assertTrue(pump(shell.setup.views_ready, 5))
         window.close()
         self.assertTrue(pump(lambda: shell.controller.runtime is None, 3))
         self.assertTrue(shell.setup_needed)

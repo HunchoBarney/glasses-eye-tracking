@@ -19,7 +19,7 @@ class DeviceUiTests(unittest.TestCase):
         self.window.resize(544, 360)
         self.app.processEvents()
         QTest.keyClick(self.window, rig.Qt.Key.Key_Return)
-        cards = self.window.pages["match"]["cards"]
+        cards = self.window.pages["match"].cards
         self.assertTrue(rig.pump(lambda: self.flow.match_phase == "waiting" and
                                  all(panel.choose.isEnabled() for panel in cards.values()), 6))
         self.app.processEvents()
@@ -32,7 +32,7 @@ class DeviceUiTests(unittest.TestCase):
     def test_appearance_persists_and_dot_controls_keep_their_keyboard_actions(self):
         from PySide6.QtTest import QTest
         from eyetrack_sdk.shell import theme
-        from eyetrack_sdk.shell.settings_window import DotOptions
+        from eyetrack_sdk.shell.settings_pages import DotOptions
         from eyetrack_sdk.shell.widgets import Segmented
         from eyetrack_sdk.wearers import AppSettings
         ui = self.shell.open_settings()

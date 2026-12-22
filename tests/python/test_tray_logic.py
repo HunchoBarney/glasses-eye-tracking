@@ -9,7 +9,7 @@ from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import FaultCode
 from eyetrack_sdk.hotkeys import (DEFAULT_SHORTCUTS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RUN_KEY, RUN_VALUE,
                                   WM_HOTKEY, GlobalHotkeys, StartWithWindows, command_works, parse_shortcut)
-from eyetrack_sdk.status import LOST_AMBER_S, Situation, eye_meters, tray_status
+from eyetrack_sdk.status import LOST_AMBER_S, Situation, tray_status
 from eyetrack_sdk.wearers import DEFAULT_SETTINGS, AppSettings, WearerStore
 
 
@@ -133,7 +133,7 @@ class WearerAndSettingsTests(unittest.TestCase):
     def test_wearers_are_one_file_each_and_a_repeated_name_is_the_same_wearer(self):
         store = WearerStore(self.root / "wearers")
         priya = store.create("  Priya   Raman ")
-        self.assertEqual((priya.id, priya.name, priya.first_name), ("priya-raman", "Priya Raman", "Priya"))
+        self.assertEqual((priya.id, priya.name), ("priya-raman", "Priya Raman"))
         self.assertEqual(store.create("priya raman").id, priya.id)
         other = store.create("Priya-Raman!")
         self.assertEqual(other.id, "priya-raman-2")
@@ -264,12 +264,6 @@ class TrayStatusTests(unittest.TestCase):
         self.assertEqual(self.status(dot_state="parked").title, "Glasses off")
         self.assertEqual(self.status(calibrating=True).title, "Fitting to screen")
         self.assertEqual(self.status(connection="starting").title, "Connecting")
-
-    def test_eye_meters_list_left_first_and_mark_missing_data(self):
-        rows = eye_meters({"right_eye": {"recent_pupil_support": 0.97, "status_state": "tracking"},
-                           "left_eye": {"recent_pupil_support": 0.02, "status_state": "searching"}})
-        self.assertEqual(rows, [("Left eye", 0.02, "danger", "2%"), ("Right eye", 0.97, "success", "97%")])
-        self.assertEqual(eye_meters({})[0], ("Left eye", None, "neutral", "None"))
 
 
 if __name__ == "__main__":

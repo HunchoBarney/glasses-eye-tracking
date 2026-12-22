@@ -32,7 +32,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell = self.everyday()
         for _ in range(3):
             window = shell.open_setup("fit")
-            cards = window.pages["fit"]["cards"].values()
+            cards = window.pages["fit"].cards.values()
             self.assertTrue(rig.pump(lambda: all(card.view.image for card in cards), 4))
             destroyed = []
             window.destroyed.connect(lambda: destroyed.append(True))
@@ -60,7 +60,7 @@ class ShellRecoveryTests(unittest.TestCase):
 
         with (patch("eyetrack_sdk.camera_settings.os.replace", side_effect=profile_is_read_only),
               self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaises(OSError) as failure):
-            shell.begin(new_pair, self.wearer.name)
+            shell.setup.begin(new_pair, self.wearer.name)
         self.assertEqual([path.read_bytes() for path in files if path.exists()], before)
         self.assertNotIn(str(files[0]), str(failure.exception), "the setup page shows this sentence")
 
@@ -73,8 +73,8 @@ class ShellRecoveryTests(unittest.TestCase):
         self.addCleanup(shell.quit)
         shell.camera_settings.set_mode("fast")
         cameras = {camera.device_id: camera for camera in self.world.cameras()}
-        shell.begin(CameraPlan(tuple(cameras[device] for device in EYE_DEVICES)), self.wearer.name)
-        reopened = CameraSettings(shell.profile_path, self.world.cameras, read_connection=self.world.connection)
+        shell.setup.begin(CameraPlan(tuple(cameras[device] for device in EYE_DEVICES)), self.wearer.name)
+        reopened = CameraSettings(shell.cameras.profile, self.world.cameras, read_connection=self.world.connection)
         self.assertEqual(reopened.eye_mode, "fast")
         self.assertIsNone(reopened.saved.get("confirmation"))
         self.assertFalse(reopened.begin_session()[2])
@@ -151,8 +151,8 @@ class ShellRecoveryTests(unittest.TestCase):
         shell.controller.fit_suspect = True
         window.tick(now + 3_000_000_000)
         self.assertFalse(window.flow.successful)
-        self.assertNotEqual(shell.screen_fit_state()[0], "passed")
-        self.assertIn("may have moved", window.pages["screen"]["message"].text())
+        self.assertNotEqual(shell.screen_fit.result()[0], "passed")
+        self.assertIn("may have moved", window.pages["screen"].message.text())
         self.assertFalse(shell.can_point())
         self.assertFalse(shell.stage.active)
 
@@ -173,8 +173,8 @@ class ShellRecoveryTests(unittest.TestCase):
                 self.assertEqual(shell.status().title, title)
                 shell.open_setup("fit")
                 page = shell.setup_window.pages["fit"]
-                rig.pump(lambda: page["lead"].text() == lead, 2)
-                self.assertEqual(page["lead"].text(), lead)
+                rig.pump(lambda: page.lead.text() == lead, 2)
+                self.assertEqual(page.lead.text(), lead)
                 shell.quit()
 
     def test_a_notification_is_tall_enough_for_wrapped_text(self):
@@ -208,9 +208,9 @@ class ShellRecoveryTests(unittest.TestCase):
                                  shell.setup_window.flow.match_phase == "waiting", 6))
         self.assertFalse(shell.toast.isVisible())
         self.assertFalse(shell.can_point())
-        self.assertIn("saved fit", shell.setup_window.pages["match"]["message"].text())
+        self.assertIn("saved fit", shell.setup_window.pages["match"].message.text())
         shell.setup_window.close()
-        shell._prompt_for_match()
+        shell._prompt_for_setup()
         self.assertIsNone(shell.setup_window)
         shell.reveal()
         self.assertEqual(shell.setup_window.flow.step, "match")
@@ -222,15 +222,15 @@ class ShellRecoveryTests(unittest.TestCase):
         self.assertTrue(rig.pump(lambda: "left eye" in window.note.text(), 6))
         self.assertFalse(window.next.isEnabled())
         window.review.click()
-        self.assertTrue(window.reviewing)
-        self.assertEqual(window.stack.currentWidget(), window.pages["fit"]["page"])
+        self.assertTrue(window.flow.reviewing)
+        self.assertEqual(window.stack.currentWidget(), window.pages["fit"])
         self.assertFalse(shell.stage.active)
         self.world.detection["left"] = 1
         self.assertTrue(rig.pump(window.next.isEnabled, 6))
         window.review.click()
-        self.assertEqual(window.stack.currentWidget(), window.pages["screen"]["page"])
+        self.assertEqual(window.stack.currentWidget(), window.pages["screen"])
         self.assertFalse(shell.stage.active)
-        self.assertTrue(all(c.view.view is None for c in window.pages["fit"]["cards"].values()))
+        self.assertTrue(all(c.view.view is None for c in window.pages["fit"].cards.values()))
 
     def test_refused_start_keeps_the_setup_window_in_front(self):
         from eyetrack_sdk.app_controller import CommandError
@@ -243,7 +243,7 @@ class ShellRecoveryTests(unittest.TestCase):
             open_stage.assert_not_called()
         self.assertTrue(window.isVisible())
         self.assertEqual(window.flow.screen_phase, "failed")
-        self.assertIn("Need fresh tracking", window.pages["screen"]["message"].text())
+        self.assertIn("Need fresh tracking", window.pages["screen"].message.text())
 
     def test_quick_check_is_opt_in_and_failure_needs_an_explicit_full_fit(self):
         from PySide6.QtTest import QTest
@@ -254,30 +254,30 @@ class ShellRecoveryTests(unittest.TestCase):
         plan = FitPlan(targets=10, seconds=33, check_targets=5, check_seconds=18)
         with patch.object(controller, "fit_plan", return_value=plan):
             settings = shell.open_settings()
-            settings.dynamic["fit"].click()
+            settings.body.fit.click()
             window = shell.setup_window
             self.assertTrue(rig.pump(window.next.isEnabled, 5), {
-                "confirmed": shell.assignment_confirmed(), "views": shell.views_ready(),
+                "confirmed": shell.setup.assignment_confirmed(), "views": shell.setup.views_ready(),
                 "readiness": controller.state["readiness"], "connection": controller.state["connection"]})
-            self.assertFalse(window.scope.isVisible())
-            self.assertTrue(window.method.isVisible())
+            self.assertFalse(window.options.scope.isVisible())
+            self.assertTrue(window.options.method.isVisible())
             self.assertIn("5 dots", window.note.text())
             self.assertIn("18 seconds", window.note.text())
-            QTest.keyClick(window.method, rig.Qt.Key.Key_Right)
+            QTest.keyClick(window.options.method, rig.Qt.Key.Key_Right)
             self.assertIn("10 dots", window.note.text())
             self.assertFalse(shell.stage.active)
-            QTest.keyClick(window.method, rig.Qt.Key.Key_Left)
+            QTest.keyClick(window.options.method, rig.Qt.Key.Key_Left)
             with (patch.object(controller, "start_screen_fit") as start,
-                  patch.object(shell, "has_mapping", return_value=False),
-                  patch.object(shell, "screen_fit_state", return_value=("running", None))):
+                  patch.object(shell.setup, "has_mapping", return_value=False),
+                  patch.object(shell.screen_fit, "result", return_value=("running", None))):
                 window.next.click()
                 start.assert_called_once_with("main", check=True)
             controller._full_retry = controller.fit_suspect = True
-            with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
+            with patch.object(shell.screen_fit, "result", return_value=("failed", "Check failed")):
                 shell.stage.close()
                 window.tick(time.monotonic_ns())
-            self.assertFalse(window.quick_check)
-            self.assertFalse(window.method.isVisible())
+            self.assertFalse(window.options.quick_check)
+            self.assertFalse(window.options.method.isVisible())
             self.assertEqual(window.next.text(), "Start full fit")
             self.assertFalse(shell.stage.active)
             self.assertFalse(shell.can_point())
@@ -294,7 +294,7 @@ class ShellRecoveryTests(unittest.TestCase):
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
               patch.object(controller, "use_saved_fit", side_effect=CommandError("Connection changed")) as switch):
             window = shell.open_setup("screen")
-            QTest.keyClick(window.scope, rig.Qt.Key.Key_Right)
+            QTest.keyClick(window.options.scope, rig.Qt.Key.Key_Right)
             self.assertEqual(window.next.text(), "Use saved fit")
             self.assertIn("Main screen only", window.note.text())
             window.tick(time.monotonic_ns())
@@ -303,8 +303,8 @@ class ShellRecoveryTests(unittest.TestCase):
             window.next.click()
             switch.assert_called_once_with("all")
             self.assertIs(shell.setup_window, window)
-            self.assertIn("Connection changed", window.pages["screen"]["message"].text())
-            self.assertFalse(window.using_saved)
+            self.assertIn("Connection changed", window.pages["screen"].message.text())
+            self.assertFalse(window.options.using_saved)
             self.assertFalse(shell.stage.active)
 
 
@@ -322,14 +322,14 @@ class ScopeTests(unittest.TestCase):
         self.window.resize(544, 360)
         self.window.tick(time.monotonic_ns())
         self.app.processEvents()
-        self.assertTrue(self.window.scope.isVisible())
+        self.assertTrue(self.window.options.scope.isVisible())
         self.assertIn("10 dots", self.window.note.text())
         self.assertEqual(self.window.scroll.horizontalScrollBar().maximum(), 0)
-        QTest.keyClick(self.window.scope, rig.Qt.Key.Key_Right)
+        QTest.keyClick(self.window.options.scope, rig.Qt.Key.Key_Right)
         self.assertIn("21 dots", self.window.note.text())
         self.assertIn(f"{controller.fit_plan('all').seconds} seconds", self.window.note.text())
         self.assertIsNone(controller.runtime)
-        QTest.keyClick(self.window.scope, rig.Qt.Key.Key_Return)
+        QTest.keyClick(self.window.options.scope, rig.Qt.Key.Key_Return)
         self.assertEqual(self.flow.step, "match")
-        self.assertEqual(self.window.fit_scope, "all")
+        self.assertEqual(self.window.options.fit_scope, "all")
         self.assertFalse(shell.stage.active)

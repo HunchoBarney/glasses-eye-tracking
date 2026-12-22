@@ -199,7 +199,7 @@ class FakeEnv:
         self.calls.append("confirm")
         self.confirmed = True
 
-    def start_screen_fit(self):
+    def start_screen_fit(self, scope, check):
         self.calls.append("screen")
 
     def screen_fit_state(self):
@@ -323,7 +323,7 @@ class SetupFlowTests(unittest.TestCase):
         flow = SetupFlow(self.env, mode="fit")
         self.assertEqual(flow.steps, ("fit",))
         flow = SetupFlow(self.env, mode="screen")
-        flow.skip_screen_fit()
+        flow.finish()
         self.assertTrue(flow.finished)
         self.assertEqual(self.env.calls[-1], "finish")
 

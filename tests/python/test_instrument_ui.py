@@ -14,18 +14,18 @@ class InstrumentTests(unittest.TestCase):
         setup.GuidedSetupTests.setUp(self)
         window = self.window
         self.app.processEvents()
-        name = window.pages["connect"]["name"]
+        name = window.pages["connect"].name
         self.assertFalse(name.isVisible())
         self.assertIsNone(self.shell.controller.runtime)
         QTest.keyClick(window.focusWidget(), rig.Qt.Key.Key_Return)
         self.assertEqual(self.flow.step, "match")
-        self.assertEqual(self.shell.current_wearer().name, "Wearer 1")
+        self.assertEqual(self.shell.wearers.current().name, "Wearer 1")
 
     def test_cancelling_name_returns_to_automatic_naming(self):
         from PySide6.QtTest import QTest
         setup.GuidedSetupTests.setUp(self)
         self.app.processEvents()
-        name = self.window.pages["connect"]["name"]
+        name = self.window.pages["connect"].name
         self.window.rename.click()
         self.assertTrue(name.hasFocus())
         QTest.keyClicks(name, "Sam")

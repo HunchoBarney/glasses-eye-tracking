@@ -7,7 +7,7 @@ problem, and the fix that solves it moves to the top of the flyout.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
 
 from .errors import FaultCode
@@ -15,6 +15,7 @@ from .errors import FaultCode
 # A loss this long gets its own message and a fix.
 LOST_AMBER_S = 5.0
 SIDE = {"right_eye": "Right", "left_eye": "Left"}
+MODE_LABELS = {"fast": "Fast", "detail": "Wide"}
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,8 @@ class Status:
     action: str | None = None
     """The command that fixes it, for TrayApp.do."""
     action_label: str | None = None
+    tracking: bool = False
+    """The dot follows the eyes, or did a moment ago."""
 
 
 RECONNECT = "reconnect", "Reconnect now"
@@ -75,10 +78,7 @@ CAMERA_FAULTS = {
 
 def tray_status(now: Situation) -> Status:
     """The first thing that stands between the wearer and a working dot, or how tracking is going."""
-    status = _before_cameras(now) or _cameras(now) or _fit(now) or _head_movement(now) or _gaze(now)
-    if status.title == "Tracking" and now.coverage:
-        return replace(status, detail=f"{status.detail} · {now.coverage}")
-    return status
+    return _before_cameras(now) or _cameras(now) or _fit(now) or _head_movement(now) or _gaze(now)
 
 
 def _before_cameras(now: Situation) -> Status | None:
@@ -141,8 +141,8 @@ def _gaze(now: Situation) -> Status:
     if now.dot_state == "lost":
         if now.lost_for_s >= LOST_AMBER_S:
             return Status("Can't see your eyes", "warning", "The dot is holding its last position", *CHECK_VIEWS)
-        return Status("Tracking" if now.can_point else "Gaze on hold", "warning",
-                      "No current gaze · holding the last position")
+        detail = "No current gaze · holding the last position"
+        return _tracking(now, "warning", detail) if now.can_point else Status("Gaze on hold", "warning", detail)
     if now.dot_state == "blink":
         return Status("Blink", "success" if now.can_point else "neutral", "Holding the last position")
     if now.dot_state == "uncertain":
@@ -156,7 +156,13 @@ def _gaze(now: Situation) -> Status:
     detail = _tracking_detail(now)
     if detail is None:
         return Status("Starting", "neutral", "Waiting for the first gaze estimate")
-    return Status("Tracking", "success", detail)
+    return _tracking(now, "success", detail)
+
+
+def _tracking(now: Situation, color: Literal["success", "warning"], detail: str) -> Status:
+    if now.coverage:
+        detail = f"{detail} · {now.coverage}"
+    return Status("Tracking", color, detail, tracking=True)
 
 
 def _tracking_detail(now: Situation) -> str | None:
@@ -171,18 +177,3 @@ def _tracking_detail(now: Situation) -> str | None:
         hidden = "right" if now.one_eye == "left_eye" else "left"
         return f"{SIDE[now.one_eye]} eye only, {hidden} eye hidden"
     return "Both eyes" if now.dot_state == "tracking" else None
-
-
-def eye_meters(cameras):
-    """(label, fraction or None, color, value text) per eye, left first like the views."""
-    rows = []
-    for role in ("left_eye", "right_eye"):
-        row = cameras.get(role) or {}
-        support = row.get("recent_pupil_support")
-        state = row.get("status_state")
-        if not isinstance(support, (int, float)):
-            rows.append((f"{SIDE[role]} eye", None, "neutral", "None"))
-            continue
-        color = "success" if state == "tracking" else "warning" if support > 0.05 else "danger"
-        rows.append((f"{SIDE[role]} eye", float(support), color, f"{round(support * 100)}%"))
-    return rows

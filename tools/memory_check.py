@@ -77,14 +77,14 @@ class SimulatedApp:
 
     def __init__(self, data: Path, meter: Meter, *, first_run: bool) -> None:
         from eyetrack_sdk import capture, sim
-        from eyetrack_sdk.shell import app
+        from eyetrack_sdk.shell import app, cameras
         from eyetrack_sdk.vision import configure_workers
         from PySide6.QtWidgets import QApplication
 
         configure_workers()
         capture.CameraCapture.__init__ = capture.CaptureApi.cameras = refuse
-        app.connection_stamp = app.win32_displays = refuse
-        library = app.find_library()
+        cameras.connection_stamp = app.win32_displays = refuse
+        library = cameras.find_library()
         if not library:
             raise RuntimeError("Set EYETRACK_LIBRARY to the Release SDK DLL")
         meter.report("shell imports")
@@ -129,7 +129,7 @@ class SimulatedApp:
         self.until(lambda: time.perf_counter() >= end, seconds + 2)
 
     def tracking(self) -> bool:
-        return self.shell.overlay.visible and self.shell.has_mapping() and self.shell.can_point()
+        return self.shell.overlay.visible and self.shell.controller.has_mapping and self.shell.can_point()
 
 
 def match_eyes(app: SimulatedApp) -> None:
@@ -139,7 +139,7 @@ def match_eyes(app: SimulatedApp) -> None:
     app.wait(1)
     app.meter.report("first run idle")
     window.next.click()
-    cards = window.pages["match"]["cards"]
+    cards = window.pages["match"].cards
     left, right = cards["left_eye"], cards["right_eye"]
     app.until(lambda: all(card.view.view and card.view.view.pupil for card in cards.values()))
     app.meter.report("match")
@@ -147,7 +147,7 @@ def match_eyes(app: SimulatedApp) -> None:
     app.world.closed = {"left"}
     app.until(lambda: left.choose.isEnabled() and not left.view.view.pupil and right.view.view.pupil)
     left.choose.click()
-    app.until(app.shell.assignment_confirmed)
+    app.until(app.shell.setup.assignment_confirmed)
     app.world.closed.clear()
 
 
@@ -216,7 +216,7 @@ def reopen_eye_views(app: SimulatedApp) -> None:
 
     for cycle in range(1, REOPENED_WINDOWS + 1):
         app.shell.open_setup("fit")
-        cards = app.shell.setup_window.pages["fit"]["cards"]
+        cards = app.shell.setup_window.pages["fit"].cards
         app.until(lambda: all(card.view.view for card in cards.values()))
         del cards
         app.shell.setup_window.close()

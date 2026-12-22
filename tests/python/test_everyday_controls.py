@@ -107,31 +107,31 @@ class EverydayTests(unittest.TestCase):
         settings = shell.open_settings("wearers")
         setup = shell.open_setup(new_wearer=True)
         with self.assertRaisesRegex(ValueError, "saved"):
-            shell.wearer_name("  priya  RAMAN  ")
+            shell.wearers.check_name("  priya  RAMAN  ")
         self.assertTrue(rig.pump(lambda: setup.flow.plan is not None, 3))
-        shell.begin(setup.flow.plan, "Sam")
+        shell.setup.begin(setup.flow.plan, "Sam")
         self.assertFalse(shell.can_point())
-        self.assertEqual(shell.current_wearer().id, self.wearer.id)
-        self.assertEqual(len(shell.wearer_list()), 1)
+        self.assertEqual(shell.wearers.current().id, self.wearer.id)
+        self.assertEqual(len(shell.wearers.saved.list()), 1)
         setup.close()
         self.assertTrue(rig.pump(shell.can_point, 4))
         self.assertEqual(shell.controller.runtime_id, session)
-        self.assertEqual([w.id for w in shell.wearer_list()], [self.wearer.id])
+        self.assertEqual([w.id for w in shell.wearers.saved.list()], [self.wearer.id])
         self.assertEqual(settings.identity.text(), self.wearer.name)
 
     def test_delete_active_does_not_assume_remaining_person_is_wearing_it(self):
         shell = self.everyday()
-        other = shell.wearers.create("Sam")
-        shell.delete_wearer(self.wearer.id)
+        other = shell.wearers.saved.create("Sam")
+        shell.wearers.delete(self.wearer.id)
         self.assertTrue(rig.pump(lambda: shell.controller.stopped, 4))
-        self.assertIsNone(shell.current_wearer())
+        self.assertIsNone(shell.wearers.current())
         self.assertEqual(shell.status().action, "wearers")
-        self.assertEqual(shell.wearer_list()[0].id, other.id)
+        self.assertEqual(shell.wearers.saved.list()[0].id, other.id)
         self.assertFalse(shell.can_point())
         shell.quit()
         again = self.shell()
         self.addCleanup(again.quit)
-        self.assertIsNone(again.current_wearer())
+        self.assertIsNone(again.wearers.current())
         self.assertEqual(again.settings_window.page, "wearers")
         self.assertIsNone(again.controller.runtime)
 
@@ -143,14 +143,14 @@ class EverydayTests(unittest.TestCase):
         for reason, fault in broken.items():
             with self.subTest(reason):
                 with fault, self.assertRaises(OSError):
-                    shell.delete_wearer(self.wearer.id)
+                    shell.wearers.delete(self.wearer.id)
                 self.assertTrue(self.wearer.store.path.is_file())
                 self.assertEqual(AppSettings(shell.settings.path)["wearer"], self.wearer.id)
-                self.assertEqual((shell.settings["wearer"], shell.selected_name), (self.wearer.id, self.wearer.name))
+                self.assertEqual((shell.settings["wearer"], shell.wearers.name), (self.wearer.id, self.wearer.name))
                 self.assertTrue(rig.pump(shell.can_point, 3))
-        shell.delete_wearer(self.wearer.id)
+        shell.wearers.delete(self.wearer.id)
         self.assertFalse(self.wearer.store.path.exists())
-        self.assertIsNone(shell.selected_name)
+        self.assertIsNone(shell.wearers.name)
         self.assertEqual(AppSettings(shell.settings.path)["wearer"], "")
 
     def test_a_delete_that_could_not_be_undone_is_finished_by_a_second_try(self):
@@ -167,10 +167,10 @@ class EverydayTests(unittest.TestCase):
         with (patch("eyetrack_sdk.wearers.write_json", save_once),
               patch("eyetrack_sdk.calibration_store.CalibrationStore.delete", side_effect=PermissionError("in use")),
               self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaisesRegex(OSError, "in use")):
-            shell.delete_wearer(self.wearer.id)
-        shell.delete_wearer(self.wearer.id)
+            shell.wearers.delete(self.wearer.id)
+        shell.wearers.delete(self.wearer.id)
         self.assertFalse(self.wearer.store.path.exists())
-        self.assertIsNone(shell.selected_name)
+        self.assertIsNone(shell.wearers.name)
 
     def test_resume_does_not_claim_to_connect_while_setup_is_needed(self):
         shell = self.shell(start=False)
@@ -187,70 +187,71 @@ class EverydayTests(unittest.TestCase):
         from test_tray_logic import FakeRegistry
         from eyetrack_sdk.hotkeys import StartWithWindows
         from eyetrack_sdk.shell.app import TrayApp
+        from eyetrack_sdk.shell.preferences import Preferences, start_command
         login = StartWithWindows(FakeRegistry())
         gone = self.data / "moved away"
         login.set(True, f'"{gone / "pythonw.exe"}" "{gone / "tools/eyetrack.pyw"}"')
-        with patch.object(TrayApp, "login_available", return_value=True):
+        with patch.object(Preferences, "login_available", return_value=True):
             shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
             self.addCleanup(shell.quit)
             self.assertFalse(shell.settings["start_at_login"])
-            switch = shell.open_settings("general").dynamic["login"]
+            switch = shell.open_settings("general").body.login
             self.assertFalse(switch.isChecked())
             switch.click()
-            self.assertEqual(login.command(), shell.start_command())
+            self.assertEqual(login.command(), start_command())
             self.assertTrue(switch.isChecked())
 
     def test_mode_mismatch_offers_restore_and_refreshes_open_settings(self):
         shell = self.everyday()
         ui = shell.open_settings("cameras")
-        shell.set_eye_mode("fast")
+        shell.camera_mode.use("fast")
         self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
         ui.refresh()
-        self.assertEqual(ui.dynamic["mode"].currentData(), "fast")
-        self.assertIn("Wide", ui.dynamic["recover"].text())
+        self.assertEqual(ui.body.mode.currentData(), "fast")
+        self.assertIn("Wide", ui.body.recover.text())
         self.assertFalse(shell.can_point())
-        ui.dynamic["recover"].click()
+        ui.body.recover.click()
         self.assertTrue(rig.pump(shell.can_point, 6))
         ui.refresh()
-        self.assertEqual(ui.dynamic["mode"].currentData(), "detail")
+        self.assertEqual(ui.body.mode.currentData(), "detail")
         shell.hotkey("pause")
         ui.refresh()
-        self.assertFalse(ui.dynamic["mode"].isEnabled())
+        self.assertFalse(ui.body.mode.isEnabled())
 
     def test_mode_recovery_only_probes_a_trusted_otherwise_identical_fit(self):
         shell = self.everyday()
         store = shell.controller.calibration_store
         fingerprint, mapping = store.load()
-        shell.set_eye_mode("fast")
+        shell.camera_mode.use("fast")
         self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
         self.assertIsNone(shell.setup_window)
         before = store.load(), store.offset()
-        self.assertEqual(shell.saved_mode(), "detail")
+        self.assertEqual(shell.camera_mode.saved(), "detail")
         self.assertEqual((store.load(), store.offset()), before)
-        self.assertFalse(shell.has_mapping())
-        writer = shell.wearers.store(self.wearer.id)
+        self.assertFalse(shell.controller.has_mapping)
+        writer = shell.wearers.saved.store(self.wearer.id)
         writer.save(fingerprint, {**mapping, "training": []})
-        self.assertIsNone(shell.saved_mode())
+        self.assertIsNone(shell.camera_mode.saved())
         writer.save({**fingerprint, "displays": []}, mapping)
-        self.assertIsNone(shell.saved_mode())
+        self.assertIsNone(shell.camera_mode.saved())
         if hasattr(writer, "quarantine"):
             writer.save(fingerprint, mapping)
             writer.save({**fingerprint, "detector": "unrelated"}, mapping)
-            self.assertEqual(shell.saved_mode(), "detail")
+            self.assertEqual(shell.camera_mode.saved(), "detail")
             self.assertEqual((store.load(), store.offset()), before)
             writer.quarantine(fingerprint["eyes"])
-            self.assertIsNone(shell.saved_mode())
+            self.assertIsNone(shell.camera_mode.saved())
 
     def test_hidden_is_not_paused_and_report_has_one_private_dot_state(self):
         shell = self.everyday()
         shell.hotkeys.failed["toggle_dot"] = "conflict"
         shell.hotkey("toggle_dot")
         self.assertFalse(shell.overlay.visible)
-        self.assertTrue(shell.has_mapping())
+        self.assertTrue(shell.controller.has_mapping)
         self.assertIsNone(shell.pointer_actions.jump())
         self.assertIsNone(shell.pointer_actions.adjust())
         self.assertEqual(self.pointer.moves, [])
-        report = shell.report_text()
+        report = shell.readings.report()
         self.assertNotIn("Gaze dot: left", report)
         self.assertIn("Gaze dot: hidden by choice", report)
         self.assertNotIn(self.wearer.name, report)
@@ -273,17 +274,17 @@ class EverydayTests(unittest.TestCase):
         self.assertTrue(rig.pump(shell.can_point, 3))
         time.sleep(.105)
         self.assertFalse(shell.can_point())
-        ui.dynamic["motion"].click()
+        ui.body.motion.click()
         first = shell.head_movement.current()
         self.assertTrue(rig.pump(lambda: first.tags is not None, 3))
         shell.head_movement.deadline = 0
         self.assertTrue(rig.pump(lambda: not first.thread.is_alive() and shell.head_movement.alignment is None, 3))
         ui.refresh()
-        self.assertTrue(ui.dynamic["realign"].isVisible())
-        self.assertIn("timed out", ui.dynamic["hint"].text())
+        self.assertTrue(ui.body.realign.isVisible())
+        self.assertIn("timed out", ui.body.hint.text())
         self.assertTrue(shell.overlay.visible)
         self.assertFalse(shell.can_point())
-        ui.dynamic["realign"].click()
+        ui.body.realign.click()
         self.assertIsNotNone(shell.head_movement.alignment)
         self.assertIsNot(shell.head_movement.current(), first)
         self.assertIsNone(shell.pointer_actions.jump())
@@ -305,27 +306,28 @@ class EverydayTests(unittest.TestCase):
         shell.head_movement.deadline = 0
         self.assertTrue(rig.pump(lambda: shell.head_movement.alignment is None, 3))
         self.assertEqual(shell.toast.text.text(), CAMERA_PROBLEM)
-        self.assertEqual(shell.fresh_status().detail, CAMERA_PROBLEM)
+        self.assertEqual(shell.status().detail, CAMERA_PROBLEM)
         shell.open_flyout()
         self.assertIn(CAMERA_PROBLEM, [label.text() for label in shell.flyout.findChildren(QLabel)])
 
     def test_launch_never_changes_login_without_explicit_choice(self):
         from eyetrack_sdk.shell.app import TrayApp
+        from eyetrack_sdk.shell.preferences import Preferences, start_command
         for existing in (None, "old launcher"):
             login = Mock(available=True)
             login.command.return_value = existing
-            with patch.object(TrayApp, "login_available", return_value=True):
+            with patch.object(Preferences, "login_available", return_value=True):
                 shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False)
                 self.addCleanup(shell.quit)
                 self.assertTrue(rig.pump(shell.can_point, 4))
                 login.set.assert_not_called()
                 self.assertEqual(shell.settings["start_at_login"], bool(existing))
                 shell.quit()
-        with patch.object(TrayApp, "login_available", return_value=True):
+        with patch.object(Preferences, "login_available", return_value=True):
             shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
             self.addCleanup(shell.quit)
-            shell.set_setting(start_at_login=True)
-            login.set.assert_called_once_with(True, shell.start_command())
+            shell.preferences.set_start_with_windows(True)
+            login.set.assert_called_once_with(True, start_command())
 
     def test_keyboard_navigation_no_duplicate_switch_and_scrolling_survives_refresh(self):
         from PySide6.QtTest import QTest
