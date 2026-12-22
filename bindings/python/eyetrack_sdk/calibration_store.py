@@ -239,9 +239,10 @@ class CalibrationStore:
         if changed:
             self._write_fits(document, fits)
 
-    def save(self, fingerprint: dict[str, Any], mapping: dict[str, Any]) -> None:
-        """A new mapping is a new baseline, so its offset starts at zero."""
-        fit = dict(fingerprint=fingerprint, mapping=json_safe(mapping), offset=[0.0, 0.0])
+    def save(self, fingerprint: dict[str, Any], mapping: dict[str, Any],
+             offset: tuple[float, float] = (0.0, 0.0)) -> None:
+        """Put a fit first, in place of the one for the same setup. A new fit has no offset yet."""
+        fit = dict(fingerprint=fingerprint, mapping=json_safe(mapping), offset=list(offset))
         self.bind(fingerprint, mapping)
         document = self._document(writing=True)
         others = [item for item in self._records(document) if not same_setup(
