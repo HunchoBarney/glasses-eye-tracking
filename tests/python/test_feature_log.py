@@ -115,6 +115,32 @@ class RecorderTests(Base):
         recorder.close()
         recorder.close()
 
+    def test_a_write_that_fails_halfway_is_logged_once_and_repeats_no_rows(self):
+        class FullDisk:
+            def __init__(self, file):
+                self.file, self.failures = file, 2
+
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+
+            def write(self, data):
+                if self.failures:
+                    self.failures -= 1
+                    self.file.write(data[:len(data) // 2])
+                    raise OSError(28, "No space left on device")
+                return self.file.write(data)
+
+        recorder = FeatureRecorder(self.path, flush_rows=2)
+        recorder._file = FullDisk(recorder._file)
+        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
+            for sequence in range(8):
+                recorder.record("right_eye", sequence=sequence, timestamp=stamp(sequence), source_kind=SourceKind.LIVE,
+                                detector="v9", feature=feature(), confidence=0.5, state="tracking")
+            recorder.close()
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual((recorder.write_errors, recorder.rows_written), (2, 8))
+        self.assertEqual([row["seq"] for row in read_feature_log(self.path).rows], list(range(8)))
+
     def test_close_is_idempotent_final_and_never_overwrites(self):
         recorder = self.write([("right_eye", 1, 10, True, 0.9, None)])
         recorder.close()

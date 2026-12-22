@@ -1,24 +1,30 @@
 """Feature-level record and replay: pupil features as numbers, never pixels.
 
-A log is JSON Lines. The first line is a header (schema version, creation
-time, detector name, per-eye stream info). Every following line is one
-processed eye frame: its timing, the detector's output and the tracker state.
-`FeatureRecorder` only accepts those numeric fields, so no image data can
-reach the file.
+A log is JSON Lines. The first line is a header (schema version, creation time,
+detector name, per-eye image sizes). Every following line is one processed eye
+frame: its timing, the detector's output and the tracker state. FeatureRecorder
+accepts only those fields, so no image data can reach the file.
 """
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
+from . import Orientation
+from .experimental import EyeFeature
 from .samples import ClockDomain, SourceKind, Timestamp
 from .tracking import EyeObservation
+
+log = logging.getLogger(__name__)
 
 SCHEMA = "eyetrack-feature-log"
 SCHEMA_VERSION = 1
@@ -30,15 +36,17 @@ _ROW_FIELDS = {
 }
 _NULLABLE = {"x", "y", "rx", "ry", "angle", "reason"}
 
+Row = dict[str, Any]
 
-def _number(value):
+
+def _number(value: float | None) -> float | None:
     if value is None:
         return None
     value = float(value)
     return value if math.isfinite(value) else None
 
 
-def _check_metadata(value, path="metadata"):
+def _check_metadata(value: object, path: str = "metadata") -> None:
     if value is None or isinstance(value, (bool, int, float, str)):
         return
     if isinstance(value, dict):
@@ -55,10 +63,14 @@ def _check_metadata(value, path="metadata"):
 
 
 class FeatureRecorder:
-    """Thread-safe, bounded, flush-on-interval JSON Lines writer. `record` and
-    `close` never raise; failures are counted in `write_errors`."""
+    """A thread-safe log writer that can never disturb eye tracking.
 
-    def __init__(self, path, metadata=None, *, flush_rows=256, flush_seconds=1.0, max_buffered=10_000):
+    Rows wait in a bounded buffer and are written in batches. record and close
+    do not raise: a failure is counted in write_errors, and the first is logged.
+    """
+
+    def __init__(self, path: str | Path, metadata: dict[str, Any] | None = None, *, flush_rows: int = 256,
+                 flush_seconds: float = 1.0, max_buffered: int = 10_000) -> None:
         metadata = dict(metadata or {})
         _check_metadata(metadata)
         if flush_rows < 1 or max_buffered < flush_rows:
@@ -66,33 +78,31 @@ class FeatureRecorder:
         streams = metadata.pop("streams", {})
         if not isinstance(streams, dict):
             raise ValueError("Feature log streams must be a dictionary")
-        self._streams = dict(streams)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = self.path.open("x", encoding="utf-8", newline="\n")
-        self._metadata = metadata
+        # Unbuffered, so that a failed write leaves nothing behind to be written twice.
+        self._file = self.path.open("xb", buffering=0)
+        self.created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._metadata, self._streams = metadata, dict(streams)
         self._detector = metadata.get("detector")
-        self._lock = threading.Lock()
-        self._buffer, self._header_written, self._closed = [], False, False
         self._flush_rows, self._flush_seconds, self._max_buffered = flush_rows, flush_seconds, max_buffered
+        self._lock = threading.Lock()
+        self._buffer: list[str] = []
+        self._header_written = self._closed = False
         self._last_flush = time.monotonic()
         self.write_errors = self.dropped_rows = self.rows_written = 0
-        self.created = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    def set_stream(self, role, *, width, height, orientation, camera_role=None):
+    def set_stream(self, role: str, *, width: int, height: int, orientation: Orientation,
+                   camera_role: str | None = None) -> None:
         """Describe an eye stream (presentation-oriented size). Call before the first row."""
         with self._lock:
             self._streams[role] = {"width": int(width), "height": int(height),
                                    "orientation": str(getattr(orientation, "name", orientation)),
                                    "camera_role": camera_role or role}
 
-    def _header(self):
-        return {"schema": SCHEMA, "version": SCHEMA_VERSION, "created": self.created,
-                "detector": self._detector, **self._metadata, "streams": self._streams}
-
-    def record(self, role, *, sequence, timestamp, source_kind, detector, feature, confidence,
-               state, reason=None):
-        """Append one frame. `feature` supplies valid/x/y/radius_x/radius_y/angle_radians."""
+    def record(self, role: str, *, sequence: int, timestamp: Timestamp, source_kind: SourceKind, detector: str,
+               feature: EyeFeature, confidence: float, state: str, reason: str | None = None) -> bool:
+        """Append one frame. False if the row was refused or the log is closed."""
         try:
             row = {
                 "role": str(role), "seq": int(sequence), "t_ns": int(timestamp.value_ns),
@@ -105,85 +115,95 @@ class FeatureRecorder:
             }
             if row["valid"] and (row["x"] is None or row["y"] is None):
                 raise ValueError("Missing pupil position")
-            line = json.dumps(row, separators=(",", ":"), allow_nan=False)
-        except Exception:
+        except (AttributeError, TypeError, ValueError, OverflowError):
             with self._lock:
-                self.write_errors += 1
+                self._count_error("A frame could not be recorded in the feature log")
             return False
         with self._lock:
             if self._closed:
                 return False
             if self._detector is None:
                 self._detector = row["detector"]
-            self._buffer.append(line)
-            if len(self._buffer) > self._max_buffered:
-                overflow = len(self._buffer) - self._max_buffered
+            self._buffer.append(json.dumps(row, separators=(",", ":"), allow_nan=False))
+            overflow = len(self._buffer) - self._max_buffered
+            if overflow > 0:
                 del self._buffer[:overflow]
                 self.dropped_rows += overflow
             if (len(self._buffer) >= self._flush_rows or
                     time.monotonic() - self._last_flush >= self._flush_seconds):
-                self._flush_locked()
+                self._write_buffer()
         return True
 
-    def _flush_locked(self):
+    def flush(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._write_buffer()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._write_buffer()
+            self._closed = True
+            self._file.close()
+
+    def __enter__(self) -> FeatureRecorder:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    # Called with the lock held.
+
+    def _write_buffer(self) -> None:
+        """Write everything waiting. On failure it keeps waiting for the next attempt."""
         self._last_flush = time.monotonic()
+        lines = self._buffer if self._header_written else [self._header(), *self._buffer]
+        if not lines:
+            return
         try:
-            lines = [] if self._header_written else [json.dumps(self._header(), separators=(",", ":"))]
-            lines.extend(self._buffer)
-            if lines:
-                self._file.write("\n".join(lines) + "\n")
-                self._file.flush()
-        except Exception:
-            self.write_errors += 1
+            self._append(("\n".join(lines) + "\n").encode("utf-8"))
+        except (OSError, ValueError):  # ValueError: the file was closed underneath us.
+            self._count_error("The feature log could not be written")
             return
         self._header_written = True
         self.rows_written += len(self._buffer)
         self._buffer.clear()
 
-    def flush(self):
-        with self._lock:
-            if not self._closed:
-                self._flush_locked()
+    def _append(self, data: bytes) -> None:
+        """All of it or none, so that trying again cannot repeat or split a row."""
+        start = self._file.tell()
+        try:
+            if self._file.write(data) != len(data):
+                raise OSError("The disk took only part of the data")
+        except OSError:
+            self._file.seek(start)
+            self._file.truncate()
+            raise
 
-    def close(self):
-        with self._lock:
-            if self._closed:
-                return
-            self._flush_locked()
-            self._closed = True
-            try:
-                self._file.close()
-            except Exception:
-                self.write_errors += 1
+    def _header(self) -> str:
+        return json.dumps({"schema": SCHEMA, "version": SCHEMA_VERSION, "created": self.created,
+                           "detector": self._detector, **self._metadata, "streams": self._streams},
+                          separators=(",", ":"))
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
+    def _count_error(self, message: str) -> None:
+        self.write_errors += 1
+        if self.write_errors == 1:  # Up to 240 rows arrive per second; one trace says enough.
+            log.warning(message, exc_info=True)
 
 
 @dataclass(frozen=True)
 class FeatureLog:
-    header: dict
-    rows: list
+    header: dict[str, Any]
+    rows: list[Row]
     truncated: bool = False
 
 
-def _validate_row(row, line_number):
+def _validate_row(row: Row, line_number: int) -> None:
     if not isinstance(row, dict) or set(row) != set(_ROW_FIELDS):
         raise ValueError(f"Feature log line {line_number} has unexpected fields")
     for name, kind in _ROW_FIELDS.items():
-        value = row[name]
-        if value is None and name in _NULLABLE:
-            continue
-        if kind is float:
-            ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-        elif kind is int:
-            ok = isinstance(value, int) and not isinstance(value, bool)
-        else:
-            ok = isinstance(value, kind)
-        if not ok:
+        if not _has_kind(row[name], kind) and not (row[name] is None and name in _NULLABLE):
             raise ValueError(f"Feature log line {line_number}: invalid {name}")
     if row["role"] not in ROLES:
         raise ValueError(f"Feature log line {line_number}: unknown role {row['role']!r}")
@@ -191,93 +211,101 @@ def _validate_row(row, line_number):
         raise ValueError(f"Feature log line {line_number}: missing pupil position")
 
 
-def read_feature_log(path):
+def _has_kind(value: object, kind: type) -> bool:
+    if isinstance(value, bool):  # Python counts True as an int; the log does not.
+        return kind is bool
+    if kind is float:
+        return isinstance(value, (int, float)) and math.isfinite(value)
+    return isinstance(value, kind)
+
+
+def read_feature_log(path: str | Path) -> FeatureLog:
     """Read and validate a log. A truncated last line (crash mid-write) is tolerated."""
-    with Path(path).open("r", encoding="utf-8") as source:
-        lines = [line for line in source.read().split("\n") if line.strip()]
+    lines = [line for line in Path(path).read_text(encoding="utf-8").split("\n") if line.strip()]
     if not lines:
         raise ValueError("Feature log is empty")
+    header = _read_header(lines[0])
+    rows = []
+    for number, line in enumerate(lines[1:], 2):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as error:
+            if number == len(lines):
+                return FeatureLog(header, rows, truncated=True)
+            raise ValueError(f"Feature log line {number} is not valid JSON") from error
+        _validate_row(row, number)
+        rows.append(row)
+    return FeatureLog(header, rows)
+
+
+def _read_header(line: str) -> dict[str, Any]:
     try:
-        header = json.loads(lines[0])
+        header = json.loads(line)
     except json.JSONDecodeError as error:
         raise ValueError("Feature log header is not valid JSON") from error
     if not isinstance(header, dict) or header.get("schema") != SCHEMA:
         raise ValueError("Not an EyeTrack feature log")
     if header.get("version") != SCHEMA_VERSION:
         raise ValueError(f"Unsupported feature log version {header.get('version')!r}")
-    rows, truncated = [], False
-    for number, line in enumerate(lines[1:], 2):
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError as error:
-            if number == len(lines):
-                truncated = True
-                break
-            raise ValueError(f"Feature log line {number} is not valid JSON") from error
-        _validate_row(row, number)
-        rows.append(row)
-    return FeatureLog(header, rows, truncated)
+    return header
 
 
-def replay_observations(path):
+def replay_observations(path: str | Path) -> Iterator[tuple[str, EyeObservation]]:
     """Yield (role, EyeObservation) in timestamp order with REPLAY provenance."""
-    log = read_feature_log(path)
-    streams = log.header.get("streams", {})
+    recorded = read_feature_log(path)
+    streams = recorded.header.get("streams", {})
     if not isinstance(streams, dict):
         raise ValueError("Feature log streams must be a dictionary")
-    for row in sorted(log.rows, key=lambda item: item["t_ns"]):
-        point = None
-        if row["valid"]:
-            stream = streams.get(row["role"])
-            if not isinstance(stream, dict) or any(
-                    type(stream.get(key)) is not int or stream[key] < 2 for key in ("width", "height")):
-                raise ValueError(f"Feature log has no image size for {row['role']}")
-            if not (0 <= row["x"] <= stream["width"] - 1 and 0 <= row["y"] <= stream["height"] - 1):
-                raise ValueError(f"Feature log pupil position is outside {row['role']}")
-            point = (row["x"] / (stream["width"] - 1), row["y"] / (stream["height"] - 1))
+    for row in sorted(recorded.rows, key=_time):
         yield row["role"], EyeObservation(
             row["seq"], Timestamp(row["t_ns"], row["clock_id"] or 1, ClockDomain.REPLAY, True),
-            SourceKind.REPLAY, point, row["conf"] if row["valid"] else 0.0)
+            SourceKind.REPLAY, _image_point(row, streams.get(row["role"])) if row["valid"] else None,
+            row["conf"] if row["valid"] else 0.0)
 
 
-def _percentile(values, fraction):
-    if not values:
-        return None
-    position = fraction * (len(values) - 1)
+def _image_point(row: Row, stream: object) -> tuple[float, float]:
+    """The pupil centre as a share of its image."""
+    if not isinstance(stream, dict) or any(
+            type(stream.get(key)) is not int or stream[key] < 2 for key in ("width", "height")):
+        raise ValueError(f"Feature log has no image size for {row['role']}")
+    right, bottom = stream["width"] - 1, stream["height"] - 1
+    if not (0 <= row["x"] <= right and 0 <= row["y"] <= bottom):
+        raise ValueError(f"Feature log pupil position is outside {row['role']}")
+    return row["x"] / right, row["y"] / bottom
+
+
+def _time(row: Row) -> int:
+    return row["t_ns"]
+
+
+def summarize(path: str | Path) -> dict[str, dict[str, Any]]:
+    """What each recorded eye's detection was like over the whole log."""
+    rows = sorted(read_feature_log(path).rows, key=_time)
+    eyes = {role: [row for row in rows if row["role"] == role] for role in ROLES}
+    return {role: _summarize_eye(rows) for role, rows in eyes.items() if rows}
+
+
+def _summarize_eye(rows: list[Row]) -> dict[str, Any]:
+    confidences = sorted(row["conf"] for row in rows)
+    return {
+        "frames": len(rows),
+        "valid_fraction": sum(row["valid"] for row in rows) / len(rows),
+        "confidence": {f"p{int(q * 100)}": _percentile(confidences, q) for q in (0.1, 0.5, 0.9)},
+        "losses": sum(before["valid"] and not after["valid"] for before, after in zip(rows, rows[1:])),
+        "longest_gap_ms": _longest_gap_ns(rows) / 1e6,
+        "duration_s": (_time(rows[-1]) - _time(rows[0])) / 1e9,
+        "reasons": dict(Counter(row["reason"] for row in rows if row["reason"])),
+    }
+
+
+def _longest_gap_ns(rows: list[Row]) -> int:
+    """The longest time without a valid frame, counting the start and end of the log."""
+    marks = [_time(rows[0]), *(_time(row) for row in rows if row["valid"]), _time(rows[-1])]
+    return max(after - before for before, after in zip(marks, marks[1:]))
+
+
+def _percentile(ordered: list[float], fraction: float) -> float:
+    position = fraction * (len(ordered) - 1)
     low = int(position)
-    high = min(low + 1, len(values) - 1)
-    return values[low] + (values[high] - values[low]) * (position - low)
-
-
-def summarize(path):
-    """Per-eye frames, valid fraction, confidence percentiles over all frames,
-    valid-to-invalid losses, longest stretch without a valid frame (ms) and reasons."""
-    log = read_feature_log(path)
-    result = {}
-    for role in ROLES:
-        rows = sorted((row for row in log.rows if row["role"] == role), key=lambda item: item["t_ns"])
-        if not rows:
-            continue
-        confidences = sorted(row["conf"] for row in rows)
-        losses = longest = 0
-        anchor, previous_valid = rows[0]["t_ns"], False
-        for row in rows:
-            if row["valid"]:
-                longest = max(longest, row["t_ns"] - anchor)
-                anchor = row["t_ns"]
-            elif previous_valid:
-                losses += 1
-            previous_valid = row["valid"]
-        if not previous_valid:
-            longest = max(longest, rows[-1]["t_ns"] - anchor)
-        valid = sum(row["valid"] for row in rows)
-        result[role] = {
-            "frames": len(rows),
-            "valid_fraction": valid / len(rows),
-            "confidence": {f"p{int(q * 100)}": _percentile(confidences, q) for q in (0.1, 0.5, 0.9)},
-            "losses": losses,
-            "longest_gap_ms": longest / 1e6,
-            "duration_s": (rows[-1]["t_ns"] - rows[0]["t_ns"]) / 1e9,
-            "reasons": dict(Counter(row["reason"] for row in rows if row["reason"])),
-        }
-    return result
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
