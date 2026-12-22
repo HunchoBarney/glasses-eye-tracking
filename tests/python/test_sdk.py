@@ -357,6 +357,16 @@ class CameraAssignmentTests(unittest.TestCase):
         self.settings.state_path.unlink()
         self.assertFalse(self.settings.begin_session(refresh=False)[2])
 
+    def test_unusable_camera_preferences_only_cost_the_mode_and_the_confirmation(self):
+        self.confirm()
+        self.settings.set_mode("fast")
+        for contents in ("{broken", "[]", "[" * 20_000, '{"version": 2, "eye_mode": "fast"}', " " * 65537):
+            self.settings.state_path.write_text(contents, encoding="utf-8")
+            with self.subTest(contents=contents[:20]):
+                reopened = self.make_settings()
+                self.assertEqual(reopened.eye_mode, "detail")
+                self.assertFalse(reopened.begin_session()[2])
+
     def test_swap_persists_sources_keeps_mounted_rotations_and_moves_sensor_intrinsics(self):
         self.confirm()
         self.settings.swap_eyes()

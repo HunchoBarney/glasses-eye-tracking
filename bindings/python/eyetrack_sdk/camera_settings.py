@@ -122,7 +122,7 @@ class CameraSettings:
                 payload = source.read(65537)
             saved = json.loads(payload) if len(payload) <= 65536 else {}
             return saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {}
 
     def connections(self, profile):
