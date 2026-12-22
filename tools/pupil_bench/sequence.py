@@ -21,118 +21,179 @@ import os
 import statistics
 import sys
 import time
-from dataclasses import replace
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
-import cv2
 import numpy as np
+from numpy.typing import NDArray
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
 import rig_scene  # noqa: E402
-from eyetrack_sdk import Orientation, PixelFormat, Sdk  # noqa: E402
+from bench import bgr, close_enough, median_and_p95, open_sdk  # noqa: E402
+from eyetrack_sdk import Orientation, PixelFormat  # noqa: E402
 from eyetrack_sdk.capture import CapturedFrame  # noqa: E402
-from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
+from eyetrack_sdk.experimental import EyeFeature, ExperimentalApi  # noqa: E402
 from eyetrack_sdk.pupil_detector import make_detector  # noqa: E402
 from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp  # noqa: E402
 
-SEQUENCES = {
+Frame = tuple[NDArray[np.uint8], rig_scene.Truth]
+
+CAMERA_MOVED = dict(camera_lateral=7, camera_elevation=48, camera_distance=36, camera_roll=-15,
+                    aim_offset=(3.0, -2.0))
+SEQUENCES: dict[str, dict[str, Any]] = {
     "nominal": {},
     "dark_iris": dict(iris_value=38, pupil_value=15),
     "heavy_lashes": dict(upper_lashes=70, lower_lashes=80, lash_scale=1.4),
-    "camera_moved": dict(camera_lateral=7, camera_elevation=48, camera_distance=36, camera_roll=-15,
-                         aim_offset=(3.0, -2.0)),
+    "camera_moved": CAMERA_MOVED,
     "squint": dict(lid_top=11, lid_bottom=17),
     "low_light": dict(exposure=0.5, noise=6, jpeg_quality=70),
-    "arm_shift": {},
+    "arm_shift": {},  # Becomes camera_moved halfway.
 }
 
+# A blink every 120 frames at 30 Hz: half closed, closed for four frames, half open.
+BLINK_EVERY, CLOSED, HALF_CLOSED, HALF_CLOSED_DEG = 120, range(100, 104), (99, 104), 10
+SACCADE_SHARE = 0.6  # Of the way to a new target, covered in a 30th of a second.
+CROP_LEFT, CROP_TOP, CROP_WIDTH, CROP_HEIGHT = 160, 120, 320, 240
 
-def frames(name, count, seed, fps=30):
+
+def frames(name: str, count: int, seed: int, fps: int = 30) -> Iterator[Frame]:
+    """One wearer looking at a new place every second."""
     rng = np.random.default_rng([seed, list(SEQUENCES).index(name)])
     base = replace(rig_scene.Scene(), **SEQUENCES[name])
     yaw, pitch, target, pupil = 0.0, -10.0, (0.0, -10.0), 2.5
+    step = 1 - (1 - SACCADE_SHARE) ** (30 / fps)
     for index in range(count):
         if name == "arm_shift" and index == count // 2:
-            base = replace(base, **SEQUENCES["camera_moved"])
+            base = replace(base, **CAMERA_MOVED)
         if index % fps == 0:
             target = (rng.uniform(-18, 18), rng.uniform(-25, 3))
-        step = 1 - 0.4 ** (30 / fps)
         yaw += step * (target[0] - yaw) + rng.normal(0, 0.15)
         pitch += step * (target[1] - pitch) + rng.normal(0, 0.15)
         pupil = float(np.clip(pupil + rng.normal(0, 0.03), 1.6, 3.6))
-        phase = index * 30 // fps % 120
-        scene = replace(base, yaw=yaw, pitch=pitch, pupil_mm=pupil, closed=100 <= phase < 104,
-                        lid_top=base.lid_top - (10 if phase in (99, 104) else 0))
+        phase = index * 30 // fps % BLINK_EVERY
+        scene = replace(base, yaw=yaw, pitch=pitch, pupil_mm=pupil, closed=phase in CLOSED,
+                        lid_top=base.lid_top - (HALF_CLOSED_DEG if phase in HALF_CLOSED else 0))
         yield rig_scene.render(scene, rng), rig_scene.truth(scene)
 
 
-def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_crop=False, tolerance=None):
-    api = ExperimentalApi(Sdk(library))
+def captured(image: NDArray[np.uint8], index: int, fps: int) -> CapturedFrame:
+    """The image as the right eye camera would deliver it."""
+    height, width = image.shape
+    stamp = Timestamp(1_000_000_000 + index * 1_000_000_000 // fps, 7, ClockDomain.REPLAY, True)
+    metadata = FrameMetadata(1, index + 1, 1, width, height, PixelFormat.BGR24, Orientation.IDENTITY,
+                             CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
+    return CapturedFrame(bgr(image), metadata, width * 3, 0)
+
+
+def eye_tracker(sdk: ExperimentalApi, detector: str) -> PupilTracker:
+    return PupilTracker(sdk, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
+                        detector=make_detector(detector, sdk))
+
+
+def _centre_crop(image: NDArray[np.uint8], truth: rig_scene.Truth) -> Frame:
+    x, y = truth.x - CROP_LEFT, truth.y - CROP_TOP
+    present = truth.present and 0 <= x < CROP_WIDTH and 0 <= y < CROP_HEIGHT
+    return (image[CROP_TOP:CROP_TOP + CROP_HEIGHT, CROP_LEFT:CROP_LEFT + CROP_WIDTH],
+            replace(truth, x=x, y=y, present=present))
+
+
+@dataclass
+class Score:
+    """How one tracker did on one sequence."""
+    fps: int
+    tolerance: float | None  # Pixels, or None to allow for the pupil's size as bench.py does.
+    correct: int = 0
+    wrong: int = 0
+    missed: int = 0
+    present: int = 0
+    absent: int = 0
+    false_positive: int = 0
+    recovery_ms: list[float | None] = field(default_factory=list)
+    errors: list[float] = field(default_factory=list)
+    ms: list[float] = field(default_factory=list)
+    returned: int = 0  # The first frame after the last absence.
+    was_present: bool = False
+
+    def add(self, index: int, feature: EyeFeature, truth: rig_scene.Truth, ms: float) -> None:
+        self.ms.append(ms)
+        if truth.present:
+            self._add_visible(index, feature, truth)
+        else:
+            self.absent += 1
+            self.false_positive += feature.valid
+            self.wrong += feature.valid
+        self.was_present = truth.present
+
+    def _add_visible(self, index: int, feature: EyeFeature, truth: rig_scene.Truth) -> None:
+        self.present += 1
+        if not self.was_present and self.absent:
+            self.returned = index
+            self.recovery_ms.append(None)
+        if not feature.valid:
+            self.missed += 1
+            return
+        error = math.hypot(feature.x - truth.x, feature.y - truth.y)
+        self.errors.append(error)
+        if not (close_enough(error, truth.major) if self.tolerance is None else error <= self.tolerance):
+            self.wrong += 1
+            return
+        self.correct += 1
+        if self.recovery_ms and self.recovery_ms[-1] is None:
+            self.recovery_ms[-1] = round((index - self.returned) * 1000 / self.fps, 2)
+
+    def row(self) -> dict[str, Any]:
+        median, p95 = median_and_p95(self.ms)
+        names = "correct", "wrong", "missed", "present", "false_positive", "recovery_ms", "absent"
+        return {**{name: getattr(self, name) for name in names},
+                "error_median_px": round(statistics.median(self.errors), 2) if self.errors else None,
+                "ms_median": round(median, 2), "ms_p95": round(p95, 2)}
+
+
+def run(library: str, detectors: Iterable[str], names: Iterable[str], count: int, seed: int, fps: int = 30, *,
+        baseline: str | None = None, fast_crop: bool = False,
+        tolerance: float | None = None) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every sequence through every detector, by (sequence, detector)."""
+    api = open_sdk(library)
     builds = {detector: (api, detector) for detector in detectors}
     if baseline:
-        builds["baseline"] = ExperimentalApi(Sdk(baseline)), "v9"
+        builds["baseline"] = open_sdk(baseline), "v9"
     results = {}
     for name in names:
-        trackers = {}
-        for detector_name, (sdk, detector) in builds.items():
-            trackers[detector_name] = PupilTracker(
-                sdk, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
-                detector=make_detector(detector, sdk))
-            results[name, detector_name] = dict(correct=0, wrong=0, missed=0, present=0,
-                                               false_positive=0, ms=[], errors=[], recovery_ms=[])
-        was_present = None
-        order = list(trackers)
+        trackers = {label: eye_tracker(*build) for label, build in builds.items()}
+        scores = {label: Score(fps, tolerance) for label in builds}
+        order = list(builds)
         for index, (image, truth) in enumerate(frames(name, count, seed, fps)):
             if fast_crop:
-                image = image[120:360, 160:480]
-                truth = replace(truth, x=truth.x - 160, y=truth.y - 120,
-                                present=truth.present and 160 <= truth.x < 480 and 120 <= truth.y < 360)
-            height, width = image.shape
-            stamp = Timestamp(1_000_000_000 + index * 1_000_000_000 // fps, 7, ClockDomain.REPLAY, True)
-            metadata = FrameMetadata(1, index + 1, 1, width, height, PixelFormat.BGR24, Orientation.IDENTITY,
-                                     CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
-            frame = CapturedFrame(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR).tobytes(), metadata, width * 3, 0)
-            if truth.present and was_present is False:
-                reopened = index
-                for detector_name in trackers:
-                    results[name, detector_name]["recovery_ms"].append(None)
-            was_present = bool(truth.present)
-            order = order[1:] + order[:1]
-            for detector_name in order:
-                tracker = trackers[detector_name]
-                row = results[name, detector_name]
+                image, truth = _centre_crop(image, truth)
+            frame = captured(image, index, fps)
+            order = order[1:] + order[:1]  # So that no tracker always runs with a warm cache.
+            for label in order:
                 start = time.perf_counter()
-                feature = tracker.process(frame, stamp).feature
-                row["ms"].append((time.perf_counter() - start) * 1000)
-                row["present"] += truth.present
-                if not feature.valid:
-                    row["missed"] += truth.present
-                elif not truth.present:
-                    row["false_positive"] += 1
-                    row["wrong"] += 1
-                else:
-                    error = math.hypot(feature.x - truth.x, feature.y - truth.y)
-                    row["errors"].append(error)
-                    correct = error <= (tolerance if tolerance is not None else max(3.0, 0.3 * truth.major))
-                    row["correct" if correct else "wrong"] += 1
-                    if correct and row["recovery_ms"] and row["recovery_ms"][-1] is None:
-                        row["recovery_ms"][-1] = round((index - reopened) * 1000 / fps, 2)
-        for detector_name in trackers:
-            row = results[name, detector_name]
-            row["absent"] = count - row["present"]
-            errors = row.pop("errors")
-            row["error_median_px"] = round(statistics.median(errors), 2) if errors else None
-            times = sorted(row.pop("ms"))
-            row["ms_median"] = round(statistics.median(times), 2)
-            row["ms_p95"] = round(times[int(0.95 * (len(times) - 1))], 2)
+                feature = trackers[label].process(frame, frame.metadata.received_time).feature
+                scores[label].add(index, feature, truth, (time.perf_counter() - start) * 1000)
+        results.update({(name, label): score.row() for label, score in scores.items()})
         print(f"{name} done", file=sys.stderr, flush=True)
     return results
 
 
-def main():
+def table(results: dict[tuple[str, str], dict[str, Any]], detectors: Sequence[str]) -> str:
+    cell = ("{correct}/{present}, {wrong} ({false_positive}/{absent}), {missed}, "
+            "{error_median_px}, {ms_median}/{ms_p95}, {recovery_ms}")
+    lines = ["| Sequence | " + " | ".join(
+        f"{name} correct/present, wrong (incl. FP/absent), missed, median px, ms median/p95, recovery ms"
+        for name in detectors) + " |", "|---|" + "---|" * len(detectors)]
+    for name in dict.fromkeys(name for name, _ in results):
+        lines.append(f"| {name} | " + " | ".join(
+            cell.format(**results[name, detector]) for detector in detectors) + " |")
+    return "\n".join(lines)
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
     parser.add_argument("--baseline", help="Run v9 from this SDK alongside the current build.")
@@ -152,17 +213,7 @@ def main():
     detectors = args.detectors.split(",")
     results = run(args.library, detectors, args.sequences.split(","), args.frames, args.seed, args.fps,
                   baseline=args.baseline, fast_crop=args.fast_crop, tolerance=args.tolerance)
-    if args.baseline:
-        detectors.append("baseline")
-    print("| Sequence | " + " | ".join(
-        f"{name} correct/present, wrong (incl. FP/absent), missed, median px, ms median/p95, recovery ms"
-        for name in detectors) + " |")
-    print("|---|" + "---|" * len(detectors))
-    for name in dict.fromkeys(name for name, _ in results):
-        print(f"| {name} | " + " | ".join(
-            "{correct}/{present}, {wrong} ({false_positive}/{absent}), {missed}, "
-            "{error_median_px}, {ms_median}/{ms_p95}, {recovery_ms}".format(**results[(name, detector)])
-            for detector in detectors) + " |")
+    print(table(results, [*detectors, "baseline"] if args.baseline else detectors))
     if args.out:
         Path(args.out).write_text(json.dumps({f"{name}/{detector}": row for (name, detector), row in results.items()}))
 
