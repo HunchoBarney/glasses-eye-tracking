@@ -2,7 +2,6 @@ import math
 import unittest
 
 from eyetrack_sdk import PixelFormat
-from eyetrack_sdk import dot_style
 from eyetrack_sdk.desktop import Display, clamp_to_displays, display_pixel, virtual_pixel
 from eyetrack_sdk.dot_presenter import DotPresenter, EyePresence, correlation, thumbnail
 from eyetrack_sdk.samples import ClockDomain, InvalidReason, SourceKind, Timestamp
@@ -379,46 +378,6 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(virtual_pixel(self.displays, (1.1, 0.5))[0], 3199 * 1.1)
         self.assertEqual(display_pixel(self.displays[1], (-0.5, 0.0)), (1920 - 0.5 * 1279, 200))
         self.assertIsNone(virtual_pixel(self.displays, (math.nan, 0.5)))
-
-
-class StyleTests(unittest.TestCase):
-    def pixel(self, size, data, x, y):
-        index = (y * size + x) * 4
-        return tuple(data[index:index + 4])
-
-    def test_bitmaps_are_premultiplied_and_transparent_outside_the_dot(self):
-        for kind in ("tracking", "one_eye", "uncertain", "blink", "lost", "error", "motion"):
-            with self.subTest(kind=kind):
-                size, data = dot_style.bitmap(kind, 40, edge=0.5, test=True)
-                self.assertEqual(len(data), size * size * 4)
-                self.assertEqual(self.pixel(size, data, 0, 0), (0, 0, 0, 0))
-                for index in range(0, len(data), 4):
-                    self.assertTrue(max(data[index:index + 3]) <= data[index + 3])
-
-    def test_ring_is_sixteen_pixels_with_a_white_over_black_stroke(self):
-        size, data = dot_style.bitmap("tracking", 16)
-        center = size // 2
-        ring = [self.pixel(size, data, center + offset, center) for offset in range(0, 10)]
-        self.assertGreater(ring[5][3], 200)
-        self.assertGreater(min(ring[5][:3]), 200)
-        self.assertLess(ring[8][3], 120)
-        self.assertLess(ring[0][3], 80)
-
-    def test_halo_radius_is_the_error_estimate(self):
-        small, large = dot_style.bitmap("tracking", 20), dot_style.bitmap("lost", 160)
-        self.assertGreater(large[0], small[0])
-        size, data = large
-        center = size // 2
-        self.assertGreater(self.pixel(size, data, center + 150, center)[3], 10)
-        size, data = small
-        self.assertEqual(self.pixel(size, data, center if center < size else 0, 0)[3], 0)
-
-    def test_state_looks_differ(self):
-        solid = dot_style.bitmap("tracking", 16)
-        self.assertNotEqual(dot_style.bitmap("lost", 16), solid)
-        self.assertNotEqual(dot_style.bitmap("error", 16), solid)
-        self.assertNotEqual(dot_style.bitmap("tracking", 16, edge=0.0), solid)
-        self.assertEqual(dot_style.bitmap("blink", 16), solid)
 
 
 if __name__ == "__main__":

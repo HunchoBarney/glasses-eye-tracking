@@ -315,7 +315,7 @@ class RuntimeHookTests(unittest.TestCase):
                 return PupilTrackingResult(EyeFeature.missing(), (0, 0, 320, 240), "lost", reason)
 
         with patch("eyetrack_sdk.runtime.PupilTracker", Tracker):
-            runtime._eye_loop(role, Capture(), Orientation.IDENTITY, None)
+            runtime._eye_loop(role, Capture(), Orientation.IDENTITY)
         runtime.close()
         rows = read_feature_log(self.path).rows
         self.assertEqual([row["seq"] for row in rows], [1, 2, 3])

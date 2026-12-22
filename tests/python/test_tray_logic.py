@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.errors import FaultCode
 from eyetrack_sdk.hotkeys import (DEFAULT_SHORTCUTS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RUN_KEY, RUN_VALUE,
                                   WM_HOTKEY, GlobalHotkeys, StartWithWindows, parse_shortcut)
 from eyetrack_sdk.status import LOST_AMBER_S, eye_meters, tray_status
@@ -211,8 +212,10 @@ class TrayStatusTests(unittest.TestCase):
         cases = {
             "Not set up": ({"setup_needed": True}, "setup"),
             "Paused": ({"paused": True}, "resume"),
-            "Glasses not connected": ({"connection": "error", "no_cameras": True}, "reconnect"),
-            "Eye camera in use": ({"connection": "error", "camera_busy": True}, "reconnect"),
+            "Glasses not connected": ({"connection": "error", "fault": FaultCode.CAMERA_MISSING}, "reconnect"),
+            "Eye camera in use": ({"connection": "error", "fault": FaultCode.CAMERA_BUSY}, "reconnect"),
+            "Camera access is off": ({"connection": "error", "fault": FaultCode.CAMERA_DENIED}, "reconnect"),
+            "Dot unavailable": ({"fault": FaultCode.DISPLAY_FAILED}, "reconnect"),
             "Eye cameras disconnected": ({"connection": "error"}, "reconnect"),
             "Match your eyes": ({"confirmed": False}, "match"),
             "Fit to screen to see the dot": ({"has_mapping": False}, "fit_screen"),
