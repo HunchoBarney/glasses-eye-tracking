@@ -150,6 +150,15 @@ def plausible(quad: Quad) -> bool:
     return bool(upright.min() > MIN_UPRIGHT_COS and np.abs(corners).max() < MAX_CORNER_COS)
 
 
+def saved_quad(corners: list | None) -> Quad | None:
+    """A reference read back from the wearer's file, if it still describes a display."""
+    try:
+        quad = np.float32(corners)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return quad if quad.shape == (4, 2) and plausible(quad) else None
+
+
 @dataclass(frozen=True)
 class _RimFit:
     """One line (a, b, c) per side, and which sides the image really showed."""

@@ -223,6 +223,19 @@ class MotionTests(unittest.TestCase):
         self.assertTrue(sample.valid)
         self.assertEqual(sample.sample_time, self.now)
 
+    def test_a_late_scene_image_does_not_hide_a_close_earlier_one(self):
+        self.motion.observe(self.quad, timestamp(self.now.value_ns - 40_000_000), self.now)
+        self.motion.observe(self.quad + 9, self.now, self.now)
+        quad, source = self.motion.poses.at(timestamp(self.now.value_ns - 30_000_000), self.now)
+        np.testing.assert_allclose(quad, self.quad + 9/4)
+        self.motion.poses.clear()
+        self.motion.observe(self.quad, timestamp(self.now.value_ns - 52_000_000), self.now)
+        self.motion.observe(self.quad + 9, self.now, self.now)
+        quad, source = self.motion.poses.at(timestamp(self.now.value_ns - 42_000_000), self.now)
+        np.testing.assert_array_equal(quad, self.quad)
+        self.assertEqual(source.value_ns, self.now.value_ns - 52_000_000)
+        self.assertIsNone(self.motion.poses.at(timestamp(self.now.value_ns - 26_000_000), self.now))
+
     def waiting_runtime(self):
         runtime = SimpleNamespace(session=self.session, generation=1, dot=Mock(),
                                   assignment_confirmed=True, stop_event=Mock())
@@ -356,6 +369,13 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertEqual(logs.records[0].levelname, "WARNING")
         self.assertIn(str(busy), logs.output[0])
         self.assert_eyes_still_work()
+
+    def test_a_silent_camera_is_reported_instead_of_waiting_for_ever(self):
+        self.camera.read.return_value = None
+        with patch("eyetrack_sdk.head_motion.FIRST_IMAGE_S", .05):
+            logs = self.run_preview()
+        self.assertEqual(self.motion.error, CAMERA_PROBLEM)
+        self.assertIn("stopped sending images", logs.output[0])
 
     def test_an_unusable_scene_image_is_a_camera_fault(self):
         self.config.orientation = Orientation.ROTATE_90_CW
