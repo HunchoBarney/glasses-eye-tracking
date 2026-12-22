@@ -1,5 +1,7 @@
 import importlib.util
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
@@ -11,6 +13,35 @@ path = Path(__file__).resolve().parents[2] / "tools/package_windows.py"
 spec = importlib.util.spec_from_file_location("package_windows", path)
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
+
+QT = importlib.util.find_spec("PySide6")
+START_LIKE_THE_PACKAGE = """
+import importlib.util, linecache, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+script, library, plugins = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("launcher", script, loader=SourceFileLoader("launcher", script))
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+launcher.LIBRARY, launcher.QT_PLUGINS = Path(library), Path(plugins)
+launcher.check_libraries()
+import eyetrack_sdk.shell.app
+print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep="\\n")
+"""
+
+
+@unittest.skipUnless(sys.platform == "win32" and QT, "The package needs Windows and PySide6")
+class EntryScriptTests(unittest.TestCase):
+    def test_checking_the_libraries_does_not_keep_engine_source_text_in_memory(self):
+        started = subprocess.run(
+            [sys.executable, "-c", START_LIKE_THE_PACKAGE, path.parent / "portable/eyetrack.pyw",
+             os.environ["EYETRACK_LIBRARY"], Path(QT.origin).parent / "plugins"],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        names = {Path(line).name for line in started.stdout.splitlines()}
+        self.assertIn("setup_window.py", names, "PySide6 still reads what is imported after it")
+        self.assertFalse(names & {"tracking.py", "statistics.py"})
 
 
 class WindowsPackageTests(unittest.TestCase):
