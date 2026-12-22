@@ -21,11 +21,17 @@ from eyetrack_sdk.capture import CameraCapture, CapturedFrame, CaptureApi
 from eyetrack_sdk.feature_log import read_feature_log
 from eyetrack_sdk.samples import CameraRole, FrameMetadata, SourceKind
 
-path = Path(__file__).resolve().parents[2] / "tools/eye_recording.py"
-spec = importlib.util.spec_from_file_location("eyetrack_eye_recording", path)
-tool = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = tool
-spec.loader.exec_module(tool)
+TOOL = Path(__file__).resolve().parents[2] / "tools" / "eye_recording"
+sys.path.insert(0, str(TOOL))
+
+import labeller  # noqa: E402
+import recorder  # noqa: E402
+import scoring  # noqa: E402
+import storage  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("eye_recording_main", TOOL / "__main__.py")
+command_line = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(command_line)
 
 WIDTH, HEIGHT = 320, 240
 
@@ -80,36 +86,36 @@ class OutputFolderTests(Base):
         for refused in (repo / "recording", repo, Path.home() / ".capy" / "drive" / "captain" / "rec",
                         self.root / ".capy" / "drive" / "x"):
             with self.subTest(path=str(refused)), self.assertRaises(ValueError):
-                tool.check_output_dir(refused)
+                storage.check_output_folder(refused)
         (self.root / "checkout" / ".git").mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, "repository"):
-            tool.check_output_dir(self.root / "checkout" / "rec")
+            storage.check_output_folder(self.root / "checkout" / "rec")
         busy = self.root / "busy"
         busy.mkdir()
         (busy / "file.txt").write_text("x")
         with self.assertRaisesRegex(ValueError, "not empty"):
-            tool.check_output_dir(busy)
-        self.assertEqual(tool.check_output_dir(self.root / "fresh"), (self.root / "fresh").resolve())
+            storage.check_output_folder(busy)
+        self.assertEqual(storage.check_output_folder(self.root / "fresh"), (self.root / "fresh").resolve())
         empty = self.root / "empty"
         empty.mkdir()
-        self.assertEqual(tool.check_output_dir(empty), empty.resolve())
+        self.assertEqual(storage.check_output_folder(empty), empty.resolve())
 
     def test_default_location_is_under_local_app_data(self):
-        self.assertIn(str(Path("EyeTrack") / "recordings"), str(tool.default_output()))
+        self.assertIn(str(Path("EyeTrack") / "recordings"), str(storage.default_folder()))
 
     def test_known_synced_locations_are_not_recording_destinations(self):
         for name in ("OneDrive", "OneDrive - Company", "Dropbox", ".CaPy/DRIVE", ".capy/artifacts"):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                tool.check_output_dir(self.root / name / "recording")
+                storage.check_output_folder(self.root / name / "recording")
 
     def test_record_refuses_a_bad_folder_before_opening_any_camera(self):
         opened = []
         eyes = {"right_eye": Orientation.IDENTITY, "left_eye": Orientation.IDENTITY}
         repo = Path(__file__).resolve().parents[2]
         with self.assertRaises(ValueError):
-            tool.record(repo / "rec", sdk=self.sdk, eyes=eyes, open_capture=opened.append, seconds=1)
+            recorder.record(repo / "rec", sdk=self.sdk, eyes=eyes, open_capture=opened.append, seconds=1)
         with self.assertRaises(ValueError):
-            tool.record(self.root, sdk=self.sdk, eyes={"right_eye": Orientation.IDENTITY},
+            recorder.record(self.root, sdk=self.sdk, eyes={"right_eye": Orientation.IDENTITY},
                         open_capture=opened.append, seconds=1)
         self.assertEqual(opened, [])
 
@@ -124,10 +130,10 @@ class RecordTests(Base):
         for opener, reason in ((fail, "open failure"), (lambda role: idle, "no frames")):
             out = self.root / "rec"
             with self.assertRaisesRegex(RuntimeError, reason):
-                tool.record(out, sdk=self.sdk, eyes=dict.fromkeys(tool.EYE_ROLES, Orientation.IDENTITY),
+                recorder.record(out, sdk=self.sdk, eyes=dict.fromkeys(storage.EYE_ROLES, Orientation.IDENTITY),
                             open_capture=opener, seconds=0.05, source_kind=SourceKind.SIMULATED)
-            self.assertFalse(tool.load_manifest(out)["complete"])
-            tool.delete_recording(out)
+            self.assertFalse(storage.load_manifest(out)["complete"])
+            storage.delete_recording(out)
 
     def record(self, out, *, every=3, seconds=0.6, fail_role=None, opened=None):
         api = CaptureApi(self.sdk)
@@ -138,7 +144,7 @@ class RecordTests(Base):
                 opened.append(role)
             return FakeEye(api, roles[role], fail=role == fail_role)
 
-        return tool.record(out, sdk=self.sdk, eyes={"right_eye": Orientation.IDENTITY,
+        return recorder.record(out, sdk=self.sdk, eyes={"right_eye": Orientation.IDENTITY,
                                                     "left_eye": Orientation.ROTATE_180},
                            open_capture=opener, seconds=seconds, every=every, detector="v9",
                            source_kind=SourceKind.SIMULATED)
@@ -148,8 +154,8 @@ class RecordTests(Base):
         manifest = self.record(out, opened=opened)
         self.assertEqual(sorted(opened), ["left_eye", "right_eye"])
         self.assertTrue(manifest["complete"])
-        self.assertEqual(tool.load_manifest(out)["kind"], tool.KIND)
-        log = read_feature_log(out / tool.FEATURES)
+        self.assertEqual(storage.load_manifest(out)["kind"], storage.KIND)
+        log = read_feature_log(out / storage.FEATURES)
         for role in ("right_eye", "left_eye"):
             frames = [item for item in manifest["frames"] if item["role"] == role]
             seen = sum(1 for row in log.rows if row["role"] == role)
@@ -169,36 +175,43 @@ class RecordTests(Base):
         self.assertEqual(manifest["eyes"]["left_eye"]["orientation"], "ROTATE_180")
         self.assertTrue(all(item["file"].startswith("frames/") for item in manifest["frames"]))
         self.assertEqual({item.suffix for item in (out / "frames").iterdir()}, {".png"})
-        self.assertEqual(sorted(item.name for item in out.iterdir()), [tool.FEATURES, "frames", tool.MANIFEST])
+        self.assertEqual(sorted(item.name for item in out.iterdir()), [storage.FEATURES, "frames", storage.MANIFEST])
 
     def test_capture_failure_still_closes_files_and_marks_the_manifest_incomplete(self):
         out = self.root / "rec"
         with self.assertRaisesRegex(RuntimeError, "Injected capture failure"):
             self.record(out, fail_role="left_eye")
-        manifest = tool.load_manifest(out)
+        manifest = storage.load_manifest(out)
         self.assertFalse(manifest["complete"])
-        read_feature_log(out / tool.FEATURES)
-        tool.delete_recording(out)
+        read_feature_log(out / storage.FEATURES)
+        storage.delete_recording(out)
         self.assertFalse(out.exists())
 
     def test_images_can_be_deleted_when_the_final_manifest_was_never_written(self):
         out = self.root / "rec"
-        with patch.object(tool, "_write_json", side_effect=OSError("No space left on device")), \
+        save, saves = storage.write_json, []
+
+        def disk_full_at_the_end(path, document):
+            if saves:
+                raise OSError("No space left on device")
+            saves.append(save(path, document))
+
+        with patch.object(storage, "write_json", disk_full_at_the_end), \
                 self.assertRaisesRegex(OSError, "No space left"):
             self.record(out)
-        self.assertEqual(tool.load_manifest(out)["frames"], [])
+        self.assertEqual(storage.load_manifest(out)["frames"], [])
         self.assertTrue(list((out / "frames").iterdir()))
-        tool.delete_recording(out)
+        storage.delete_recording(out)
         self.assertFalse(out.exists())
 
     def test_a_half_written_image_is_removed_and_never_listed(self):
         out = self.root / "rec"
-        with patch.object(tool.cv2, "imencode", return_value=(True, "not image bytes")), \
+        with patch.object(recorder.cv2, "imencode", return_value=(True, "not image bytes")), \
                 self.assertRaises(RuntimeError):
             self.record(out)
-        self.assertEqual(tool.load_manifest(out)["frames"], [])
+        self.assertEqual(storage.load_manifest(out)["frames"], [])
         self.assertEqual(list((out / "frames").iterdir()), [])
-        tool.delete_recording(out)
+        storage.delete_recording(out)
         self.assertFalse(out.exists())
 
     def test_record_into_a_non_empty_folder_is_refused(self):
@@ -210,52 +223,52 @@ class RecordTests(Base):
 class LabelTests(Base):
     def test_fit_recovers_a_rotated_ellipse_from_boundary_clicks(self):
         truth = {"cx": 100.0, "cy": 60.0, "semi_major": 22.0, "semi_minor": 13.0, "angle_degrees": 30.0}
-        points = tool.ellipse_outline(truth, 9)
-        fit = tool.fit_ellipse(points)
+        points = labeller.ellipse_outline(truth, 9)
+        fit = labeller.fit_ellipse(points)
         for key, value in truth.items():
             self.assertAlmostEqual(fit[key], value, delta=0.3, msg=key)
-        swapped = tool.fit_ellipse(tool.ellipse_outline({**truth, "angle_degrees": 120.0}, 7))
+        swapped = labeller.fit_ellipse(labeller.ellipse_outline({**truth, "angle_degrees": 120.0}, 7))
         self.assertAlmostEqual(swapped["semi_major"], 22.0, delta=0.3)
         self.assertAlmostEqual(swapped["angle_degrees"], 120.0, delta=1.0)
 
     def test_fit_rejects_too_few_or_degenerate_points(self):
         with self.assertRaisesRegex(ValueError, "at least 5"):
-            tool.fit_ellipse([(1, 1), (2, 2), (3, 5), (8, 3)])
+            labeller.fit_ellipse([(1, 1), (2, 2), (3, 5), (8, 3)])
         with self.assertRaises(ValueError):
-            tool.fit_ellipse([(float(x), 5.0) for x in range(10, 16)])
+            labeller.fit_ellipse([(float(x), 5.0) for x in range(10, 16)])
 
     def test_labels_are_saved_resumable_and_versioned(self):
-        store = tool.LabelStore(self.root)
-        points = tool.ellipse_outline({"cx": 50.0, "cy": 40.0, "semi_major": 12.0, "semi_minor": 9.0,
+        store = labeller.LabelStore(self.root)
+        points = labeller.ellipse_outline({"cx": 50.0, "cy": 40.0, "semi_major": 12.0, "semi_minor": 9.0,
                                        "angle_degrees": 10.0}, 8)
         store.set_ellipse("frames/a.png", points)
         store.set_none("frames/b.png")
         store.set_skipped("frames/c.png")
-        again = tool.LabelStore(self.root)
+        again = labeller.LabelStore(self.root)
         self.assertEqual({key: value["status"] for key, value in again.labels.items()},
                          {"frames/a.png": "ellipse", "frames/b.png": "none", "frames/c.png": "skipped"})
         self.assertAlmostEqual(again.labels["frames/a.png"]["ellipse"]["cx"], 50.0, delta=0.3)
         self.assertEqual(len(again.labels["frames/a.png"]["points"]), 8)
-        (self.root / tool.LABELS).write_text(json.dumps({"version": 9, "labels": {}}))
+        (self.root / storage.LABELS).write_text(json.dumps({"version": 9, "labels": {}}))
         with self.assertRaises(ValueError):
-            tool.LabelStore(self.root)
-        self.assertEqual([item.name for item in self.root.iterdir()], [tool.LABELS])
+            labeller.LabelStore(self.root)
+        self.assertEqual([item.name for item in self.root.iterdir()], [storage.LABELS])
 
     def test_an_interrupted_save_blocks_neither_later_labels_nor_deletion(self):
         out = self.root / "rec"
         self.record_two_frames(out)
-        (out / f"{tool.LABELS}.tmp").write_text('{"version": 1, "lab')
-        tool.LabelStore(out).set_none("frames/right_eye_00000000.png")
-        self.assertEqual(len(tool.LabelStore(out).labels), 1)
-        (out / f"{tool.LABELS}.tmp").write_text('{"version": 1, "lab')
-        tool.delete_recording(out)
+        (out / f"{storage.LABELS}.tmp").write_text('{"version": 1, "lab')
+        labeller.LabelStore(out).set_none("frames/right_eye_00000000.png")
+        self.assertEqual(len(labeller.LabelStore(out).labels), 1)
+        (out / f"{storage.LABELS}.tmp").write_text('{"version": 1, "lab')
+        storage.delete_recording(out)
         self.assertFalse(out.exists())
 
     def test_keyboard_flow_in_the_tk_app(self):
         out = self.root / "rec"
         self.record_two_frames(out)
         try:
-            app = tool.LabelApp(out, zoom=1)
+            app = labeller.LabelApp(out, zoom=1)
         except Exception as error:
             if type(error).__name__ == "TclError" or isinstance(error, ImportError):
                 self.skipTest(f"Tk is unavailable: {error}")
@@ -263,7 +276,7 @@ class LabelTests(Base):
         app.root.withdraw()
         try:
             self.assertEqual(app.index, 0)
-            for x, y in tool.ellipse_outline({"cx": 160.0, "cy": 120.0, "semi_major": 18.0, "semi_minor": 18.0,
+            for x, y in labeller.ellipse_outline({"cx": 160.0, "cy": 120.0, "semi_major": 18.0, "semi_minor": 18.0,
                                               "angle_degrees": 0.0}, 6):
                 app.click((x + 0.5), (y + 0.5))
             app.undo()
@@ -285,11 +298,11 @@ class LabelTests(Base):
         finally:
             with contextlib.suppress(Exception):
                 app.root.destroy()
-        self.assertEqual(tool.LabelStore(out).labels[tool.load_manifest(out)["frames"][1]["file"]]["status"], "none")
-        store = tool.LabelStore(out)
-        del store.labels[tool.load_manifest(out)["frames"][1]["file"]]
+        self.assertEqual(labeller.LabelStore(out).labels[storage.load_manifest(out)["frames"][1]["file"]]["status"], "none")
+        store = labeller.LabelStore(out)
+        del store.labels[storage.load_manifest(out)["frames"][1]["file"]]
         store.save()
-        resumed = tool.LabelApp(out, zoom=1)
+        resumed = labeller.LabelApp(out, zoom=1)
         resumed.root.withdraw()
         self.assertEqual(resumed.index, 1)
         resumed.quit()
@@ -308,7 +321,7 @@ def write_recording(out, items):
         (out / relative).write_bytes(png.tobytes())
         frames.append({"file": relative, "role": role, "sequence": index, "t_ns": 1000 + index,
                        "clock_id": 1, "domain": "HOST_MONOTONIC"})
-    tool._write_json(out / tool.MANIFEST, {"kind": tool.KIND, "version": 1, "frames": frames, "eyes": {},
+    storage.write_json(out / storage.MANIFEST, {"kind": storage.KIND, "version": 1, "frames": frames, "eyes": {},
                                            "complete": True})
     return frames
 
@@ -321,38 +334,38 @@ class BenchAndDeleteTests(Base):
             extra = out / relative
             extra.write_text("keep me")
             with self.assertRaises(ValueError):
-                tool.delete_recording(out)
+                storage.delete_recording(out)
             self.assertTrue((out / entries[0]["file"]).is_file())
             self.assertEqual(extra.read_text(), "keep me")
             extra.unlink()
-        manifest = tool.load_manifest(out)
+        manifest = storage.load_manifest(out)
         manifest["complete"] = False
         manifest["frames"] = []
-        tool._write_json(out / tool.MANIFEST, manifest)
+        storage.write_json(out / storage.MANIFEST, manifest)
         with self.assertRaises(ValueError):
-            tool.delete_recording(out)
+            storage.delete_recording(out)
         self.assertTrue((out / entries[0]["file"]).exists())
 
     def test_manifest_frame_paths_must_match_the_eye_and_sequence(self):
         out = self.root / "rec"
         write_recording(out, [(eye_image(), "right_eye")])
-        manifest = tool.load_manifest(out)
+        manifest = storage.load_manifest(out)
         manifest["frames"][0]["file"] = "../elsewhere.png"
-        tool._write_json(out / tool.MANIFEST, manifest)
+        storage.write_json(out / storage.MANIFEST, manifest)
         with self.assertRaisesRegex(ValueError, "Invalid frame"):
-            tool.load_manifest(out)
+            storage.load_manifest(out)
 
     def test_bench_scores_labelled_frames_and_counts_no_pupil_detections_as_wrong_place(self):
         out = self.root / "rec"
         frames = write_recording(out, [(eye_image(), "right_eye"), (eye_image(center=None), "right_eye"),
                                        (eye_image((100, 90), 15), "left_eye"), (eye_image(), "left_eye")])
-        store = tool.LabelStore(out)
-        store.set_ellipse(frames[0]["file"], tool.ellipse_outline(
+        store = labeller.LabelStore(out)
+        store.set_ellipse(frames[0]["file"], labeller.ellipse_outline(
             {"cx": 160.0, "cy": 120.0, "semi_major": 18.0, "semi_minor": 18.0, "angle_degrees": 0.0}, 8))
         store.set_none(frames[1]["file"])
-        store.set_ellipse(frames[2]["file"], tool.ellipse_outline(
+        store.set_ellipse(frames[2]["file"], labeller.ellipse_outline(
             {"cx": 140.0, "cy": 90.0, "semi_major": 15.0, "semi_minor": 15.0, "angle_degrees": 0.0}, 8))
-        text, records = tool.bench(out, self.sdk)
+        text, records = scoring.bench(out, self.sdk)
         self.assertEqual(len(records), 6)
         self.assertEqual({record["detector"] for record in records}, {"v9", "pure"})
         self.assertIn("labelled/right_eye", text)
@@ -364,48 +377,48 @@ class BenchAndDeleteTests(Base):
             self.assertFalse(by[(name, frames[1]["file"])]["present"])
             self.assertTrue(by[(name, frames[0]["file"])]["present"])
             self.assertEqual(by[(name, frames[0]["file"])]["radius"], by[(name, frames[0]["file"])]["radius"])
-        helpers = tool._load_bench_helpers()
+        from bench import classify
         for name in ("v9", "pure"):
             first = by[(name, frames[0]["file"])]
-            self.assertEqual(helpers.classify(first, None if name == "v9" else 0.0), "correct", name)
+            self.assertEqual(classify(first, None if name == "v9" else 0.0), "correct", name)
             blank = by[(name, frames[1]["file"])]
-            self.assertIn(helpers.classify(blank, None if name == "v9" else 0.0), ("wrong", "rejected"))
+            self.assertIn(classify(blank, None if name == "v9" else 0.0), ("wrong", "rejected"))
         far = by[("v9", frames[2]["file"])]
         self.assertTrue(far["error"] is None or far["error"] > 20)
-        self.assertNotEqual(helpers.classify(far, None), "correct")
+        self.assertNotEqual(classify(far, None), "correct")
 
     def test_bench_needs_labels(self):
         out = self.root / "rec"
         write_recording(out, [(eye_image(), "right_eye")])
         with self.assertRaisesRegex(ValueError, "No labelled frames"):
-            tool.bench(out, self.sdk)
+            scoring.bench(out, self.sdk)
 
     def test_delete_refuses_without_a_manifest_from_this_tool(self):
         folder = self.root / "photos"
         folder.mkdir()
         (folder / "keep.txt").write_text("precious")
         with self.assertRaises(ValueError):
-            tool.delete_recording(folder)
-        (folder / tool.MANIFEST).write_text(json.dumps({"kind": "something-else", "version": 1}))
+            storage.delete_recording(folder)
+        (folder / storage.MANIFEST).write_text(json.dumps({"kind": "something-else", "version": 1}))
         with self.assertRaises(ValueError):
-            tool.delete_recording(folder)
+            storage.delete_recording(folder)
         self.assertTrue((folder / "keep.txt").exists())
         recording = self.root / "rec"
         write_recording(recording, [(eye_image(), "right_eye")])
-        tool.delete_recording(recording)
+        storage.delete_recording(recording)
         self.assertFalse(recording.exists())
 
     def test_cli_delete_needs_yes_and_reports_errors(self):
         recording = self.root / "rec"
         write_recording(recording, [(eye_image(), "right_eye")])
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            tool.main(["delete", str(recording)])
+            command_line.main(["delete", str(recording)])
         self.assertTrue(recording.exists())
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tool.main(["delete", str(recording), "--yes"]), 0)
+            self.assertEqual(command_line.main(["delete", str(recording), "--yes"]), 0)
         self.assertFalse(recording.exists())
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(tool.main(["delete", str(self.root), "--yes"]), 1)
+            self.assertEqual(command_line.main(["delete", str(self.root), "--yes"]), 1)
         self.assertTrue(self.root.exists())
 
 
