@@ -364,8 +364,7 @@ class SimRuntime:
         with self.lock:
             self.session.reset(message)
 
-    def calibrate(self, width, height, *, guided=True, mode="quick", require_presentation=False,
-                  targets=None):
+    def calibrate(self, width, height, *, mode="quick", require_presentation=False, targets=None):
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
@@ -374,12 +373,12 @@ class SimRuntime:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             if mode == "full" and self.session.api is None:
-                self.session.start(width, height, guided=guided, mode="quick",
+                self.session.start(width, height, mode="quick",
                                    require_presentation=require_presentation, targets=targets)
                 self.session.mode = "full"
                 self.session.api = SimpleNamespace(fit=AffineMap)
             else:
-                self.session.start(width, height, guided=guided, mode=mode,
+                self.session.start(width, height, mode=mode,
                                    require_presentation=require_presentation, targets=targets)
             return True
 

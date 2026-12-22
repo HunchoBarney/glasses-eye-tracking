@@ -288,7 +288,7 @@ class AppController:
             saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, scope))
             if saved:
                 prior = saved[1], saved[2]
-        if not runtime.calibrate(surface.width, surface.height, guided=True, mode=surface.mode,
+        if not runtime.calibrate(surface.width, surface.height, mode=surface.mode,
                                  require_presentation=True, targets=surface.targets()):
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
         self._scope = scope

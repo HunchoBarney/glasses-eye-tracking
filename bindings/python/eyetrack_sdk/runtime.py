@@ -398,8 +398,7 @@ class TrackingRuntime:
                      MIN_SEED_RADII[1] <= feature.radius_y <= largest)
         return feature if plausible else None, width, height
 
-    def calibrate(self, width, height, *, guided=True, mode="quick", require_presentation=False,
-                  targets=None):
+    def calibrate(self, width, height, *, mode="quick", require_presentation=False, targets=None):
         self.check_camera_connections()
         with self.lock:
             if not self.assignment_confirmed:
@@ -418,8 +417,8 @@ class TrackingRuntime:
             if self.selected_regions != set(EYE_ROLES) or not recent:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
-            self.session.start(width, height, guided=guided, mode=mode,
-                               require_presentation=require_presentation, targets=targets)
+            self.session.start(width, height, mode=mode, require_presentation=require_presentation,
+                               targets=targets)
             self.dot.clear()
             self.input_event.set()
             return True

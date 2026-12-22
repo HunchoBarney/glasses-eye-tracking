@@ -662,9 +662,14 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def test_a_screen_fit_advances_by_itself_once_each_dot_was_seen(self):
         self.start()
-        self.assertTrue(self.runtime.session.guided)
-        self.assertTrue(self.runtime.session.presentation_required)
+        session = self.runtime.session
+        self.assertTrue(session.presentation_required)
         self.assertIsNone(self.runtime.dot.last_valid_sample)
+        self.capture_current()
+        self.assertEqual(session.target_number()[0], 1)
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+        self.assertEqual(session.target_number()[0], 2)
 
     def test_marker_acknowledgement_is_deferred_and_repeated_for_a_retry(self):
         self.start()

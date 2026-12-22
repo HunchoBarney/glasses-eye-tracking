@@ -14,7 +14,7 @@ class ReferencePresenter:
     # A marker that Windows has not painted for this long will not appear by itself.
     UNPAINTED_SECONDS = 3
     RADIUS, WIDE_RADIUS = 14, 26
-    LABELS = {"hold": "Press Space", "capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
+    LABELS = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
 
     def __init__(self, root, marker):
         self.root, self.marker = root, marker
