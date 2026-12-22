@@ -1079,11 +1079,9 @@ class AppController:
         fault = self.fault
         self.state = json_safe({
             "runtime_id": self.runtime_id, "test_mode": simulated,
-            "connection": {"state": self.connection_state,
-                           "error": fault.message if fault and self.connection_state == "error" else None},
+            "connection": {"state": self.connection_state},
             "fault": {"code": fault.code, "message": fault.message} if fault else None,
             "notice": self.notice,
-            "overlay_error": self.display_fault.message if self.display_fault else None,
             "cameras": performance,
             "readiness": {"can_calibrate": can_calibrate, "reason": ready_reason},
             "calibration": {"stage": stage, "message": message, "collection": collection,

@@ -365,14 +365,14 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.runtime_factory = Mock(side_effect=ValueError("Camera profile changed"))
         self.controller.start()
         self.assertEqual(self.state()["connection"]["state"], "error")
-        self.assertIn("Camera profile changed", self.state()["connection"]["error"])
+        self.assertIn("Camera profile changed", self.state()["fault"]["message"])
         self.assertEqual(self.state()["fault"]["code"], "internal")
         self.assertIsNone(self.controller.runtime)
         self.controller.runtime_factory = original
         self.reconnect()
         self.controller.tick()
         self.assertEqual(self.state()["connection"]["state"], "connected")
-        self.assertIsNone(self.state()["connection"]["error"])
+        self.assertIsNone(self.state()["fault"])
 
     def test_closing_while_reconnecting_never_opens_a_replacement(self):
         for old_session_already_closed in (False, True):
@@ -401,7 +401,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 1)
         self.assertEqual(self.state()["connection"]["state"], "error")
-        self.assertIn("Injected close failure", self.state()["connection"]["error"])
+        self.assertIn("Injected close failure", self.state()["fault"]["message"])
 
     def test_connected_cameras_are_not_a_substitute_for_fresh_binocular_readiness(self):
         runtime = self.start()

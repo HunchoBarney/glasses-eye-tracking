@@ -13,7 +13,7 @@ from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
-from eyetrack_sdk.errors import Fault, FaultCode
+from eyetrack_sdk.errors import Fault, FaultCode, FaultError
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
@@ -177,7 +177,8 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.fault_after_start().code, FaultCode.CAMERA_DISCONNECTED)
 
     def test_an_unlisted_saved_pair_is_a_missing_camera(self):
-        self.runtime.refresh_cameras = Mock(side_effect=ValueError("The saved pair was not found."))
+        self.runtime.refresh_cameras = Mock(side_effect=FaultError(
+            FaultCode.CAMERA_MISSING, "The saved pair was not found."))
         self.assertEqual(self.fault_after_start(),
                          Fault(FaultCode.CAMERA_MISSING, "The saved pair was not found."))
         self.assertEqual(self.captures, [])
@@ -1117,14 +1118,12 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assert_no_gaze_action()
         state = self.published()
         self.assertFalse(state["output"]["visible"])
-        self.assertEqual(state["overlay_error"], "one-off paint failure")
         self.assertEqual(state["fault"], {"code": "display_failed", "message": "one-off paint failure"})
 
         self.dot_marker.present.side_effect = None
         self.gaze((0.5, 0.5))
         state = self.published()
         self.assertTrue(state["output"]["visible"])
-        self.assertIsNone(state["overlay_error"])
         self.assertIsNone(state["fault"])
         self.assertIsNotNone(self.controller.gaze_pixel())
 

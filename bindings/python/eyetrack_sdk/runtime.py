@@ -85,7 +85,8 @@ class TrackingRuntime:
             with ExitStack() as stack:
                 captures = {}
                 configs = {config.role: config for config in self.profile}
-                self._find_eye_cameras()
+                if self.refresh_cameras is not None:
+                    self.refresh_cameras()
                 for role, camera_role in (("right_eye", CameraRole.RIGHT_EYE), ("left_eye", CameraRole.LEFT_EYE)):
                     if self.stop_event.is_set():
                         return
@@ -171,15 +172,6 @@ class TrackingRuntime:
                 self.ready = False
             if self.feature_log is not None:
                 self.feature_log.close()
-
-    def _find_eye_cameras(self):
-        """refresh_cameras raises ValueError when the saved pair is not connected."""
-        if self.refresh_cameras is None:
-            return
-        try:
-            self.refresh_cameras()
-        except ValueError as error:
-            raise FaultError(FaultCode.CAMERA_MISSING, str(error)) from error
 
     @staticmethod
     def _read_eye(role, capture):
