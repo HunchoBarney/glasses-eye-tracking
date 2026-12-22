@@ -3,18 +3,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import (QCloseEvent, QColor, QEnterEvent, QFont, QHideEvent, QKeyEvent, QMouseEvent, QPainter,
-                           QPaintEvent, QPen, QShowEvent)
+from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import theme
-from .settings_pages import (CamerasPage, DiagnosticsPage, DotPage, GeneralPage, SettingsPage, ShortcutsPage,
-                             WearersPage)
+from .settings_pages import CamerasPage, DiagnosticsPage, DotPage, GeneralPage, ShortcutsPage, WearersPage
 from .widgets import Icon, Label, Wordmark
 
 if TYPE_CHECKING:
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QCloseEvent, QEnterEvent, QHideEvent, QKeyEvent, QMouseEvent, QPaintEvent, QShowEvent
+
     from .app import TrayApp
+    from .settings_pages import SettingsPage
 
 
 class Entry(NamedTuple):

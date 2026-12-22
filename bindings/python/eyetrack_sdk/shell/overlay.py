@@ -15,8 +15,7 @@ import sys
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import (QCloseEvent, QColor, QFont, QGuiApplication, QImage, QKeyEvent, QPainter, QPainterPath,
-                           QPaintEvent, QPen, QPolygonF, QScreen)
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout, QWidget
 
 from .. import dot_style
@@ -24,6 +23,8 @@ from . import theme
 from .widgets import Label
 
 if TYPE_CHECKING:
+    from PySide6.QtGui import QCloseEvent, QKeyEvent, QPaintEvent, QScreen
+
     from ..head_motion import HeadMotion
     from ..runtime import TrackingRuntime
 

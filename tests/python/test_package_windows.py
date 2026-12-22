@@ -39,9 +39,7 @@ class EntryScriptTests(unittest.TestCase):
              os.environ["EYETRACK_LIBRARY"], Path(QT.origin).parent / "plugins"],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True)
         self.assertEqual(started.returncode, 0, started.stderr)
-        names = {Path(line).name for line in started.stdout.splitlines()}
-        self.assertIn("setup_window.py", names, "PySide6 still reads what is imported after it")
-        self.assertFalse(names & {"tracking.py", "statistics.py"})
+        self.assertEqual(started.stdout.split(), [])
 
 
 class WindowsPackageTests(unittest.TestCase):

@@ -10,20 +10,25 @@ import math
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QFont, QKeyEvent, QPainter, QPaintEvent, QResizeEvent
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 
 from ..errors import FaultCode
-from ..eye_views import EyeView
-from ..onboarding import Mode, SetupFlow
+from ..onboarding import SetupFlow
 from . import theme
 from .fit_options import FitOptions
-from .setup_pages import ConnectPage, DonePage, FitPage, Footer, MatchPage, Page, ScreenPage
+from .setup_pages import ConnectPage, DonePage, FitPage, Footer, MatchPage, ScreenPage
 from .widgets import Label, Wordmark, button, matrix
 
 if TYPE_CHECKING:
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QCloseEvent, QKeyEvent, QPaintEvent, QResizeEvent
+
+    from ..eye_views import EyeView
+    from ..onboarding import Mode
     from .app import TrayApp
+    from .setup_pages import Page
 
 # How long to wait for two live pictures before offering a reconnect.
 NO_PICTURES_NS = 4_000_000_000

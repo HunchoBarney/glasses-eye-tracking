@@ -5,19 +5,21 @@ from collections.abc import Hashable, Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import (QApplication, QBoxLayout, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..hotkeys import DEFAULT_SHORTCUTS
-from ..status import Status
-from ..wearers import AppSettings, Wearer
 from . import theme
 from .instrument import Illustration
 from .overlay import OPACITIES, SIZES, paint_dot
 from .widgets import Badge, Icon, Kbd, Label, Segmented, Switch, button, card, section, setting_row
 
 if TYPE_CHECKING:
+    from PySide6.QtGui import QPaintEvent
+    from PySide6.QtWidgets import QBoxLayout, QFrame
+
+    from ..status import Status
+    from ..wearers import AppSettings, Wearer
     from .settings_window import SettingsWindow
 
 

@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, NamedTuple
 
-from ..calibration_store import CalibrationStore
-from ..wearers import Wearer, WearerDraft, WearerStore
+from ..wearers import WearerDraft
 
 if TYPE_CHECKING:
+    from ..calibration_store import CalibrationStore
     from ..onboarding import SetupFlow
+    from ..wearers import Wearer, WearerStore
     from .app import TrayApp
 
 logger = logging.getLogger(__name__)

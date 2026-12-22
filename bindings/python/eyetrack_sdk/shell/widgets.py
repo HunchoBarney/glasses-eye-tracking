@@ -5,14 +5,17 @@ from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
 import math
 import re
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSignalBlocker, Qt, Signal,
-                            QVariantAnimation)
-from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent,
-                           QPen, QPixmap)
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from . import theme
+
+if TYPE_CHECKING:
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QKeyEvent, QMouseEvent, QPaintEvent
 
 _ICONS = {
     "eye": ["M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],

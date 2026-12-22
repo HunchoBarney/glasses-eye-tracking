@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout
 
-from ..onboarding import SetupFlow
-from .setup_host import SetupHost
 from .widgets import Segmented
 
 if TYPE_CHECKING:
     from ..fit_screens import FitPlan
+    from ..onboarding import SetupFlow
+    from .setup_host import SetupHost
 
 
 class FitOptions:

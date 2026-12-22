@@ -11,6 +11,7 @@ import argparse
 from collections.abc import Callable
 import getpass
 import json
+import linecache
 import logging
 import os
 from pathlib import Path
@@ -21,49 +22,54 @@ from typing import TYPE_CHECKING
 
 PROCESS_START_NS = time.monotonic_ns()
 
-# The engine comes before PySide6, which reads the source of every module imported after it.
-# Python then keeps that text in memory for as long as the app runs.
+# All code without Qt comes before PySide6, which reads the source of every module imported after it.
 from ..app_controller import AppController
 from ..calibration_store import app_data_dir
-from ..camera_settings import CameraSettings
 from ..desktop import Display, win32_displays
 from ..error_log import start_error_log
 from ..errors import CommandError
 from ..hotkeys import GlobalHotkeys, StartWithWindows
-from ..onboarding import Mode
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
-from ..status import Status, tray_status
+from ..status import tray_status
 from ..wearers import AppSettings, WearerStore
+from .camera_mode import CameraMode
 from .cameras import Cameras, find_library
+from .readings import Readings
+from .reconnect import Reconnect
+from .setup_host import SetupHost
+from .situation import SituationReader
+from .wearers import Wearers
 
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from .camera_mode import CameraMode
 from .flyout import Flyout, FlyoutModel, Toast
 from .head_movement import HeadMovement
 from .notices import Notices
-from .overlay import DotOverlay, ScreenFitStage, physical_rect
+from .overlay import DotOverlay, physical_rect
 from .pointer import PhysicalPointer, PointerActions
 from .preferences import Preferences
-from .readings import Readings
-from .reconnect import Reconnect
 from .screen_fit import ScreenFit
 from .settings_window import SettingsWindow
-from .setup_host import SetupHost
 from .setup_window import SetupWindow
 from .shortcuts import Shortcuts
-from .situation import SituationReader
 from .tray import Tray, tray_place
-from .wearers import Wearers
 from .widgets import app_image
 
 if TYPE_CHECKING:
-    from ..sim import SimPointer, SimWorld
+    from PySide6.QtWidgets import QWidget
 
+    from ..camera_settings import CameraSettings
+    from ..onboarding import Mode
+    from ..sim import SimPointer, SimWorld
+    from ..status import Status
+    from .overlay import ScreenFitStage
+
+# Python keeps the text PySide6 read, but only an error report needs it, and then reads it again.
+linecache.clearcache()
 logger = logging.getLogger(__name__)
 
 

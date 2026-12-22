@@ -3,11 +3,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from ctypes import wintypes as wt
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
 
-from ..hotkeys import DEFAULT_SHORTCUTS, WM_HOTKEY, GlobalHotkeys
+from ..hotkeys import DEFAULT_SHORTCUTS, WM_HOTKEY
+
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QApplication
+
+    from ..hotkeys import GlobalHotkeys
 
 
 class Shortcuts(QAbstractNativeEventFilter):

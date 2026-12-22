@@ -7,11 +7,12 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from ..dot_presenter import DotPresenter
-from ..hotkeys import StartWithWindows, command_works
+from ..hotkeys import command_works
 from . import theme
 from .cameras import REPO
 
 if TYPE_CHECKING:
+    from ..hotkeys import StartWithWindows
     from .app import TrayApp
 
 logger = logging.getLogger(__name__)

@@ -3,15 +3,21 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPainter, QPaintEvent, QPen, QScreen
+from PySide6.QtCore import QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
-from ..status import Status
 from . import theme
 from .instrument import Illustration
 from .widgets import Icon, Label, Switch, Wordmark, button
+
+if TYPE_CHECKING:
+    from PySide6.QtCore import QEvent, QRect
+    from PySide6.QtGui import QEnterEvent, QKeyEvent, QPaintEvent, QScreen
+
+    from ..status import Status
 
 
 class _Surface(QWidget):

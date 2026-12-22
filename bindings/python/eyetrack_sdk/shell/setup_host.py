@@ -4,13 +4,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, NamedTuple
 
-from .. import CameraConfig
 from ..camera_settings import EYE_ROLES
-from ..capture import CameraInfo
-from ..eye_views import EyeView
-from ..onboarding import CameraPlan, Point, ScreenPhase, write_profile
+from ..onboarding import write_profile
 
 if TYPE_CHECKING:
+    from .. import CameraConfig
+    from ..capture import CameraInfo
+    from ..eye_views import EyeView
+    from ..onboarding import CameraPlan, Point, ScreenPhase
     from ..runtime import TrackingRuntime
     from .app import TrayApp
 

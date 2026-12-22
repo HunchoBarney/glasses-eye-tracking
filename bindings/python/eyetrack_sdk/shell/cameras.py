@@ -8,12 +8,13 @@ from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
 
-from .. import CameraConfig, Feature, Sdk, load_camera_profile
+from .. import Feature, Sdk, load_camera_profile
 from ..camera_settings import CameraSettings, connection_stamp
-from ..capture import CameraInfo
 from ..feature_log import FeatureRecorder
 
 if TYPE_CHECKING:
+    from .. import CameraConfig
+    from ..capture import CameraInfo
     from ..experimental import ExperimentalApi
     from ..runtime import TrackingRuntime
     from ..sim import SimRuntime, SimWorld

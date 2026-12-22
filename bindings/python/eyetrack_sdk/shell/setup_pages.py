@@ -6,19 +6,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import time
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from ..camera_settings import EYE_ROLES
-from ..eye_views import EyeView
-from ..onboarding import TOO_MANY_PAIRS, CameraPlan, EyeStatus, SetupFlow
+from ..onboarding import TOO_MANY_PAIRS
 from . import theme
 from .eye_view import EyeViewWidget
-from .fit_options import FitOptions
 from .instrument import Illustration
-from .setup_host import SetupHost
 from .widgets import Icon, Label, button, card
+
+if TYPE_CHECKING:
+    from ..eye_views import EyeView
+    from ..onboarding import CameraPlan, EyeStatus, SetupFlow
+    from .fit_options import FitOptions
+    from .setup_host import SetupHost
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 PICTURE_LABEL = {"left_eye": "Picture 1", "right_eye": "Picture 2"}

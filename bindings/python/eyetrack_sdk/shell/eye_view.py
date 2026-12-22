@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QFocusEvent, QFont, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath,
-                           QPaintEvent, QPen)
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..eye_views import EyeView
 from ..onboarding import BOX
 from . import theme
 from .widgets import draw_icon
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QFocusEvent, QKeyEvent, QMouseEvent, QPaintEvent
+
+    from ..eye_views import EyeView
 
 
 class EyeViewWidget(QWidget):

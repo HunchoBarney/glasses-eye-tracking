@@ -1,15 +1,14 @@
 """Gathers what the tray's words depend on. status.py turns it into the words."""
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from ..app_state import CameraRow
 from ..camera_settings import EYE_ROLES
 from ..status import MODE_LABELS, Situation
 
 if TYPE_CHECKING:
+    from ..app_state import CameraRow
     from .app import TrayApp
 
 # An eye is called weak only over a long view, so a glance or a blink never blames a camera.
@@ -22,7 +21,7 @@ class EyeSupport:
     """How often each pupil was found over the last minute."""
 
     def __init__(self) -> None:
-        self._history: dict[str, deque[tuple[int, float]]] = {role: deque() for role in EYE_ROLES}
+        self._history: dict[str, list[tuple[int, float]]] = {role: [] for role in EYE_ROLES}
 
     def forget(self) -> None:
         for rows in self._history.values():
@@ -34,7 +33,7 @@ class EyeSupport:
             if support is not None:
                 rows.append((now_ns, support))
                 while now_ns - rows[0][0] > SUPPORT_WINDOW_NS:
-                    rows.popleft()
+                    rows.pop(0)
 
     def weak_eye(self, now_ns: int) -> str | None:
         """The eye that is hard to see while the other one is fine."""

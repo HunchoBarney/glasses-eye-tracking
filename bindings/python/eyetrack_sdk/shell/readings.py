@@ -5,9 +5,8 @@ from collections.abc import Callable
 import math
 from typing import TYPE_CHECKING, NamedTuple
 
-from ..app_state import CameraRow
-
 if TYPE_CHECKING:
+    from ..app_state import CameraRow
     from .app import TrayApp
 
 MEASURES: tuple[tuple[str, str, Callable[[float], str]], ...] = (

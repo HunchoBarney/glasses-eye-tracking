@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..capture import CameraInfo
 from ..onboarding import plan_cameras
 
 if TYPE_CHECKING:
+    from ..capture import CameraInfo
     from .app import TrayApp
 
 # Seconds before each retry. A loose plug recovers at once; a missing pair is not hammered.

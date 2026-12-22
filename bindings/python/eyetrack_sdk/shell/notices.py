@@ -4,10 +4,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from ..status import MODE_LABELS, Situation, Status
+from ..status import MODE_LABELS
 from .tray import tray_place
 
 if TYPE_CHECKING:
+    from ..status import Situation, Status
     from .app import TrayApp
 
 # How long the dot is on hold before a notice says so.

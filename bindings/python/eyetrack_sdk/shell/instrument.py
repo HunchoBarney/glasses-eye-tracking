@@ -1,12 +1,17 @@
 """Resolution-independent illustrations for the glasses and screen check."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QGradient, QLinearGradient, QPainter, QPaintEvent, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from . import theme
 from .widgets import vector_path
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QGradient, QPaintEvent
 
 SILVER = "#939393", "#fafafa", "#c5c5c5", "#ededeb", "#969696"
 GRAPHITE = "#111111", "#454545", "#242424", "#383838", "#0a0a0a"

@@ -5,14 +5,16 @@ import sys
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QScreen
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from ..status import Status
 from . import theme
 from .widgets import draw_icon
 
 if TYPE_CHECKING:
+    from PySide6.QtGui import QAction, QScreen
+
+    from ..status import Status
     from .app import TrayApp
 
 
