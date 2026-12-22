@@ -12,7 +12,7 @@ from synthetic_eyes import eyes_looking_at
 from eyetrack_sdk import Sdk
 from eyetrack_sdk.dot_presenter import EyePresence
 from eyetrack_sdk.errors import FaultCode
-from eyetrack_sdk.eye_stream import EyeStream, input_age_ms
+from eyetrack_sdk.eye_stream import EyeStream, input_age_ns
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.runtime import TrackingRuntime
@@ -85,7 +85,7 @@ class ImageTests(RuntimeTest):
 
     def test_post_processing_age_check_fails_closed_using_one_identified_timestamp(self):
         for reason, age, change in (
-                ("stale_input", 150, lambda now: replace(now, value_ns=now.value_ns + 150 * MS)),
+                ("stale_input", 150 * MS, lambda now: replace(now, value_ns=now.value_ns + 150 * MS)),
                 ("invalid_input_time", None, lambda now: replace(now, clock_id=now.clock_id + 1)),
                 ("invalid_input_time", None, lambda now: replace(now, domain=ClockDomain.REPLAY)),
                 ("invalid_input_time", None, lambda now: replace(now, valid=False)),
@@ -100,13 +100,31 @@ class ImageTests(RuntimeTest):
                 self.assertIsNone(observation.point)
                 self.assertFalse(self.runtime.previews["right_eye"][1].valid)
                 self.assertEqual(stream.reason, reason)
-                self.assertEqual(input_age_ms(observation.timestamp, checked_at), age)
+                self.assertEqual(input_age_ns(observation.timestamp, checked_at), age)
                 self.assertEqual(stream.supported.total, 0)
 
     def test_clock_mismatch_and_future_time_have_no_comparable_input_age(self):
         seen = self.clock.now()
-        self.assertIsNone(input_age_ms(seen, replace(seen, value_ns=seen.value_ns - 1)))
-        self.assertIsNone(input_age_ms(seen, replace(seen, clock_id=seen.clock_id + 1)))
+        self.assertIsNone(input_age_ns(seen, replace(seen, value_ns=seen.value_ns - 1)))
+        self.assertIsNone(input_age_ns(seen, replace(seen, clock_id=seen.clock_id + 1)))
+
+
+class SeedingTests(RuntimeTest):
+    def test_a_pupil_found_in_an_image_that_grew_old_meanwhile_is_not_followed(self):
+        runtime = self.runtime
+        for search_ms, found in ((150, []), (20, ["right_eye"])):
+            with self.subTest(search_ms=search_ms):
+                run_eye_loop(runtime, [eye_image(self.clock.now())], fake_tracker())
+                runtime.stop_event.clear()
+                self.pretend_streaming_since(self.clock.ns)
+
+                def detect(*_, search_ms=search_ms):
+                    self.clock.ns += search_ms * MS
+                    return PUPIL
+
+                with patch.object(runtime._seed_detector, "detect", side_effect=detect):
+                    self.assertEqual(runtime.auto_seed_once(), found)
+                self.assertEqual(runtime.selected_regions, set(found))
 
 
 class CameraReportTests(RuntimeTest):

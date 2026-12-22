@@ -30,7 +30,7 @@ class ControllerTest(unittest.TestCase):
 
     def setUp(self):
         self.clock, self.sequence, self.slip = Clock(), 0, 0
-        for module in ("app_controller", "calibration_store", "desktop_output"):
+        for module in ("app_controller", "calibration_store", "desktop_output", "screen_fit"):
             self.start_patch(f"eyetrack_sdk.{module}.time", SimpleNamespace(monotonic=self.clock.monotonic))
         self.start_patch("eyetrack_sdk.runtime.CameraCapture", Mock(side_effect=AssertionError("opened a camera")))
         self.start_patch("eyetrack_sdk.app_controller.AppController.PUBLISH_SECONDS", 0)
