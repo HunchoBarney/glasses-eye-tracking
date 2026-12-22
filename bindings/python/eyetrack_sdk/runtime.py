@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import logging
 import math
 import secrets
 import threading
@@ -9,6 +10,7 @@ import time
 
 from . import SdkError, orient_intrinsics
 from .capture import CameraCapture, CaptureApi
+from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
 from .eye_model import EyeModel3D, EyeModelEstimate
 from .dot_presenter import PARK_NS, EyePresence
@@ -24,6 +26,9 @@ from .world_gaze import (
     quad_distance, sample_luma, screen_geometries,
 )
 
+logger = logging.getLogger(__name__)
+
+EYE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye"}
 EYE_MODES = {"detail": (640, 480, 30), "fast": (320, 240, 120)}
 STALE_STREAM_NS = 500_000_000
 RECONNECT_NS = 2_000_000_000
@@ -75,7 +80,8 @@ class TrackingRuntime:
         self.previews, self.observations, self.regions = {}, {}, {}
         self.model_states = {}
         self.selected_regions = set()
-        self.generation, self.ready, self.error = secrets.randbits(52), False, None
+        self.generation, self.ready = secrets.randbits(52), False
+        self.fault: Fault | None = None
         self._last_usable_ns = None
         # Last time each eye camera showed an eye (EyePresence); kept across
         # resets because it describes the camera view, not the mapping.
@@ -115,8 +121,7 @@ class TrackingRuntime:
             with ExitStack() as stack:
                 captures = {}
                 configs = {config.role: config for config in self.profile}
-                if self.refresh_cameras is not None:
-                    self.refresh_cameras()
+                self._find_eye_cameras()
                 if self.world_camera is not None:
                     try:
                         configured = self.world_camera.device_instance_id
@@ -140,9 +145,9 @@ class TrackingRuntime:
                             width=width, height=height, fps_numerator=fps,
                             configuration_id=1 if self.eye_mode == "detail" else 2))
                     except (RuntimeError, ValueError, OSError) as error:
-                        label = "Right eye" if role == "right_eye" else "Left eye"
-                        raise RuntimeError(
-                            f"{label} camera could not open: {error}. "
+                        raise FaultError(
+                            fault_from(error).code,
+                            f"{EYE_LABELS[role]} camera could not open: {error}. "
                             "Check Camera connections in Setup.") from error
                     captures[role] = capture
                     width, height = self.sdk.dimensions(capture.info.width, capture.info.height, config.orientation)
@@ -200,7 +205,8 @@ class TrackingRuntime:
                         if time.monotonic() >= next_connection_check:
                             self.check_camera_connections()
                             if self._streams_stalled(None, RECONNECT_NS):
-                                raise RuntimeError("The eye cameras stopped sending images. Check the cables.")
+                                raise FaultError(FaultCode.STREAM_STALE,
+                                                 "The eye cameras stopped sending images. Check the cables.")
                             next_connection_check = time.monotonic() + 0.5
                         if time.monotonic() >= next_auto_seed:
                             self.auto_seed_once()
@@ -232,6 +238,26 @@ class TrackingRuntime:
             if self.feature_log is not None:
                 self.feature_log.close()
 
+    def _find_eye_cameras(self):
+        """refresh_cameras raises ValueError when the saved pair is not connected."""
+        if self.refresh_cameras is None:
+            return
+        try:
+            self.refresh_cameras()
+        except ValueError as error:
+            raise FaultError(FaultCode.CAMERA_MISSING, str(error)) from error
+
+    @staticmethod
+    def _read_eye(role, capture):
+        """An open camera that is no longer found was unplugged, not missing from the start."""
+        try:
+            return capture.read(timeout_ms=20)
+        except SdkError as error:
+            if fault_from(error).code != FaultCode.CAMERA_MISSING:
+                raise
+            raise FaultError(FaultCode.CAMERA_DISCONNECTED,
+                             f"{EYE_LABELS[role]} camera was unplugged. Check the cable.") from error
+
     def _submit_gaze(self, pair, now, last_signature):
         motion = self.session.motion
         signature = (self.generation, self.session.stage, id(motion),
@@ -254,7 +280,7 @@ class TrackingRuntime:
             next_stats = time.monotonic() + 0.5
             presence = EyePresence()
             while not self.stop_event.is_set():
-                frame = capture.read(timeout_ms=20)
+                frame = self._read_eye(role, capture)
                 if frame is None:
                     continue
                 with self.lock:
@@ -583,12 +609,13 @@ class TrackingRuntime:
                     return False
             return True
 
-    def stream_fault(self, now_ns):
-        """A message when neither eye camera has delivered an image for
-        STALE_STREAM_NS, else None. One quiet camera is one-eye tracking."""
-        if self._streams_stalled(now_ns, STALE_STREAM_NS):
-            return "The eye cameras stopped sending images. Check the cables, then choose Reconnect."
-        return None
+    def stream_fault(self, now_ns: int) -> Fault | None:
+        """The fault once neither eye camera has delivered an image for
+        STALE_STREAM_NS. One quiet camera is one-eye tracking."""
+        if not self._streams_stalled(now_ns, STALE_STREAM_NS):
+            return None
+        return Fault(FaultCode.STREAM_STALE,
+                     "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
 
     def glasses_off(self, now_ns):
         """True once neither eye camera has shown an eye for PARK_NS while
@@ -610,11 +637,14 @@ class TrackingRuntime:
             return tuple(self.observations.get(role) for role in ("right_eye", "left_eye"))
 
     def _fail(self, error):
-        import traceback
-        traceback.print_exc()
+        fault = fault_from(error)
+        if fault.code == FaultCode.INTERNAL:
+            logger.error("Eye tracking stopped on an internal error", exc_info=error)
+        else:
+            logger.warning("Eye tracking stopped (%s): %s", fault.code, fault.message)
         with self.lock:
-            if self.error is None:
-                self.error = str(error)
+            if self.fault is None:
+                self.fault = fault
             self.ready = False
             self.reset("Camera pipeline stopped.")
         self.stop_event.set()
@@ -784,12 +814,13 @@ class TrackingRuntime:
             with self.lock:
                 self.assignment_confirmed = False
                 self.reset("Eye camera connections changed. Reconnect and check the eye sides.")
-            raise RuntimeError("Eye cameras were unplugged or changed. Reconnect and confirm the eye sides.")
+            raise FaultError(FaultCode.CAMERA_DISCONNECTED,
+                             "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides.")
 
     def camera_views_ready(self):
         """Assignment confirmation needs fresh images, not successful pupil detection."""
         with self.lock:
-            if not self.ready or self.error or self.stop_event.is_set():
+            if not self.ready or self.fault or self.stop_event.is_set():
                 return False
             now = self.capture_api.now()
             for role in ("right_eye", "left_eye"):
@@ -867,7 +898,7 @@ class TrackingRuntime:
     def snapshot(self):
         with self.lock:
             return (self.session.stage, self.session.target, self.session.message,
-                    self.session.metrics, dict(self.previews), self.error,
+                    self.session.metrics, dict(self.previews), self.fault,
                     self.session.collection(self.capture_api.now().value_ns), dict(self.model_states))
 
     def performance_snapshot(self):

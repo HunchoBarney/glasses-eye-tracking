@@ -5,6 +5,7 @@ from collections import deque
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 import json
+import logging
 import math
 from queue import Empty, Full, Queue
 import secrets
@@ -16,11 +17,15 @@ from .camera_settings import _device_key
 from .desktop import (clamp_to_displays, desktop_point, desktop_targets, display_normalized,
                       display_pixel, virtual_normalized, virtual_pixel)
 from .dot_presenter import DotPresenter
+from .errors import Fault, FaultCode, fault_from
 from .eye_views import EyeViews
 from .presentation import ReferencePresenter
 from .samples import SourceKind
 from .tracking import (CalibrationSession, QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
                        TRAIN_TARGETS, VALIDATION_TARGETS)
+
+
+logger = logging.getLogger(__name__)
 
 
 class CommandError(ValueError):
@@ -138,7 +143,7 @@ class AppController:
         self._state_json = b"{}"
         self.state = {}
         self._closing_worker = None
-        self._closing_error = None
+        self._session_fault: Fault | None = None
         self._restart = False
         self.wants_quit = False
         self._next_publish = 0.0
@@ -150,7 +155,7 @@ class AppController:
         self._dot_frame = (False, False)
         self._offscreen_since = None
         self.dot_status = None
-        self.overlay_error = None
+        self.display_fault: Fault | None = None
         self._steady = {}
         self._last_dot = None
         self._retry_dot = None
@@ -191,13 +196,13 @@ class AppController:
         if self.runtime is not None or self._closing_worker is not None:
             raise CommandError("The cameras are already running or still stopping.")
         self.runtime_id = secrets.token_hex(12)
-        self._closing_error = None
+        self._session_fault = None
         self._last_dot = self._offscreen_since = None
         self._forget_fit()
         try:
             self.runtime = self.runtime_factory()
         except (OSError, RuntimeError, ValueError) as error:
-            self.connection_state, self._closing_error = "error", str(error)
+            self.connection_state, self._session_fault = "error", fault_from(error)
             self._publish()
             return
         self.eye_views = EyeViews(self.runtime)
@@ -249,13 +254,14 @@ class AppController:
         runtime.cancel_calibration("Cameras stopped. Set up screen gaze again after reconnecting.")
         runtime.stop_event.set()
         runtime.input_event.set()
-        self.connection_state, self._closing_error = "stopping", None
+        self.connection_state, self._session_fault = "stopping", None
 
         def close_runtime():
             try:
                 runtime.close()
             except Exception as error:
-                self._closing_error = str(error)
+                logger.exception("The eye cameras did not close cleanly")
+                self._session_fault = fault_from(error)
 
         self._closing_worker = threading.Thread(target=close_runtime, name="eyetrack-stop", daemon=True)
         self._closing_worker.start()
@@ -418,7 +424,7 @@ class AppController:
             return None
         with runtime.lock:
             session = runtime.session
-            if (not runtime.ready or runtime.error or runtime.stop_event.is_set() or
+            if (not runtime.ready or runtime.fault or runtime.stop_event.is_set() or
                     not runtime.assignment_confirmed or session.motion is not None or session.world_mode):
                 return None
             candidate = CalibrationSession(session.api, source_kind=session.source_kind, space_id=session.space_id)
@@ -618,16 +624,16 @@ class AppController:
         if self._closing_worker is not None and not self._closing_worker.is_alive():
             self._closing_worker.join()
             self._closing_worker = None
-            if self._closing_error:
-                self.connection_state, self.notice = "error", self._closing_error
+            if self._session_fault:
+                self.connection_state, self.notice = "error", self._session_fault.message
                 self._restart = False
             else:
                 self.runtime = self.eye_views = None
                 self.connection_state = "stopped"
             self._publish()
-        if self.runtime is not None and self._closing_worker is None and not self._closing_error:
+        if self.runtime is not None and self._closing_worker is None and not self._session_fault:
             with self.runtime.lock:
-                if self.runtime.error:
+                if self.runtime.fault:
                     self.connection_state = "error"
                 elif self.runtime.ready:
                     self.connection_state = "connected"
@@ -769,7 +775,7 @@ class AppController:
             self._previous_fit = None
             return
         with runtime.lock:
-            if (self.connection_state != "connected" or not runtime.ready or runtime.error or
+            if (self.connection_state != "connected" or not runtime.ready or runtime.fault or
                     not runtime.assignment_confirmed or runtime.stop_event.is_set() or
                     previous.generation != runtime.generation or previous.store is not self.calibration_store or
                     runtime.session.mapping_suspect):
@@ -984,145 +990,183 @@ class AppController:
                 self.dot_presenter.update(session.eye_estimates_ns, {
                     eye: ((point[0] + dx, point[1] + dy), *rest)
                     for eye, (point, *rest) in session.eye_estimates.items() if not hold})
-            glasses_off = getattr(runtime, "glasses_off", None)
-            stream_fault = getattr(runtime, "stream_fault", None)
-            glasses_off = bool(glasses_off and glasses_off(now.value_ns))
-            fault = stream_fault(now.value_ns) if stream_fault else None
+            glasses_off = runtime.glasses_off(now.value_ns)
+            fault = runtime.stream_fault(now.value_ns)
         if stage != "live" or self.calibration_display is None or not self.displays:
             self.dot_presenter.reset()
             self.dot_marker.hide()
             return
         self._dot_frame = (world_mode, simulated)
-        view = self.dot_presenter.render(now.value_ns, glasses_off=glasses_off, fault=fault, hold=reason)
+        view = self.dot_presenter.render(now.value_ns, glasses_off=glasses_off,
+                                         fault=fault.message if fault else None, hold=reason)
         self._show_dot(view, now.value_ns, sample_ns=sample_ns, generation=generation)
 
+    @property
+    def fault(self) -> Fault | None:
+        """The one problem to tell the wearer about: the cameras first, then the
+        display, then a stream that has only just gone quiet."""
+        runtime = self.runtime
+        if self.connection_state == "error":
+            return self._session_fault or runtime.fault
+        if self.display_fault is not None:
+            return self.display_fault
+        if self.connection_state == "connected":
+            return runtime.stream_fault(runtime.capture_api.now().value_ns)
+        return None
+
     def _present(self):
+        """Draw the fit marker and the dot for this tick.
+
+        A drawing can fail for a moment, for example while Windows changes the
+        displays. That is reported and tried again on the next tick. It never
+        touches the wearer's fit, so the dot returns with the first good frame.
+        """
+        reference_fault = self._draw(self._present_reference)
+        if reference_fault and self._active():
+            self._draw(self._abandon_unseen_fit)
+        dot_fault = self._draw(self._present_dot)
+        if dot_fault:
+            self._clear_dot_state()
+        self.display_fault = dot_fault or reference_fault
+
+    def _draw(self, draw) -> Fault | None:
+        try:
+            draw()
+        except Exception as error:
+            if self.display_fault is None:
+                logger.error("Could not draw on the desktop. Trying again on every frame.", exc_info=error)
+            return Fault(FaultCode.DISPLAY_FAILED, str(error) or type(error).__name__)
+        return None
+
+    def _abandon_unseen_fit(self):
+        """A fit whose dots cannot be seen would only record guesses."""
+        message = "Desktop marker unavailable. Check the display and reconnect."
+        self._take_fit_warning()
+        self.runtime.cancel_calibration(message)
+        self.fit_failure = message
+        self.output_enabled = self.fit_suspect
+        self._restore_previous()
+        self._hide_markers()
+
+    def _clear_dot_state(self):
         self._dot_visible = False
-        self.dot_status = None
-        self._last_dot = None
+        self.dot_status = self._last_dot = None
+
+    def _tracking(self):
+        return (self.runtime is not None and self.connection_state == "connected" and
+                getattr(self.runtime, "assignment_confirmed", True))
+
+    def _present_reference(self):
+        if not self._tracking():
+            return
+        runtime = self.runtime
+        runtime.auto_resume_world_lock()
+        stage, target, _, _, _, _, collection, _ = runtime.snapshot()
+        with runtime.lock:
+            world_mode = runtime.session.world_mode
+            if runtime.session.source_kind != SourceKind.LIVE:
+                collection = {**collection, "simulated": True}
+        if self.fiducials is not None:
+            # Only the head-free (world) path needs the corner anchors —
+            # head-still calibration must not light them up or burn the
+            # world worker's detection cycles.
+            want_fiducials = (world_mode and self.calibration_display is not None and
+                              (stage in ("calibrate", "validate") or
+                               (stage == "live" and self.output_enabled)))
+            if want_fiducials:
+                if not self.fiducials.visible or self.fiducials.display != self.calibration_display:
+                    self.fiducials.show(self.calibration_display)
+                runtime.fiducials_active = True
+            elif self.fiducials.visible:
+                self.fiducials.hide()
+                runtime.fiducials_active = False
+        if self.reference is not None:
+            self.reference.show(target, collection, self.calibration_surface, time.monotonic(),
+                                runtime.present_target)
+
+    def _present_dot(self):
+        self._clear_dot_state()
         if self._retry_dot is not None:
-            if self.connection_state != "connected" or not getattr(self.runtime, "assignment_confirmed", True):
-                try:
-                    self._show_retry_dot()
-                except Exception as error:
-                    self.overlay_error = str(error)
-                    self._retry_dot = None
-                    self._hide_markers()
+            if not self._tracking():
+                self._show_retry_dot()
                 return
             if not self.has_mapping:
                 self._retry_dot = None
         if self.connection_state != "connected" or self.runtime is None:
-            keep = (self.connection_state == "error" and self.output_enabled and
-                    self.output_mode == "gaze" and self.dot_marker is not None and
-                    self.dot_presenter.has_point)
-            self._hide_markers(dot=not keep)
-            if not keep:
-                self.dot_presenter.reset()
-                return
-            # A failed camera keeps the dot where it was, in the error look.
-            error = self._closing_error or (self.runtime.error if self.runtime else None)
-            try:
-                self._show_dot(self.dot_presenter.render(
-                    None, fault=error or "The eye cameras stopped."))
-            except Exception as failure:
-                self.overlay_error = str(failure)
-                self.output_enabled = False
-                self._hide_markers()
+            self._present_disconnected()
             return
         runtime = self.runtime
         if not getattr(runtime, "assignment_confirmed", True):
             self._hide_markers()
             return
-        runtime.auto_resume_world_lock()
-        stage, target, _, _, _, _, collection, _ = runtime.snapshot()
+        if self.dot_marker is None:
+            return
         with runtime.lock:
+            stage, world_mode = runtime.session.stage, runtime.session.world_mode
             simulated = runtime.session.source_kind != SourceKind.LIVE
-            world_mode = runtime.session.world_mode
-        if simulated:
-            collection = {**collection, "simulated": True}
-        try:
-            if self.fiducials is not None:
-                # Only the head-free (world) path needs the corner anchors —
-                # head-still calibration must not light them up or burn the
-                # world worker's detection cycles.
-                want_fiducials = (world_mode and self.calibration_display is not None and
-                                  (stage in ("calibrate", "validate") or
-                                   (stage == "live" and self.output_enabled)))
-                if want_fiducials:
-                    if not self.fiducials.visible or self.fiducials.display != self.calibration_display:
-                        self.fiducials.show(self.calibration_display)
-                    runtime.fiducials_active = True
-                elif self.fiducials.visible:
-                    self.fiducials.hide()
-                    runtime.fiducials_active = False
-            if self.reference is not None:
-                self.reference.show(target, collection, self.calibration_surface, time.monotonic(),
-                                    runtime.present_target)
-            if self.dot_marker is None:
-                return
-            if stage in ("calibrate", "validate") or not self.output_enabled or runtime.model_only:
-                self.dot_presenter.reset()
-                self.dot_marker.hide()
-                return
-            if self.fit_suspect and self.selected_display is not None:
-                with runtime.lock:
-                    disagreeing = runtime.session.quarantined and len(runtime.session.eye_estimates) == 2
-                if disagreeing:
-                    self._present_gaze(runtime, stage, world_mode, simulated)
-                    return
-                if runtime.glasses_off(runtime.capture_api.now().value_ns):
-                    self.dot_marker.hide()
-                    return
-                point = self._suspect_point or next(
-                    (d for d in self.displays if d.primary), self.selected_display).point((0.5, 0.95))
-                self.dot_marker.present(point, state="lost", halo_px=DotPresenter.MAX_HALO_PX,
-                                        opacity=1.0, edge=None, test=simulated)
-                self._dot_visible = True
-                self.dot_status = {"state": "lost", "message": "Check the screen fit. Pointer actions are off.",
-                                   "opacity": 1.0, "halo_px": DotPresenter.MAX_HALO_PX, "edge": False}
-                return
-            if self.output_mode != "gaze":
-                state = runtime.motion_preview("right_eye" if self.output_mode == "right_motion" else "left_eye")
-                if state.point is None or self.selected_display is None:
-                    self.dot_marker.hide()
-                    return
-                point = (desktop_point(self.displays, state.point) if self.all_screens else
-                         self.selected_display.point(state.point))
-                if point is None:
-                    self.dot_marker.hide()
-                    return
-                self.dot_marker.show(point, kind="motion", radius=11, label="motion")
-            else:
-                self._present_gaze(runtime, stage, world_mode, simulated)
-                return
-            self._dot_visible = True
-        except Exception as error:
-            # A destroyed/markered Tk widget raises TclError; any marker failure
-            # degrades to a hidden dot rather than crashing the UI event loop.
-            self.overlay_error = str(error)
-            self.output_enabled = False
-            active = self._active()
-            message = "Desktop marker unavailable. Check the display and reconnect."
-            if active:
-                self._take_fit_warning()
-            runtime.cancel_calibration(message)
-            self._hide_markers()
-            if active:
-                self.fit_failure = message
-                self._restore_previous()
+        if stage in ("calibrate", "validate") or not self.output_enabled or runtime.model_only:
+            self.dot_presenter.reset()
+            self.dot_marker.hide()
+        elif self.fit_suspect and self.selected_display is not None:
+            self._present_suspect(runtime, stage, world_mode, simulated)
+        elif self.output_mode != "gaze":
+            self._present_motion_preview(runtime)
+        else:
+            self._present_gaze(runtime, stage, world_mode, simulated)
+
+    def _present_disconnected(self):
+        """A failed camera keeps the dot where it was, in the error look."""
+        keep = (self.connection_state == "error" and self.output_enabled and
+                self.output_mode == "gaze" and self.dot_marker is not None and
+                self.dot_presenter.has_point)
+        self._hide_markers(dot=not keep)
+        if keep:
+            self._show_dot(self.dot_presenter.render(None, fault=self.fault.message))
+        else:
+            self.dot_presenter.reset()
+
+    def _present_suspect(self, runtime, stage, world_mode, simulated):
+        """Hold a visibly uncertain dot until the wearer checks the fit."""
+        with runtime.lock:
+            disagreeing = runtime.session.quarantined and len(runtime.session.eye_estimates) == 2
+        if disagreeing:
+            self._present_gaze(runtime, stage, world_mode, simulated)
+            return
+        if runtime.glasses_off(runtime.capture_api.now().value_ns):
+            self.dot_marker.hide()
+            return
+        point = self._suspect_point or next(
+            (d for d in self.displays if d.primary), self.selected_display).point((0.5, 0.95))
+        self.dot_marker.present(point, state="lost", halo_px=DotPresenter.MAX_HALO_PX,
+                                opacity=1.0, edge=None, test=simulated)
+        self._dot_visible = True
+        self.dot_status = {"state": "lost", "message": "Check the screen fit. Pointer actions are off.",
+                           "opacity": 1.0, "halo_px": DotPresenter.MAX_HALO_PX, "edge": False}
+
+    def _present_motion_preview(self, runtime):
+        state = runtime.motion_preview("right_eye" if self.output_mode == "right_motion" else "left_eye")
+        point = None
+        if state.point is not None and self.selected_display is not None:
+            point = (desktop_point(self.displays, state.point) if self.all_screens else
+                     self.selected_display.point(state.point))
+        if point is None:
+            self.dot_marker.hide()
+            return
+        self.dot_marker.show(point, kind="motion", radius=11, label="motion")
+        self._dot_visible = True
 
     def _publish(self):
         performance, camera_status, metrics = {}, {}, None
         stage, message, collection, can_calibrate, ready_reason = (
             "align", "Start your eye cameras when ready.", {"phase": "inactive"}, False,
             "Start the eye cameras to continue.")
-        error, model_only, simulated, world_mode = None, False, False, False
+        model_only, simulated, world_mode = False, False, False
         assignment_confirmed = self.camera_settings is None
         can_confirm = False
         if self.runtime is not None:
             runtime = self.runtime
             with runtime.lock:
-                stage, _, message, metrics, _, error, collection, _ = runtime.snapshot()
+                stage, _, message, metrics, _, _, collection, _ = runtime.snapshot()
                 collection = {key: value for key, value in collection.items() if key != "token"}
                 pair = tuple(runtime.observations[role] for role in ("right_eye", "left_eye")
                              if role in runtime.observations)
@@ -1161,10 +1205,14 @@ class AppController:
                 row["status_state"] = ("stale" if raw == "stale" else "tracking" if steady else
                                        "acquiring" if raw == "tracking" else raw)
             camera_status = runtime.camera_status_snapshot()
+        fault = self.fault
         state = {
             "version": 1, "runtime_id": self.runtime_id, "test_mode": simulated,
-            "connection": {"state": self.connection_state, "error": error or self._closing_error},
-            "notice": self.notice, "overlay_error": self.overlay_error,
+            "connection": {"state": self.connection_state,
+                           "error": fault.message if fault and self.connection_state == "error" else None},
+            "fault": {"code": fault.code, "message": fault.message} if fault else None,
+            "notice": self.notice,
+            "overlay_error": self.display_fault.message if self.display_fault else None,
             "cameras": performance,
             "camera_setup": {
                 "available": self.camera_settings is not None,
@@ -1272,7 +1320,7 @@ class AppController:
         if pixel is None or stamp is None or view.state not in self.TRACKED_LOOKS or self.dot_presenter.confirming_move:
             return None
         with runtime.lock:
-            if (not runtime.ready or runtime.error or runtime.stop_event.is_set() or
+            if (not runtime.ready or runtime.fault or runtime.stop_event.is_set() or
                     getattr(runtime.session, "motion", None) is not None or
                     not getattr(runtime, "assignment_confirmed", True) or generation != runtime.generation or
                     runtime.session.stage != "live" or runtime.session.mapping_suspect or
