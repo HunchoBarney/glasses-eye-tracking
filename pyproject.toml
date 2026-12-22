@@ -1,0 +1,51 @@
+# Settings for the two code checkers. Run both with: python tools/check_code.py
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+cache-dir = ".build/ruff"
+src = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # names that are missing or never used, and Python's own style guide
+    "B", "A", "BLE", "DTZ", "G", "ISC", "LOG", "PGH", "PLE", "PLW", "RUF", "T10",  # likely mistakes
+    "C4", "FURB", "PERF", "PIE", "RET", "UP",  # a simpler or newer way to say the same
+    "I",            # one order for imports
+    "TC",           # an import that only types need must not load at run time
+]
+ignore = [
+    "B905",     # Nearly every zip() here joins points or other pairs of a fixed size, many of them in the live path.
+    "C408",     # dict(name=value) reads well for a row of results.
+    "E731",     # A short lambda with a name is fine.
+    "PLW0603",  # A module may keep the one thing it has, such as the theme in use.
+    "PLW2901",  # Narrowing a loop variable to the part that is used is clear enough.
+    "RUF001",   # The texts use real quotes, dashes and the multiplication sign.
+    "RUF005",   # Joining two lists with + is as clear as unpacking them.
+    "TC003",    # Python's own modules cost next to nothing, so they stay with the other imports.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"bindings/python/eyetrack_sdk/shell/app.py" = ["E402"]  # It notes the start time before anything loads.
+"tests/*" = [
+    "B023",    # A lambda made in a loop is called before the loop moves on.
+    "RUF012",  # Small stand-in classes may share a constant.
+]
+
+[tool.mypy]
+python_version = "3.13"
+platform = "win32"  # Check the Windows code, also when this runs on another system.
+strict = true
+warn_unreachable = true
+enable_error_code = [
+    "ignore-without-code", "possibly-undefined", "truthy-bool", "truthy-iterable",
+]
+files = ["bindings/python/eyetrack_sdk", "tools"]
+mypy_path = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench"]
+explicit_package_bases = true  # tools/ holds scripts that import each other by name, not a package.
+cache_dir = ".build/mypy"
+
+[[tool.mypy.overrides]]
+# NumPy and OpenCV give Any for much of their array arithmetic, so in these files the rule finds only that.
+module = ["eyetrack_sdk.pure_detector", "eyetrack_sdk.screen_pose", "legacy_scene", "rig_scene"]
+warn_return_any = false

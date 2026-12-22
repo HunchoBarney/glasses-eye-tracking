@@ -1,0 +1,5 @@
+# Everything the app needs, plus the two programs that check its code.
+# They are only for developing. The ZIP takes its packages from the other two files.
+-r requirements-app.txt
+ruff==0.17.8
+mypy==2.5.0

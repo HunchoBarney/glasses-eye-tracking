@@ -37,6 +37,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 **Dependencies and licences**
 
 - Approved: NumPy, OpenCV and PySide6, at the versions pinned in `requirements*.txt`. Ask before adding anything else.
+- Ruff and mypy, pinned in `requirements-dev.txt`, only check the code. The app never imports them and the ZIP never contains them.
 - Install them only into the project's `.venv`, never globally. The C++ library uses only the operating system.
 - PySide6 is LGPL: keep it unmodified and as separate, replaceable files.
 - No Pupil Labs code is used. `pupil-detectors` is LGPL-3.0 in its source although PyPI says MIT, so ask first. The released `pye3d` 0.3.2 is "All Rights Reserved", so it cannot be used.
@@ -63,6 +64,8 @@ The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profil
 ```
 
 This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs. On Windows, `--compiler clangcl` builds with Clang instead, as a second opinion on the C++.
+
+After changing Python, also run `.\.venv\Scripts\python tools\check_code.py`: Ruff and mypy read the code without running it, with the settings in `pyproject.toml`. CI does this on Windows. A one-line ignore names its rule and says why.
 
 After changing C++, also run `.\.venv\Scripts\python tools\verify.py --memory-check`: it runs the C++ and C tests with AddressSanitizer and fails on any memory error. CI does this on Windows.
 

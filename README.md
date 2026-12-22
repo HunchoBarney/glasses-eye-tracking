@@ -19,6 +19,13 @@ The third line builds the camera library and runs all the tests with simulated g
 
 **To update:** quit EyeTrack from the tray, get the new source, then run the last three lines again.
 
+**If you change the Python code**, install the two code checkers once and run them. Every pull request runs the same check:
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python tools\check_code.py
+```
+
 ## First use
 
 1. Put the glasses on, plug them in and press **Start**.
