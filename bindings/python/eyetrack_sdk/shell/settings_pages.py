@@ -332,7 +332,12 @@ class WearersPage(SettingsPage):
     def _signature(self) -> Hashable:
         app = self.app
         return (app.settings["wearer"], app.controller.has_mapping, app.paused, app.wearers.draft is not None,
-                app.camera_mode.current(), app.controller.fit_suspect)
+                app.camera_mode.current(), app.controller.fit_suspect, self._problem())
+
+    def _problem(self) -> Status | None:
+        """What keeps the selected wearer from having a dot, when a button can fix it."""
+        app, status = self.app, self.app.status()
+        return status if status.action and not app.wearers.draft and not app.controller.has_mapping else None
 
     def _build(self) -> None:
         app = self.app
@@ -351,11 +356,11 @@ class WearersPage(SettingsPage):
             frame.layout().addLayout(self._nobody())
         for index, wearer in enumerate(sorted(saved, key=lambda item: item.id != selected_id)):
             frame.layout().addWidget(self._row(wearer, selected=wearer.id == selected_id, first=index == 0))
-        status = app.status()
-        if selected and not app.wearers.draft and not app.controller.has_mapping and status.action:
-            fix = button(status.action_label)
-            fix.clicked.connect(lambda: app.do(status.action))
-            self.body.addWidget(setting_row(status.title, status.detail, fix))
+        problem = self._problem()
+        if selected and problem:
+            fix = button(problem.action_label)
+            fix.clicked.connect(lambda: app.do(problem.action))
+            self.body.addWidget(setting_row(problem.title, problem.detail, fix))
 
     @staticmethod
     def _nobody() -> QVBoxLayout:

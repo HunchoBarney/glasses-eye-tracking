@@ -218,6 +218,28 @@ class EverydayTests(unittest.TestCase):
         ui.refresh()
         self.assertFalse(ui.body.mode.isEnabled())
 
+    def test_the_open_wearers_page_follows_the_problem_and_its_fix(self):
+        from PySide6.QtWidgets import QPushButton
+        shell = self.everyday()
+        shell.camera_mode.use("fast")
+        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        ui = shell.open_settings("wearers")
+        fixes = {"Switch to Wide", "Reconnect now"}
+
+        def offered():
+            ui.refresh()
+            return fixes & {item.text() for item in ui.body.findChildren(QPushButton)}
+
+        self.assertEqual(offered(), {"Switch to Wide"})
+        self.world.plugged = False
+        self.assertTrue(rig.pump(lambda: shell.status().action == "reconnect", 6))
+        self.assertEqual(offered(), {"Reconnect now"})
+        self.world.plugged = True
+        self.assertTrue(rig.pump(lambda: shell.status().title == "Connecting", 6))
+        self.assertEqual(offered(), set())
+        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        self.assertEqual(offered(), {"Switch to Wide"})
+
     def test_mode_recovery_only_probes_a_trusted_otherwise_identical_fit(self):
         shell = self.everyday()
         store = shell.controller.calibration_store
