@@ -133,6 +133,8 @@ class AppController:
         self._steady = {}
         self._last_dot = None
         self._retry_dot = None
+        self._drawn_at = None  # The pixel where the dot is on the desktop now.
+        self._undrawn_since = None
         self._motion_fit_id: int | None = None
         self._publish()
 
@@ -182,7 +184,7 @@ class AppController:
         if self.reference is not None:
             self.reference.clear()
         if dot and self.dot_marker is not None:
-            self.dot_marker.hide()
+            self._hide_dot()
         self._dot_visible = False
 
     def stop(self, *, restart=False):
@@ -807,6 +809,14 @@ class AppController:
     OFFSCREEN_NS = 300_000_000
     OFFSCREEN_OPACITY = 0.55
 
+    def _draw_dot(self, point, *, state, halo_px, opacity=1.0, edge=None, test):
+        self.dot_marker.present(point, state=state, halo_px=halo_px, opacity=opacity, edge=edge, test=test)
+        self._drawn_at = point
+
+    def _hide_dot(self):
+        self.dot_marker.hide()
+        self._drawn_at = None
+
     def _show_dot(self, view, now_ns=None, *, sample_ns=None, generation=None):
         """Place the dot for a presenter view. Off-screen and monitor-gap
         points clamp to the nearest display edge."""
@@ -827,19 +837,21 @@ class AppController:
             if self._retry_dot is not None:
                 self._show_retry_dot()
                 return
-            self.dot_marker.hide()
+            self._hide_dot()
             return
         self._retry_dot = None
-        self.dot_marker.present(placed[0], state=view.state, halo_px=view.halo_px,
-                                opacity=opacity, edge=edge, test=self._dot_simulated)
+        self._draw_dot(placed[0], state=view.state, halo_px=view.halo_px,
+                       opacity=opacity, edge=edge, test=self._dot_simulated)
         self._dot_visible = opacity > 0
 
     def _show_retry_dot(self):
         point, simulated = self._retry_dot
-        self.dot_marker.present(point, state="error", halo_px=DotPresenter.MIN_HALO_PX,
-                                opacity=1.0, edge=None, test=simulated)
+        self._show_error_dot(point, "Reconnecting the eye cameras.", simulated)
+
+    def _show_error_dot(self, point, message, simulated):
+        self._draw_dot(point, state="error", halo_px=DotPresenter.MIN_HALO_PX, test=simulated)
         self._dot_visible = True
-        self.dot_status = {"state": "error", "message": "Reconnecting the eye cameras.",
+        self.dot_status = {"state": "error", "message": message,
                            "opacity": 1.0, "halo_px": DotPresenter.MIN_HALO_PX, "edge": False}
 
     def _present_gaze(self, runtime, stage, simulated):
@@ -882,7 +894,7 @@ class AppController:
             fault = runtime.stream_fault(now.value_ns)
         if stage != "live" or self.calibration_display is None or not self.displays:
             self.dot_presenter.reset()
-            self.dot_marker.hide()
+            self._hide_dot()
             return
         self._dot_simulated = simulated
         view = self.dot_presenter.render(now.value_ns, glasses_off=glasses_off,
@@ -915,6 +927,9 @@ class AppController:
         dot_fault = self._draw(self._present_dot)
         if dot_fault:
             self._clear_dot_state()
+            self._retire_stuck_dot(dot_fault)
+        else:
+            self._undrawn_since = None
         self.display_fault = dot_fault or reference_fault
 
     def _draw(self, draw) -> Fault | None:
@@ -925,6 +940,18 @@ class AppController:
                 logger.error("Could not draw on the desktop. Trying again on every frame.", exc_info=error)
             return Fault(FaultCode.DISPLAY_FAILED, str(error) or type(error).__name__)
         return None
+
+    def _retire_stuck_dot(self, fault):
+        """A dot that is no longer redrawn still looks live. After as long as a
+        blink may last, grey it where it is, or hide it if that fails too."""
+        now = time.monotonic()
+        if self._undrawn_since is None:
+            self._undrawn_since = now
+        if self._drawn_at is None or now - self._undrawn_since < DotPresenter.BLINK_NS / 1e9:
+            return
+        if self._draw(lambda: self._show_error_dot(self._drawn_at, fault.message, self._dot_simulated)):
+            self._clear_dot_state()
+            self._draw(self._hide_dot)
 
     def _abandon_unseen_fit(self):
         """A fit whose dots cannot be seen would only record guesses."""
@@ -978,7 +1005,7 @@ class AppController:
             simulated = runtime.session.source_kind != SourceKind.LIVE
         if stage in ("calibrate", "validate") or not self.output_enabled:
             self.dot_presenter.reset()
-            self.dot_marker.hide()
+            self._hide_dot()
         elif self.fit_suspect and self.displays:
             self._present_suspect(runtime, stage, simulated)
         else:
@@ -1002,12 +1029,11 @@ class AppController:
             self._present_gaze(runtime, stage, simulated)
             return
         if runtime.glasses_off(runtime.capture_api.now().value_ns):
-            self.dot_marker.hide()
+            self._hide_dot()
             return
         point = self._suspect_point or next(
             (d for d in self.displays if d.primary), self.displays[0]).point((0.5, 0.95))
-        self.dot_marker.present(point, state="lost", halo_px=DotPresenter.MAX_HALO_PX,
-                                opacity=1.0, edge=None, test=simulated)
+        self._draw_dot(point, state="lost", halo_px=DotPresenter.MAX_HALO_PX, test=simulated)
         self._dot_visible = True
         self.dot_status = {"state": "lost", "message": "Check the screen fit. Pointer actions are off.",
                            "opacity": 1.0, "halo_px": DotPresenter.MAX_HALO_PX, "edge": False}
