@@ -11,7 +11,7 @@ import time
 from typing import TYPE_CHECKING
 
 from .calibration_store import fit_geometry
-from .camera_settings import CameraSettings, _device_key
+from .camera_settings import CameraSettings, device_key
 from .desktop import (clamp_to_displays, desktop_point, desktop_targets, display_pixel,
                       virtual_normalized, virtual_pixel)
 from .dot_presenter import DotPresenter
@@ -81,9 +81,6 @@ class _DesktopSurface:
                          else (TRAIN_TARGETS, VALIDATION_TARGETS))
         return (desktop_targets(self.displays, train, minimum=7),
                 desktop_targets(self.displays, checks, minimum=3))
-
-
-_Steady = Steady  # onboarding.py still imports this name.
 
 
 def json_safe(value):
@@ -579,7 +576,7 @@ class AppController:
     def _fingerprint(self, runtime, scope):
         """The geometry a mapping depends on: which camera is each eye, its
         mounting, the capture mode and the screen layout it covers."""
-        eyes = {config.role: [_device_key(config.device_instance_id, config.platform),
+        eyes = {config.role: [device_key(config.device_instance_id, config.platform),
                               int(config.orientation)]
                 for config in runtime.profile if config.role in ("right_eye", "left_eye")}
         screen = {"displays": [asdict(item) for item in self.displays]}
@@ -1135,7 +1132,7 @@ class AppController:
             raise CommandError("Scene camera is closing. Try again in a moment.")
         with runtime.lock:
             key = {"fit": runtime.session.calibration_id, "offset": list(self.gaze_offset),
-                   "camera": _device_key(config.device_instance_id, config.platform),
+                   "camera": device_key(config.device_instance_id, config.platform),
                    "orientation": int(config.orientation)}
         motion = HeadMotion(self.fit_displays, self.gaze_offset, self.calibration_store.scene_reference(key))
         with runtime.lock:
