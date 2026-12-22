@@ -2067,6 +2067,19 @@ class LiveCalibrationControlTests(unittest.TestCase):
         _, controller = self.restarted(CalibrationStore(store.path.parent))
         self.assertFalse(controller.has_mapping)
 
+    def test_a_saved_fit_that_was_busy_is_read_again(self):
+        store, _ = self.saved_fit()
+        saved = store.load()[1]["calibration_id"]
+        with patch("pathlib.Path.open", side_effect=PermissionError("busy")), \
+                self.assertLogs("eyetrack_sdk.app_controller", "WARNING") as logs:
+            runtime, controller = self.restarted(CalibrationStore(store.path.parent))
+            controller.tick()
+            self.assertFalse(controller.has_mapping)
+        self.assertEqual(len(logs.output), 1)
+        controller.tick()
+        self.assertTrue(controller.has_mapping)
+        self.assertEqual(runtime.session.calibration_id, saved)
+
     def test_pending_conflict_survives_camera_reset_before_the_controller_polls(self):
         store, _ = self.saved_fit()
         with patch.object(self.controller, "tick"):

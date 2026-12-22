@@ -102,6 +102,7 @@ class AppController:
         self._scope = "main"
         self._short_check = False
         self._saved_calibration_id = self._restore_key = None
+        self._restore_failed = False
         self._fit_saved = True
         self._previous_fit = self.fit_failure = None
         self.fit_suspect = self._full_retry = False
@@ -681,7 +682,15 @@ class AppController:
         if not self._quarantines.settled(store, candidates[0]["eyes"]):
             self.fit_suspect = self.output_enabled = True
             return
-        saved = store.select(candidates)
+        try:
+            saved = store.select(candidates)
+        except OSError:
+            self._restore_key = None  # Another program may only be holding the file: look again next frame.
+            if not self._restore_failed:
+                logger.warning("Could not read the saved screen fits. Trying again on every frame.", exc_info=True)
+            self._restore_failed = True
+            return
+        self._restore_failed = False
         if saved is None:
             return
         fingerprint, mapping, offset, suspect = saved
