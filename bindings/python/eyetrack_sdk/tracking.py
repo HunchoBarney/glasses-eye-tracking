@@ -112,7 +112,6 @@ class CalibrationSession:
         self.collect_start = self.collect_end = self.next_collect_at = None
         self.settle_ns = self.SETTLE_NS
         self._clear_hold()
-        self.guided = False
         self.attempt = 0
         self.completed = 0
         self.retry_reason = None
@@ -224,8 +223,8 @@ class CalibrationSession:
         offset = len(self.train_targets) if self.stage == "validate" else 0
         return offset + self.index + 1, len(self.train_targets) + len(self.validation_targets)
 
-    def start(self, width: int, height: int, *, guided: bool = False, mode="full",
-              require_presentation=False, targets=None):
+    def start(self, width: int, height: int, *, mode="full", require_presentation=False,
+              targets=None):
         if type(width) is not int or type(height) is not int or width < 100 or height < 100:
             raise ValueError("Calibration surface is too small")
         if mode not in ("quick", "full"):
@@ -239,7 +238,6 @@ class CalibrationSession:
         self.width, self.height = width, height
         self.reset()
         self.stage = "calibrate"
-        self.guided = guided
         self.mode = mode
         self.train_targets, self.validation_targets = train, validation
         if len(self.train_targets) >= 5:
@@ -251,10 +249,7 @@ class CalibrationSession:
         self.presentation_required = require_presentation
         self.intro_kind = "start"
         self.attempt = 0
-        self.message = (
-            "Get ready. Follow the marker and hold until it says Captured."
-            if guided else "Get ready. Each marker waits for Space or Capture point."
-        )
+        self.message = "Get ready. Follow the marker and hold until it says Captured."
 
     @staticmethod
     def _require_independent(train, validation, minimum, limits):
@@ -306,31 +301,12 @@ class CalibrationSession:
         self.intro_kind = self.intro_end = None
         self.message = "Follow the marker. Completed points are kept."
 
-    def collect(self, now_ns: int):
-        """Request capture without bypassing presentation, countdown, or settling."""
-        if (self.target is None or self.collect_end is not None or self.paused or self.feedback_pending):
-            return False
-        if self.presented_token != self.target_token:
-            if self.presentation_required:
-                return False
-            self.present_target(self.target_token, now_ns)
-        if self.next_collect_at is None or now_ns < self.next_collect_at:
-            return False
-        self.next_collect_at = None
-        self.collect_start = now_ns
-        self.collect_end = self.collect_start + self.COLLECT_NS
-        self._clear_hold()
-        self.retry_reason = None
-        self.message = "Hold your gaze on the centre until the ring fills."
-        return True
-
     def collection(self, now_ns: int):
         common = {"attempt": self.attempt, "target": self.target_number(), "completed": self.completed,
                   "token": self.target_token, "samples": len(self.collected),
                   "rechecking": self.rechecking,
                   "required_samples": MIN_SAMPLES, "mode": self.mode,
-                  "guided": self.guided, "settle_ms": self.settle_ns / 1e6,
-                  "retry_reason": self.retry_reason}
+                  "settle_ms": self.settle_ns / 1e6, "retry_reason": self.retry_reason}
         if self.stage not in ("calibrate", "validate"):
             return {**common, "phase": "inactive"}
         if self.paused:
@@ -339,7 +315,7 @@ class CalibrationSession:
             return {**common, "phase": "captured", "progress": 1.0,
                     "remaining_ms": (self.FEEDBACK_NS if self.feedback_until is None else
                                      max(0, self.feedback_until - now_ns)) / 1e6}
-        if self.presentation_required and self.presented_token != self.target_token:
+        if self.presented_token != self.target_token:
             return {**common, "phase": "presenting"}
         if self.intro_end is not None and now_ns < self.intro_end:
             return {**common, "phase": "countdown" if self.intro_kind == "start" else "validation_intro",
@@ -352,12 +328,8 @@ class CalibrationSession:
             if self.collect_end > self.collect_start + self.COLLECT_NS:
                 progress = min(progress, 0.98)
             return {**common, "phase": "capture", "progress": progress}
-        if self.next_collect_at is not None:
-            remaining_ms = max(0, (self.next_collect_at - now_ns) / 1e6)
-            return {**common, "phase": "settle" if remaining_ms else "waiting" if self.guided else "hold",
-                    "remaining_ms": remaining_ms,
-                    "retry_reason": self.retry_reason}
-        return {**common, "phase": "hold"}
+        remaining_ms = max(0, (self.next_collect_at - now_ns) / 1e6)
+        return {**common, "phase": "settle" if remaining_ms else "waiting", "remaining_ms": remaining_ms}
 
     @staticmethod
     def _clock_known(now: Timestamp):
@@ -398,7 +370,7 @@ class CalibrationSession:
             if self.feedback_until is not None and now.value_ns >= self.feedback_until:
                 self._advance_target()
             return
-        if self.guided and self.collect_end is None:
+        if self.collect_end is None:
             self._start_due_hold(pair, now)
         if self.collect_end is not None:
             if self.usable(pair, now):
@@ -421,10 +393,15 @@ class CalibrationSession:
         return True
 
     def _start_due_hold(self, pair, now):
-        if self.next_collect_at is None or now.value_ns < self.next_collect_at:
+        if now.value_ns < self.next_collect_at:
             return
         if self.usable(pair, now):
-            self.collect(now.value_ns)
+            self.next_collect_at = None
+            self.collect_start = now.value_ns
+            self.collect_end = self.collect_start + self.COLLECT_NS
+            self._clear_hold()
+            self.retry_reason = None
+            self.message = "Hold your gaze on the centre until the ring fills."
         elif now.value_ns - self.next_collect_at >= self.WAIT_LIMIT_NS:
             self.pause("Both pupils need fresh, stable tracking.")
         else:
@@ -468,8 +445,8 @@ class CalibrationSession:
         """One bounded continuation of a supported hold, never a fresh attempt."""
         end = self.collect_end
         times = self.collected_times
-        if (not self.guided or end != self.collect_start + self.COLLECT_NS or
-                len(times) < MIN_SAMPLES // 2 or times[-1] - times[0] < self.MIN_SUPPORT_SPAN_NS or
+        if (end != self.collect_start + self.COLLECT_NS or len(times) < MIN_SAMPLES // 2 or
+                times[-1] - times[0] < self.MIN_SUPPORT_SPAN_NS or
                 end - times[-1] >= self.BLINK_GRACE_NS):
             return False
         if len(times) < MIN_SAMPLES:
@@ -498,10 +475,7 @@ class CalibrationSession:
             return
         self._present_anew()
         self.intro_kind = self.intro_end = self.next_collect_at = None
-        if self.guided:
-            self.message = f"{reason} The marker stays here for another attempt."
-        else:
-            self.message = f"{reason} Press Space to retry."
+        self.message = f"{reason} The marker stays here for another attempt."
 
     def _stable_center(self):
         if len(self.collected) < MIN_SAMPLES:
@@ -542,7 +516,7 @@ class CalibrationSession:
     def _finish_collection(self, now_ns: int):
         problem = self._hold_problem(self.collect_end)
         self.collect_start = self.collect_end = None
-        if problem is None and self.guided and self._late_movement():
+        if problem is None and self._late_movement():
             self.settle_ns = self.SETTLE_NS + self.MIN_SUPPORT_SPAN_NS
             problem = "Keep looking at this dot. Take a little more time."
         center = self._stable_center() if problem is None else None
@@ -609,8 +583,7 @@ class CalibrationSession:
         self._clear_hold()
         training = self.stage == "calibrate"
         if self.index < len(self.train_targets if training else self.validation_targets):
-            self.message = ("Follow the marker." if self.guided else
-                            f"The next {'point' if training else 'check'} waits for Space.")
+            self.message = "Follow the marker."
         elif training:
             self._fit_maps()
         else:
@@ -632,8 +605,8 @@ class CalibrationSession:
         self.message = "Training complete. Independent checks start next."
 
     def _judge_checks(self):
-        self.metrics = {"calibration_mode": self.mode, "pace": "relaxed_auto" if self.guided else "manual",
-                        **self.checks.metrics(), "hold_spread": statistics.median(self.hold_spreads)}
+        self.metrics = {"calibration_mode": self.mode, **self.checks.metrics(),
+                        "hold_spread": statistics.median(self.hold_spreads)}
         if self.rechecking:
             self.metrics["recentered"] = self.recentered
             if any(eye["normalized_max"] > self.RECHECK_ERROR for eye in self.metrics["eyes"]):

@@ -57,8 +57,8 @@ class ReferencePresenter:
             if not arriving:
                 self.animation = None
         settling = min(1.0, collection.get("remaining_ms", 0) / collection["settle_ms"])
-        labels = {"presenting": "Look here", "settle": "Look here", "hold": "Press Space",
-                  "capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
+        labels = {"presenting": "Look here", "settle": "Look here", "capture": "Hold",
+                  "captured": "Captured", "waiting": "Waiting"}
         label = labels.get(phase, "Look here")
         if phase in ("countdown", "validation_intro"):
             count = max(1, math.ceil(collection["remaining_ms"] / 1000))
