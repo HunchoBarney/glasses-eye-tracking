@@ -71,7 +71,7 @@ class FitSurface:
 class FitScreens:
     """The connected screens. A fit covers the "main" one or "all" of them."""
 
-    def __init__(self, displays=()):
+    def __init__(self, displays: Sequence[Display] = ()):
         self.displays: tuple[Display, ...] = tuple(displays)
 
     @property

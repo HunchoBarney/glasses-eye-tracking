@@ -126,7 +126,7 @@ def scene_image(frame: CapturedFrame, orientation: Orientation) -> GrayImage:
     return gray
 
 
-def project(matrix: NDArray, points) -> Quad:
+def project(matrix: NDArray, points: Quad | list[tuple[float, float]]) -> Quad:
     return cv2.perspectiveTransform(np.float32([points]), matrix)[0]
 
 
