@@ -103,6 +103,9 @@ class Timestamp:
         return cls(value.value_ns, value.clock_id, ClockDomain(value.domain), bool(value.valid))
 
 
+_NO_TIME = Timestamp()  # Shared by every sample, because most leave several times unset. All zero, as in C.
+
+
 class _FrameMetadata(ct.Structure):
     _fields_ = (
         [("struct_size", ct.c_uint32), ("flags", ct.c_uint32)]
@@ -207,10 +210,10 @@ class GazeSample:
     calibration_id: int = 0
     mapping_id: int = 0
     source_time_semantics: TimeSemantics = TimeSemantics.UNKNOWN
-    source_time: Timestamp = field(default_factory=Timestamp)
-    publish_time: Timestamp = field(default_factory=Timestamp)
-    original_sample_time: Timestamp = field(default_factory=Timestamp)
-    prediction_time: Timestamp = field(default_factory=Timestamp)
+    source_time: Timestamp = _NO_TIME
+    publish_time: Timestamp = _NO_TIME
+    original_sample_time: Timestamp = _NO_TIME
+    prediction_time: Timestamp = _NO_TIME
 
     def _native(self) -> _GazeSample:
         result = _GazeSample()
@@ -225,7 +228,9 @@ class GazeSample:
         result.x, result.y = self.x, self.y
         result.confidence = math.nan if self.confidence is None else self.confidence
         for name in _GAZE_TIMES:
-            setattr(result, name, getattr(self, name)._native())
+            time = getattr(self, name)
+            if time is not _NO_TIME:
+                setattr(result, name, time._native())
         return result
 
     @classmethod
