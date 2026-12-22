@@ -191,7 +191,7 @@ class TrackingRuntime:
         try:
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=CAMERA_ROLES[role],
                                    detector=make_detector(self.detector, self.experimental))
-            presence, presence_works = EyePresence(), True
+            presence, presence_failed = EyePresence(), False
             tracker_generation, next_stats = None, time.monotonic() + STATS_SECONDS
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
@@ -207,14 +207,16 @@ class TrackingRuntime:
                           PupilTrackingResult(EyeFeature.missing(), roi, "unselected", "click_pupil"))
                 metadata = frame.metadata
                 seen_ns = metadata.received_time.value_ns
-                if presence_works:
-                    try:
-                        presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
-                                         metadata.pixel_format, result.feature.valid, seen_ns)
-                    except Exception:
-                        logger.exception("Could not tell whether the %s camera sees an eye. The dot will not "
-                                         "hide when the glasses come off.", EYE_LABELS[role].lower())
-                        presence_works = False
+                try:
+                    presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
+                                     metadata.pixel_format, result.feature.valid, seen_ns)
+                except Exception:
+                    # Not knowing is no reason to hide the dot: count this frame as one that shows an eye.
+                    presence.last_eye_like_ns = seen_ns
+                    if not presence_failed:
+                        logger.exception("Could not tell whether the %s camera sees an eye",
+                                         EYE_LABELS[role].lower())
+                    presence_failed = True
                 if self.feature_log is not None:
                     self.feature_log.record(
                         role, sequence=metadata.sequence, timestamp=metadata.received_time,
@@ -227,7 +229,7 @@ class TrackingRuntime:
                         continue
                     stream, at = self.streams[role], time.monotonic()
                     stream.record(result, metadata.received_time, at)
-                    stream.eye_seen_ns = presence.last_eye_like_ns if presence_works else seen_ns
+                    stream.eye_seen_ns = presence.last_eye_like_ns
                     stream.losses = tracker.statistics["losses"]
                     if stats is not None:
                         next_stats = at + STATS_SECONDS
