@@ -103,23 +103,23 @@ class ShellRecoveryTests(unittest.TestCase):
         with patch.object(controller, "displays", (first, second)):
             self.assertEqual(controller.fit_displays, (first,))
             self.assertTrue(rig.pump(shell.can_point, 4))
-            shell.start_motion()
-            motion = shell.head_motion()
+            shell.head_movement.start()
+            motion = shell.head_movement.current()
             self.assertEqual(motion.displays, (first,))
-            shell._align_until = 0
-            self.assertTrue(rig.pump(lambda: not motion.thread.is_alive() and shell.alignment is None, 4))
+            shell.head_movement.deadline = 0
+            self.assertTrue(rig.pump(lambda: not motion.thread.is_alive() and shell.head_movement.alignment is None, 4))
             self.assertTrue(motion.error)
             motion.displays = controller.displays
-            shell.realign_motion()
-            self.assertIsNone(shell.alignment)
-            self.assertIs(shell.head_motion(), motion)
+            shell.head_movement.realign()
+            self.assertIsNone(shell.head_movement.alignment)
+            self.assertIs(shell.head_movement.current(), motion)
             motion.displays = controller.fit_displays
-            shell.realign_motion()
-            self.assertIsNotNone(shell.alignment)
-            self.assertIsNot(shell.head_motion(), motion)
-            self.assertEqual(shell.head_motion().displays, (first,))
+            shell.head_movement.realign()
+            self.assertIsNotNone(shell.head_movement.alignment)
+            self.assertIsNot(shell.head_movement.current(), motion)
+            self.assertEqual(shell.head_movement.current().displays, (first,))
             self.assertFalse(shell.can_point())
-            shell.alignment.close()
+            shell.head_movement.alignment.close()
             self.assertTrue(rig.pump(shell.can_point, 4))
 
     def test_recovering_the_old_layout_dismisses_only_an_automatic_prompt(self):

@@ -208,21 +208,21 @@ class EverydayTests(unittest.TestCase):
         time.sleep(.105)
         self.assertFalse(shell.can_point())
         ui.dynamic["motion"].click()
-        first = shell.head_motion()
+        first = shell.head_movement.current()
         self.assertTrue(rig.pump(lambda: first.tags is not None, 3))
-        shell._align_until = 0
-        self.assertTrue(rig.pump(lambda: not first.thread.is_alive() and shell.alignment is None, 3))
+        shell.head_movement.deadline = 0
+        self.assertTrue(rig.pump(lambda: not first.thread.is_alive() and shell.head_movement.alignment is None, 3))
         ui.refresh()
         self.assertTrue(ui.dynamic["realign"].isVisible())
         self.assertIn("timed out", ui.dynamic["hint"].text())
         self.assertTrue(shell.overlay.visible)
         self.assertFalse(shell.can_point())
         ui.dynamic["realign"].click()
-        self.assertIsNotNone(shell.alignment)
-        self.assertIsNot(shell.head_motion(), first)
+        self.assertIsNotNone(shell.head_movement.alignment)
+        self.assertIsNot(shell.head_movement.current(), first)
         self.assertIsNone(shell.pointer_actions.jump())
         self.assertIsNone(shell.pointer_actions.adjust())
-        shell.alignment.close()
+        shell.head_movement.alignment.close()
         self.assertTrue(rig.pump(shell.can_point, 4))
 
     def test_launch_never_changes_login_without_explicit_choice(self):

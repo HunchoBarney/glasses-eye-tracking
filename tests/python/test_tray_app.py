@@ -220,10 +220,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         controls = shell.settings_window.dynamic
         with patch("eyetrack_sdk.head_motion.CameraCapture", side_effect=AssertionError("Real camera")) as camera:
             controls["motion"].click()
-            motion = shell.head_motion()
+            motion = shell.head_movement.current()
             self.assertIsNotNone(motion)
             self.assertTrue(pump(lambda: motion.tags is not None, 5))
-            panel = shell.alignment
+            panel = shell.head_movement.alignment
             panel.resize(960, 540)
             image = QImage(960, 540, QImage.Format.Format_Grayscale8)
             panel.render(image)
@@ -232,7 +232,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
             def aligned():
                 self.world.gaze_override = motion.target
-                return shell.alignment is None
+                return shell.head_movement.alignment is None
 
             self.assertTrue(pump(aligned, 12), motion.problem)
             self.assertFalse(motion.registering)
@@ -259,18 +259,18 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertFalse(shell.can_point())
             self.assertEqual(shell.controller.dot_status["state"], "lost")
             self.world.gaze_override = (.5, .5)
-            shell.realign_motion()
+            shell.head_movement.realign()
             pixels = tagged
-            self.assertTrue(pump(lambda: shell.alignment is None and motion.fresh, 5), motion.problem)
-            shell.stop_motion()
+            self.assertTrue(pump(lambda: shell.head_movement.alignment is None and motion.fresh, 5), motion.problem)
+            shell.head_movement.stop()
             self.assertTrue(pump(lambda: not motion.thread.is_alive() and shell.can_point(), 4))
             self.assertEqual(self.wearer.store.load(), initial)
-            shell.start_motion()
-            again = shell.head_motion()
+            shell.head_movement.start()
+            again = shell.head_movement.current()
             self.assertTrue(pump(lambda: again.tags is not None, 3))
             self.assertEqual(again.target, (.5, .5))
-            shell.alignment.close()
-            self.assertIsNone(shell.head_motion())
+            shell.head_movement.alignment.close()
+            self.assertIsNone(shell.head_movement.current())
             self.assertTrue(pump(lambda: not again.thread.is_alive(), 3))
             camera.assert_not_called()
 
