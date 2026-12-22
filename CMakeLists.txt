@@ -100,6 +100,12 @@ if(BUILD_TESTING)
         eyetrack_test(windows_stream SOURCES src/windows_stream.cpp src/capture_state.cpp
             LIBRARIES eyetrack::sdk mfplat mfreadwrite mf mfuuid ole32
             CASES frames busy unplugged unsupported_mode format_change silent closing)
+        eyetrack_test(windows_cameras
+            SOURCES src/capture_windows.cpp src/windows_stream.cpp src/capture_state.cpp
+            LIBRARIES eyetrack::sdk mfplat mfreadwrite mf mfuuid ole32
+            CASES nameless overlong_id invalid_name not_usb)
+        # Lets the test define a function that normally comes from cfgmgr32.dll.
+        target_compile_definitions(windows_cameras_tests PRIVATE _CFGMGR32_)
     endif()
 
     add_executable(c_api_smoke tests/c_api_smoke.c)
