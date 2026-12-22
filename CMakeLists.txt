@@ -6,13 +6,16 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
-add_library(eyetrack_sdk SHARED src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp src/pupil.cpp)
+add_library(eyetrack_sdk SHARED
+    src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp
+    src/pupil/image.cpp src/pupil/ellipse.cpp src/pupil/candidates.cpp
+    src/pupil/robust_fit.cpp src/pupil/measure.cpp src/pupil/detector.cpp)
 add_library(eyetrack::sdk ALIAS eyetrack_sdk)
 target_compile_features(eyetrack_sdk PRIVATE cxx_std_20)
 target_compile_definitions(eyetrack_sdk PRIVATE EYETRACK_BUILDING_SDK)
 target_link_libraries(eyetrack_sdk PRIVATE Threads::Threads)
 if(WIN32)
-    target_sources(eyetrack_sdk PRIVATE src/capture_windows.cpp)
+    target_sources(eyetrack_sdk PRIVATE src/capture_windows.cpp src/windows_stream.cpp)
     target_compile_definitions(eyetrack_sdk PRIVATE
         EYETRACK_HAS_NATIVE_CAPTURE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(eyetrack_sdk PRIVATE mfplat mfreadwrite mf mfuuid ole32 cfgmgr32 uuid)
@@ -71,10 +74,29 @@ if(BUILD_TESTING)
     target_compile_features(capture_tests PRIVATE cxx_std_20)
     target_include_directories(capture_tests PRIVATE src)
     target_link_libraries(capture_tests PRIVATE eyetrack::sdk Threads::Threads)
+    eyetrack_warnings(capture_tests)
+
+    # Contains the capture interface itself, so a made-up platform can stand in.
+    add_executable(capture_open_tests tests/capture_open_tests.cpp
+        src/capture.cpp src/capture_state.cpp src/sdk.cpp src/samples.cpp)
+    target_compile_features(capture_open_tests PRIVATE cxx_std_20)
+    target_compile_definitions(capture_open_tests PRIVATE EYETRACK_BUILDING_SDK)
+    target_include_directories(capture_open_tests PRIVATE include src)
+    target_link_libraries(capture_open_tests PRIVATE Threads::Threads)
+    eyetrack_warnings(capture_open_tests)
+
     if(WIN32)
         target_compile_definitions(capture_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+        add_executable(windows_stream_tests tests/windows_stream_tests.cpp
+            src/windows_stream.cpp src/capture_state.cpp)
+        target_compile_features(windows_stream_tests PRIVATE cxx_std_20)
+        target_compile_definitions(windows_stream_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_include_directories(windows_stream_tests PRIVATE src)
+        target_link_libraries(windows_stream_tests PRIVATE eyetrack::sdk
+            mfplat mfreadwrite mf mfuuid ole32)
+        eyetrack_warnings(windows_stream_tests)
     endif()
-    eyetrack_warnings(capture_tests)
 
     add_executable(c_api_smoke tests/c_api_smoke.c)
     target_compile_features(c_api_smoke PRIVATE c_std_11)
@@ -101,11 +123,17 @@ if(BUILD_TESTING)
         replay_errors concurrent_reads)
         add_test(NAME samples.${case} COMMAND samples_tests ${case})
     endforeach()
-    foreach(case rows ownership latest buffers failure selection timing overflow)
+    foreach(case rows ownership latest buffers failure selection camera_entries timing overflow)
         add_test(NAME capture.${case} COMMAND capture_tests ${case})
+    endforeach()
+    foreach(case opens refused failed_while_opening)
+        add_test(NAME capture_open.${case} COMMAND capture_open_tests ${case})
     endforeach()
     if(WIN32)
         add_test(NAME capture.windows_errors COMMAND capture_tests windows_errors)
+        foreach(case frames busy unplugged unsupported_mode format_change silent closing)
+            add_test(NAME windows_stream.${case} COMMAND windows_stream_tests ${case})
+        endforeach()
     endif()
 
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)

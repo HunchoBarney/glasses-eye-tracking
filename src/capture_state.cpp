@@ -2,32 +2,43 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <random>
 
 namespace eyetrack::capture {
 
-uint64_t clock_id() {
+namespace {
+
+// Random, so clocks of different processes and captures are not mistaken for
+// each other. Zero is reserved for no clock.
+uint64_t new_clock_id() {
     std::random_device random;
     const auto value = (static_cast<uint64_t>(random()) << 32) ^ random();
     return value == 0 ? 1 : value;
 }
 
+}
+
 et_timestamp host_time() {
-    static const uint64_t id = clock_id();
+    static const uint64_t id = new_clock_id();
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     return {ns, id, ET_CLOCK_HOST_MONOTONIC, 1};
 }
+
+// Far above any camera here; they bound what one frame can allocate.
+constexpr uint32_t maximum_side = 8192;
+constexpr uint64_t maximum_pixels = UINT64_C(4096) * 4096;
 
 bool valid_config(const et_capture_config& config) noexcept {
     const auto pixels = static_cast<uint64_t>(config.width) * config.height;
     return config.struct_size >= sizeof(config) && config.reserved == 0 &&
            config.camera_role >= ET_CAMERA_RIGHT_EYE && config.camera_role <= ET_CAMERA_WORLD &&
            config.stream_id != 0 && config.configuration_id != 0 &&
-           config.width > 0 && config.height > 0 && config.width <= 8192 && config.height <= 8192 &&
-           pixels <= UINT64_C(16777216) && config.fps_numerator > 0 && config.fps_denominator > 0 &&
+           config.width > 0 && config.height > 0 && config.width <= maximum_side && config.height <= maximum_side &&
+           pixels <= maximum_pixels && config.fps_numerator > 0 && config.fps_denominator > 0 &&
            (config.source_pixel_format == ET_PIXEL_UNKNOWN || config.source_pixel_format == ET_PIXEL_MJPEG ||
             config.source_pixel_format == ET_PIXEL_YUYV422) &&
            config.device_id[0] != '\0' &&
@@ -48,6 +59,28 @@ bool excluded_device(std::string_view id, std::string_view name) noexcept {
     return false;
 }
 
+std::optional<et_camera_info> camera_info(uint32_t backend, std::string_view id, std::string_view name) noexcept {
+    if (id.empty() || id.size() >= ET_CAMERA_ID_CAPACITY || name.empty()) {
+        return std::nullopt;
+    }
+    const auto continues_character = [&](size_t at) {
+        return (static_cast<unsigned char>(name[at]) & 0xc0U) == 0x80U;
+    };
+    auto length = name.size();
+    if (length >= ET_CAMERA_NAME_CAPACITY) {
+        length = ET_CAMERA_NAME_CAPACITY - 1;
+        while (length > 0 && continues_character(length)) {
+            --length;
+        }
+    }
+    et_camera_info info{};
+    info.struct_size = sizeof(info);
+    info.backend = backend;
+    std::memcpy(info.device_id, id.data(), id.size());
+    std::memcpy(info.name, name.data(), length);
+    return info;
+}
+
 State::State(const et_capture_config& input, uint32_t kind) : config(input), source_kind(kind) {
     info.struct_size = sizeof(info);
     info.width = input.width;
@@ -58,28 +91,40 @@ State::State(const et_capture_config& input, uint32_t kind) : config(input), sou
     info.stream_id = input.stream_id;
     info.configuration_id = input.configuration_id;
     info.host_clock_id = host_time().clock_id;
-    info.source_clock_id = clock_id();
+    info.source_clock_id = new_clock_id();
+}
+
+void State::end(et_status status, uint64_t code) noexcept {
+    if (error_ == ET_OK) {
+        error_ = status;
+        platform_code_ = code;
+    }
+    stop_requested = true;
+    running_ = false;
+    latest.reset();
+    changed_.notify_all();
+}
+
+et_status State::ended() const noexcept {
+    return closed_ ? ET_CLOSED : error_;
 }
 
 void State::fail(et_status status, uint64_t code) noexcept {
     const std::lock_guard lock(mutex);
-    if (error == ET_OK) {
-        error = status;
-        platform_code = code;
-    }
-    stop_requested = true;
-    running = false;
-    latest.reset();
-    changed.notify_all();
+    end(status, code);
 }
 
 void State::stop() noexcept {
+    // Before waiting for the lock, so a frame being copied is not published.
     stop_requested = true;
     const std::lock_guard lock(mutex);
-    closed = true;
-    running = false;
-    latest.reset();
-    changed.notify_all();
+    closed_ = true;
+    end(ET_OK, 0);
+}
+
+void State::wait_for_stop() {
+    std::unique_lock lock(mutex);
+    changed_.wait(lock, [&] { return stop_requested.load(); });
 }
 
 void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
@@ -88,7 +133,7 @@ void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
         return;
     }
     if (top_row == nullptr || stride == std::numeric_limits<ptrdiff_t>::min() ||
-        static_cast<uint64_t>(stride < 0 ? -stride : stride) < static_cast<uint64_t>(info.width) * 4) {
+        static_cast<uint64_t>(std::abs(stride)) < static_cast<uint64_t>(info.width) * 4) {
         fail(ET_INVALID_SAMPLE);
         return;
     }
@@ -122,21 +167,17 @@ void State::publish_bgrx(const uint8_t* top_row, ptrdiff_t stride,
         return;
     }
     const std::lock_guard lock(mutex);
-    if (closed || error != ET_OK) {
+    if (ended() != ET_OK) {
         return;
     }
     if (received == std::numeric_limits<uint64_t>::max()) {
-        error = ET_INVALID_SAMPLE;
-        stop_requested = true;
-        running = false;
-        latest.reset();
-        changed.notify_all();
+        end(ET_INVALID_SAMPLE, 0);
         return;
     }
     metadata.sequence = received++;
     latest = std::move(frame);
-    running = true;
-    changed.notify_all();
+    running_ = true;
+    changed_.notify_all();
 }
 
 et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
@@ -145,25 +186,16 @@ et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
     std::shared_ptr<const Frame> frame;
     {
         std::unique_lock lock(mutex);
-        const auto ready = [&] {
-            return closed || error != ET_OK || latest != nullptr;
-        };
-        if (!ready()) {
-            if (timeout_ms == 0) {
-                return ET_NO_DATA;
-            }
-            if (!changed.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready)) {
-                return ET_TIMED_OUT;
-            }
+        const auto ready = [&] { return ended() != ET_OK || latest != nullptr; };
+        if (!changed_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready)) {
+            return timeout_ms == 0 ? ET_NO_DATA : ET_TIMED_OUT;
         }
-        if (closed) {
-            return ET_CLOSED;
-        }
-        if (error != ET_OK) {
-            return error;
+        if (ended() != ET_OK) {
+            return ended();
         }
         frame = latest;
     }
+    // Copied without the lock, so a slow reader never holds up the camera.
     const et_image_view view{sizeof(et_image_view), frame->pixels.data(), frame->pixels.size(),
                               info.width, info.height, info.row_stride, info.pixel_format};
     const auto status = et_orient_image(&view, destination, ET_ORIENTATION_IDENTITY);
@@ -172,14 +204,13 @@ et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
     }
     {
         const std::lock_guard lock(mutex);
-        if (closed || error != ET_OK) {
-            return closed ? ET_CLOSED : error;
+        if (ended() != ET_OK) {
+            return ended();
         }
         const auto sequence = frame->metadata.sequence;
-        *skipped = has_delivered_ ? sequence - last_delivered_ - 1 : sequence;
+        *skipped = sequence - next_unread_;
+        next_unread_ = sequence + 1;
         skipped_ += *skipped;
-        has_delivered_ = true;
-        last_delivered_ = sequence;
         ++delivered_;
         if (latest == frame) {
             latest.reset();
@@ -191,8 +222,8 @@ et_status State::read(et_image_buffer* destination, et_frame_metadata* metadata,
 
 et_capture_stats State::stats() {
     const std::lock_guard lock(mutex);
-    return {sizeof(et_capture_stats), running ? 1U : 0U, received, delivered_, skipped_,
-            error, 0, platform_code};
+    return {sizeof(et_capture_stats), running_ ? 1U : 0U, received, delivered_, skipped_,
+            error_, 0, platform_code_};
 }
 
 }

@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from .camera_settings import _atomic_json
+from .camera_settings import write_json
 
 
 def app_data_dir() -> Path:
@@ -130,7 +130,7 @@ class CalibrationStore:
         except (ValueError, RecursionError) as error:
             raise OSError("Cannot write invalid profile data") from error
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_json(self.path, document)
+        write_json(self.path, document)
 
     def _write_fits(self, document, fits):
         for key in (*self.FIT_FIELDS, "fits"):

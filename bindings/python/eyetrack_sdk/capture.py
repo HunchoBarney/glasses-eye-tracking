@@ -127,7 +127,7 @@ class CaptureApi:
 
 
 def _with_platform_code(error: SdkError, code: int) -> SdkError:
-    return SdkError(error.status, f"{error} (platform code 0x{code:08x})")
+    return SdkError(error.status, f"{error} (platform code 0x{code:08x})") if code else error
 
 
 def _config(device_id: str, role: CameraRole, *, width: int, height: int, fps_numerator: int, fps_denominator: int,
@@ -195,7 +195,7 @@ class CameraCapture:
                     ct.byref(skipped), integer(timeout_ms, 32), expected=(Status.NO_DATA, Status.TIMED_OUT))
             except SdkError as error:
                 stats = self.stats()
-                if stats.last_status == error.status and stats.platform_code:
+                if stats.last_status == error.status:
                     raise _with_platform_code(error, stats.platform_code) from None
                 raise
             if status != Status.OK:

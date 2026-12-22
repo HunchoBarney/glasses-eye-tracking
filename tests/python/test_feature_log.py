@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, Orientation, Sdk
+from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.feature_log import (
     FeatureRecorder, SCHEMA_VERSION, read_feature_log, replay_observations, summarize)
@@ -315,6 +315,8 @@ class ReplayToolTests(Base):
         self.assertIn("right_eye: 6 frames", summary)
         self.assertIn("66.7% valid", summary)
         self.assertIn("no_current_pupil x2", summary)
+        self.assertIn("gaps without a pupil: 2, median 1 frames, longest 1 frames", summary)
+        self.assertIn("time to find it again: median 400 ms, longest 400 ms", summary)
         listing = run("replay", "--limit", "3").splitlines()
         self.assertEqual(len(listing), 3)
         self.assertIn("no pupil", run("replay"))
@@ -357,7 +359,8 @@ class RuntimeHookTests(unittest.TestCase):
                     return None
                 stamps.append(runtime.capture_api.now())
                 return SimpleNamespace(data=b"", row_stride=320, metadata=SimpleNamespace(
-                    sequence=self.sequence, width=320, height=240, received_time=stamps[-1],
+                    sequence=self.sequence, width=320, height=240, pixel_format=PixelFormat.BGR24,
+                    received_time=stamps[-1],
                     source_kind=SourceKind.LIVE))
 
             def stats(self):
