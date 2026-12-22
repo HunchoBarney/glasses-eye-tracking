@@ -6,6 +6,18 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
+# For Release builds. MSVC cannot combine it with the checks its Debug builds have.
+option(EYETRACK_MEMORY_CHECK "Build so that the C++ and C tests stop at the first memory error" OFF)
+if(EYETRACK_MEMORY_CHECK)
+    if(MSVC)
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/DEBUG /INCREMENTAL:NO)
+    else()
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=address)
+    endif()
+endif()
+
 add_library(eyetrack_sdk SHARED
     src/sdk.cpp src/samples.cpp src/virtual_source.cpp src/capture.cpp src/capture_state.cpp
     src/experimental.cpp src/calibration.cpp
@@ -87,6 +99,8 @@ if(BUILD_TESTING)
         CASES layouts clocks frames validity freshness predictions replay latest replay_errors concurrent_reads)
     eyetrack_test(calibration LIBRARIES eyetrack::sdk
         CASES recovers_curve extrapolation undetermined damaged_model)
+    eyetrack_test(detector LIBRARIES eyetrack::sdk
+        CASES every_layout corner_regions pupils_at_edges clutter refused_calls)
     eyetrack_test(capture SOURCES src/capture_state.cpp LIBRARIES eyetrack::sdk
         CASES rows ownership release_pixels latest buffers failure selection camera_entries timing overflow)
     # Contains the capture interface itself, so a made-up platform can stand in.
@@ -115,22 +129,31 @@ if(BUILD_TESTING)
 
     add_test(NAME abi.c_consumer COMMAND c_api_smoke)
 
-    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-    add_test(NAME bindings.python
-        COMMAND ${Python3_EXECUTABLE} -m unittest discover
-            -s ${CMAKE_CURRENT_SOURCE_DIR}/tests/python -v
-    )
-    set_tests_properties(bindings.python PROPERTIES ENVIRONMENT
-        "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python;EYETRACK_LIBRARY=$<TARGET_FILE:eyetrack_sdk>"
-    )
-    add_test(NAME diagnostic.simulated_dot
-        COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-            --library $<TARGET_FILE:eyetrack_sdk> --simulate)
-    add_test(NAME diagnostic.waiting_for_live
-        COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-            --library $<TARGET_FILE:eyetrack_sdk>)
-    set_tests_properties(diagnostic.simulated_dot diagnostic.waiting_for_live PROPERTIES
-        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python")
+    # Python itself is built without the memory check, so only the C++ and C tests run with it.
+    if(NOT EYETRACK_MEMORY_CHECK)
+        find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME bindings.python
+            COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tests/python -v
+        )
+        set_tests_properties(bindings.python PROPERTIES ENVIRONMENT
+            "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python;EYETRACK_LIBRARY=$<TARGET_FILE:eyetrack_sdk>"
+        )
+        add_test(NAME diagnostic.simulated_dot
+            COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
+                --library $<TARGET_FILE:eyetrack_sdk> --simulate)
+        add_test(NAME diagnostic.waiting_for_live
+            COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
+                --library $<TARGET_FILE:eyetrack_sdk>)
+        set_tests_properties(diagnostic.simulated_dot diagnostic.waiting_for_live PROPERTIES
+            ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python")
+    elseif(MSVC)
+        # The checker's own library is next to the compiler.
+        get_filename_component(compiler_folder "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_property(tests DIRECTORY PROPERTY TESTS)
+        set_tests_properties(${tests} PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${compiler_folder}")
+    endif()
 endif()
 
 install(TARGETS eyetrack_sdk EXPORT eyetrackTargets
