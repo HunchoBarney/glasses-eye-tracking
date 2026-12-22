@@ -405,8 +405,6 @@ class AlignScreen(QWidget):
                    "Check saved screen" if self.single else f"Check {index + 1} of {len(motion.CHECKS)}")
         p.setPen(QColor("white"))
         p.setFont(theme.font(14))
-        if "synchronized" in text:
-            text = "Hold still while the cameras catch up."
         p.drawText(QRectF(w*.2, h*.82, w*.6, h*.11), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                    text or "Keep the monitor edges in view.")
         p.drawText(QRectF(0, h*.93, w, 23), Qt.AlignmentFlag.AlignCenter, "Esc cancels and uses eyes only")
