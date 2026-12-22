@@ -9,12 +9,12 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, CameraIntrinsics, Orientation, PixelFormat, Sdk
+from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.errors import Fault, FaultCode
 from eyetrack_sdk.experimental import EyeFeature
-from eyetrack_sdk.eye_model import EyeModel3D
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
@@ -33,6 +33,7 @@ class LiveWorkerTests(unittest.TestCase):
         self.started = {role: threading.Event() for role in (CameraRole.RIGHT_EYE, CameraRole.LEFT_EYE)}
         self.captures = []
         self.fail_role = None
+        self.reader_error = RuntimeError("Injected eye-reader failure")
         test = self
 
         class FakeCapture:
@@ -59,7 +60,7 @@ class LiveWorkerTests(unittest.TestCase):
                 test.started[self.role].set()
                 try:
                     if test.fail_role == self.role:
-                        raise RuntimeError("Injected eye-reader failure")
+                        raise test.reader_error
                     self.idle.wait(timeout_ms / 1000)
                     return None
                 finally:
@@ -85,7 +86,7 @@ class LiveWorkerTests(unittest.TestCase):
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
 
-    def test_eye_only_refreshes_off_owner_and_verifies_connections_before_ready(self):
+    def test_only_eye_cameras_open_and_refresh_happens_off_owner_and_verifies_connections_before_ready(self):
         entered, release = threading.Event(), threading.Event()
         calls = []
 
@@ -99,7 +100,7 @@ class LiveWorkerTests(unittest.TestCase):
             return False
 
         profile = (*self.runtime.profile, CameraConfig("world", "test-world", Orientation.IDENTITY))
-        runtime = TrackingRuntime(self.sdk, profile, eye_only=True, refresh_cameras=refresh,
+        runtime = TrackingRuntime(self.sdk, profile, refresh_cameras=refresh,
                                   connection_check=check)
         with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture), \
                 patch.object(runtime.capture_api, "cameras", side_effect=AssertionError("duplicate discovery")):
@@ -128,7 +129,8 @@ class LiveWorkerTests(unittest.TestCase):
             try:
                 self.runtime.thread.join(3)
                 self.assertFalse(self.runtime.thread.is_alive())
-                self.assertIn("stopped sending images", self.runtime.error)
+                self.assertIn("stopped sending images", self.runtime.fault.message)
+                self.assertEqual(self.runtime.fault.code, FaultCode.STREAM_STALE)
                 self.assertTrue(all(capture.closed_safely for capture in self.captures))
             finally:
                 self.runtime.close()
@@ -146,10 +148,49 @@ class LiveWorkerTests(unittest.TestCase):
             self.runtime.thread.join(5)
             try:
                 self.assertFalse(self.runtime.thread.is_alive())
-                self.assertIn("Injected eye-reader failure", self.runtime.error)
+                self.assertIn("Injected eye-reader failure", self.runtime.fault.message)
+                self.assertEqual(self.runtime.fault.code, FaultCode.INTERNAL)
             finally:
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
+
+    def fault_after_start(self, runtime=None):
+        runtime = runtime or self.runtime
+        with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture):
+            runtime.start()
+            runtime.thread.join(5)
+            runtime.close()
+        return runtime.fault
+
+    def test_an_eye_camera_that_cannot_open_names_the_reason(self):
+        for status, code in ((13, FaultCode.CAMERA_BUSY), (11, FaultCode.CAMERA_MISSING),
+                             (12, FaultCode.CAMERA_DENIED), (15, FaultCode.CAMERA_FAILED)):
+            with self.subTest(code=code):
+                self.fake_capture = Mock(side_effect=SdkError(status, "native text"))
+                fault = self.fault_after_start(TrackingRuntime(self.sdk, self.runtime.profile))
+                self.assertEqual(fault, Fault(code, "Right eye camera could not open: native text. "
+                                                    "Check Camera connections in Setup."))
+
+    def test_a_camera_that_vanishes_while_streaming_is_disconnected_not_missing(self):
+        self.fail_role = CameraRole.LEFT_EYE
+        self.reader_error = SdkError(11, "Configured camera was not found")
+        self.assertEqual(self.fault_after_start().code, FaultCode.CAMERA_DISCONNECTED)
+
+    def test_an_unlisted_saved_pair_is_a_missing_camera(self):
+        self.runtime.refresh_cameras = Mock(side_effect=ValueError("The saved pair was not found."))
+        self.assertEqual(self.fault_after_start(),
+                         Fault(FaultCode.CAMERA_MISSING, "The saved pair was not found."))
+        self.assertEqual(self.captures, [])
+
+    def test_only_an_internal_failure_logs_a_traceback(self):
+        self.fail_role = CameraRole.LEFT_EYE
+        for error, level, traced in ((SdkError(11, "gone"), "WARNING", False),
+                                     (ZeroDivisionError("bug"), "ERROR", True)):
+            with self.subTest(level=level), self.assertLogs("eyetrack_sdk.runtime", "WARNING") as logs:
+                self.reader_error = error
+                self.fault_after_start(TrackingRuntime(self.sdk, self.runtime.profile))
+                self.assertEqual([record.levelname for record in logs.records], [level])
+                self.assertEqual(bool(logs.records[0].exc_info), traced)
 
     def test_replug_invalidates_assignment_and_joins_readers_before_close(self):
         self.runtime.connection_check = Mock(return_value=False)
@@ -159,7 +200,8 @@ class LiveWorkerTests(unittest.TestCase):
             try:
                 self.assertFalse(self.runtime.thread.is_alive())
                 self.assertFalse(self.runtime.assignment_confirmed)
-                self.assertIn("unplugged or changed", self.runtime.error)
+                self.assertIn("unplugged or changed", self.runtime.fault.message)
+                self.assertEqual(self.runtime.fault.code, FaultCode.CAMERA_DISCONNECTED)
                 self.assertEqual(self.runtime.session.stage, "align")
                 self.assertEqual(self.runtime.previews, {})
             finally:
@@ -202,7 +244,6 @@ class LiveWorkerTests(unittest.TestCase):
             runtime.session.start(1200, 700, mode="quick")
             runtime.previews["right_eye"] = object()
             runtime.observations["right_eye"] = object()
-            runtime.model_states["right_eye"] = object()
             runtime.dot.clear.assert_not_called()
             joined.append(True)
 
@@ -217,7 +258,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertIsNone(runtime.session.target)
         self.assertEqual(runtime.previews, {})
         self.assertEqual(runtime.observations, {})
-        self.assertEqual(runtime.model_states, {})
         runtime.dot.clear.assert_called_once_with()
         with patch("eyetrack_sdk.runtime.threading.Thread") as thread:
             with self.assertRaises(RuntimeError):
@@ -245,40 +285,18 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         now = self.runtime.capture_api.now()
         self.runtime.observations = {
-            role: EyeObservation(1, now, SourceKind.LIVE, (0.5, 0.5), 0.8,
-                                 (0.5, 0.5), (0, 0, -1), "tracking")
+            role: EyeObservation(1, now, SourceKind.LIVE, (0.5, 0.5), 0.8)
             for role in ("right_eye", "left_eye")
-        }
-        self.runtime.model_states = {
-            role: SimpleNamespace(valid=True, state="tracking")
-            for role in self.runtime.observations
         }
         self.runtime.calibrate(1200, 700)
         self.assertEqual(self.runtime.session.stage, "calibrate")
-        self.assertEqual(self.runtime.session.feature_mode, "pupil_center")
         self.runtime.close()
-
-    def test_model_only_never_enters_calibration(self):
-        runtime = TrackingRuntime(
-            self.sdk,
-            (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-            model_only=True)
-        runtime.ready = True
-        self.assertFalse(runtime.calibrate(1200, 700))
-        self.assertEqual(runtime.session.stage, "align")
-        self.assertIsNone(runtime.session.target)
-        self.assertIn("Screen gaze is unavailable", runtime.session.message)
-        runtime.collect()
-        self.assertEqual(runtime.session.stage, "align")
-        runtime.close()
 
     def test_motion_preview_never_publishes_screen_gaze_and_hides_on_bad_input(self):
         runtime = TrackingRuntime(
             self.sdk,
             (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-            uncalibrated_dot=True)
+             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)))
         now = runtime.capture_api.now()
         eye = EyeObservation(1, now, SourceKind.LIVE, (0.4, 0.7), 0.8)
         runtime.selected_regions.add("right_eye")
@@ -300,15 +318,7 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(runtime.session.stage, "align")
         runtime.close()
 
-    def test_model_only_and_uncalibrated_dot_are_mutually_exclusive(self):
-        with self.assertRaises(ValueError):
-            TrackingRuntime(
-                self.sdk,
-                (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-                 CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-                model_only=True, uncalibrated_dot=True)
-
-    def run_eye_frames(self, *, during_process=None, configuration_changed=False, intrinsics=None,
+    def run_eye_frames(self, *, during_process=None, configuration_changed=False,
                        post_process_clock=None, invalidations=None):
         runtime = self.runtime
         role = "right_eye"
@@ -364,8 +374,8 @@ class LiveWorkerTests(unittest.TestCase):
 
         with patch("eyetrack_sdk.runtime.PupilTracker", FrameTracker), \
                 patch.object(runtime.capture_api, "now", side_effect=(stamp, checked_at)):
-            runtime._eye_loop(role, FrameCapture(), Orientation.IDENTITY, intrinsics)
-        self.assertIsNone(runtime.error)
+            runtime._eye_loop(role, FrameCapture(), Orientation.IDENTITY)
+        self.assertIsNone(runtime.fault)
         return generation
 
     def test_automatic_region_motion_preserves_global_coordinates_and_calibration_stage(self):
@@ -385,7 +395,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         self.assertNotIn("right_eye", self.runtime.observations)
         self.assertNotIn("right_eye", self.runtime.previews)
-        self.assertNotIn("right_eye", self.runtime.model_states)
         self.assertEqual(self.runtime.regions["right_eye"], (80, 60, 240, 180))
 
     def test_stream_configuration_change_invalidates_mapping_before_publication(self):
@@ -394,33 +403,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         self.assertNotIn("right_eye", self.runtime.selected_regions)
         self.assertNotIn("right_eye", self.runtime.observations)
-
-    def test_tracking_generation_discards_eye_model_state(self):
-        calls = []
-        original = EyeModel3D
-        intrinsics = CameraIntrinsics(500.0, 500.0, 159.5, 119.5)
-
-        def factory(*args, **kwargs):
-            calls.append((args, kwargs))
-            return original(*args, **kwargs)
-
-        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=factory):
-            self.run_eye_frames(intrinsics=intrinsics)
-            self.assertIn("right_eye", self.runtime.model_states)
-            self.runtime.stop_event.clear()
-            self.run_eye_frames(intrinsics=intrinsics)
-        self.assertEqual(len(calls), 2)
-        self.assertIs(calls[0][1]["intrinsics"], intrinsics)
-        self.assertLessEqual(self.runtime.model_states["right_eye"].observations, 1)
-
-    def test_head_still_tray_skips_the_unused_model_but_publishes_pupil(self):
-        self.runtime = TrackingRuntime(self.sdk, self.runtime.profile, eye_only=True)
-        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=AssertionError("unused model")):
-            self.run_eye_frames()
-        observation = self.runtime.observations["right_eye"]
-        self.assertEqual(observation.point, (200 / 319, 120 / 239))
-        self.assertEqual(observation.model_state, "disabled")
-        self.assertIsNone(observation.gaze_vector)
 
     def test_stalled_input_is_reported_stale_without_refreshing_processing_age(self):
         self.run_eye_frames()
@@ -480,7 +462,6 @@ class LiveWorkerTests(unittest.TestCase):
                 observation = self.runtime.observations["right_eye"]
                 self.assertEqual(invalidations, [(reason, post_process_clock(observation.timestamp).value_ns)])
                 self.assertIsNone(observation.point)
-                self.assertIsNone(observation.model_point)
                 self.assertFalse(self.runtime.previews["right_eye"][1].valid)
                 performance = self.runtime.performance["right_eye"]
                 self.assertEqual(performance["tracking_reason"], reason)
@@ -1052,7 +1033,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.gaze((0.5, 0.5))
         point = self.controller.gaze_pixel()
         self.assertIsNotNone(point)
-        self.runtime.error = "camera unplugged"
+        self.runtime.fault = Fault(FaultCode.CAMERA_DISCONNECTED, "camera unplugged")
         self.controller.tick()
         replacement = TrackingRuntime(self.sdk, self.runtime.profile)
         replacement.start = Mock()
@@ -1093,16 +1074,6 @@ class LiveCalibrationControlTests(unittest.TestCase):
         runtime.performance = {"right_eye": {"last_input_time": self.now()}}
         self.assertFalse(runtime.glasses_off(self.time))
         self.assertIsNone(runtime.stream_fault(self.time))
-
-    def test_stale_world_transform_cannot_supply_live_or_calibration_points(self):
-        self.runtime.world_homography = self.runtime.world_inverse = Mock()
-        self.runtime._world_ref = (0, 0, 1, 1)
-        for stamp in (self.time - 500_000_001, self.time + 1):
-            with self.subTest(stamp=stamp):
-                self.runtime.world_status["last_detect_ns"] = stamp
-                self.assertFalse(self.runtime.world_tracking())
-                self.assertIsNone(self.runtime._world_to_screen((0.5, 0.5)))
-                self.assertIsNone(self.runtime._world_from_screen((0.5, 0.5)))
 
     def test_dot_holds_through_a_blink_then_shows_lost_and_never_hides(self):
         self.complete_calibration()
@@ -1172,7 +1143,9 @@ class LiveCalibrationControlTests(unittest.TestCase):
         for _ in range(5):
             self.gaze((0.5, 0.5))
         point = self.dot_marker.present.call_args[0][0]
-        self.runtime.error = "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides."
+        self.runtime.fault = Fault(
+            FaultCode.CAMERA_DISCONNECTED,
+            "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides.")
         self.dot_marker.hide.reset_mock()
         self.controller.tick()
         self.assertEqual(self.controller.connection_state, "error")
@@ -1185,10 +1158,75 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.complete_calibration()
         for _ in range(5):
             self.gaze((0.5, 0.5))
-        self.runtime.stream_fault = Mock(return_value="The eye cameras stopped sending images.")
+        self.runtime.stream_fault = Mock(return_value=Fault(
+            FaultCode.STREAM_STALE, "The eye cameras stopped sending images."))
         self.time += 600_000_000
         self.controller.tick()
         self.assertEqual(self.dot_marker.present.call_args[1]["state"], "error")
+        self.assertTrue(self.published()["output"]["visible"])
+        self.assertEqual(self.published()["fault"], {
+            "code": "stream_stale", "message": "The eye cameras stopped sending images."})
+
+    def test_one_failed_drawing_keeps_the_fit_and_the_next_frame_shows_the_dot(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            self.gaze((0.5, 0.5))
+        self.assertTrue(self.controller.has_mapping)
+        self.assert_no_gaze_action()
+        state = self.published()
+        self.assertFalse(state["output"]["visible"])
+        self.assertEqual(state["overlay_error"], "one-off paint failure")
+        self.assertEqual(state["fault"], {"code": "display_failed", "message": "one-off paint failure"})
+
+        self.dot_marker.present.side_effect = None
+        self.gaze((0.5, 0.5))
+        state = self.published()
+        self.assertTrue(state["output"]["visible"])
+        self.assertIsNone(state["overlay_error"])
+        self.assertIsNone(state["fault"])
+        self.assertIsNotNone(self.controller.gaze_pixel())
+
+    def test_a_lasting_drawing_failure_is_logged_once_and_never_drops_the_fit(self):
+        self.complete_calibration()
+        self.dot_marker.present.side_effect = RuntimeError("no surface")
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
+            for _ in range(20):
+                self.gaze((0.5, 0.5))
+        self.assertEqual(len(logs.records), 1)
+        self.assertTrue(self.controller.has_mapping)
+        self.assertEqual(self.published()["fault"]["code"], "display_failed")
+
+    def test_a_failed_drawing_of_the_error_dot_is_tried_again(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.runtime.fault = Fault(FaultCode.CAMERA_DISCONNECTED, "camera unplugged")
+        self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            self.controller.tick()
+        self.assertEqual(self.published()["fault"]["code"], "camera_disconnected")
+        self.dot_marker.present.side_effect = None
+        self.controller.tick()
+        self.assertEqual(self.dot()["state"], "error")
+        self.assertTrue(self.published()["output"]["visible"])
+
+    def test_a_failed_drawing_of_the_reconnecting_dot_is_tried_again(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.runtime.fault = Fault(FaultCode.CAMERA_DISCONNECTED, "camera unplugged")
+        self.controller.tick()
+        replacement = TrackingRuntime(self.sdk, self.runtime.profile)
+        replacement.start = Mock()
+        self.controller.runtime_factory = lambda: replacement
+        self.controller.stop(restart=True)
+        self.controller._closing_worker.join(2)
+        self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            self.controller.tick()
+        self.dot_marker.present.side_effect = None
+        self.controller.tick()
+        self.assertEqual(self.dot()["state"], "error")
         self.assertTrue(self.published()["output"]["visible"])
 
     def test_runtime_glasses_off_needs_two_seconds_without_an_eye_on_both_cameras(self):
@@ -1203,7 +1241,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         runtime.performance = {role: {"last_input_time": stamp()} for role in ("right_eye", "left_eye")}
         self.assertTrue(runtime.glasses_off(self.time))
         self.assertIsNone(runtime.stream_fault(self.time))
-        self.assertIsNotNone(runtime.stream_fault(self.time + 500_000_000))
+        self.assertEqual(runtime.stream_fault(self.time + 500_000_000).code, FaultCode.STREAM_STALE)
         self.assertFalse(runtime.glasses_off(self.time + 500_000_000))
 
     def complete_calibration(self):
@@ -1260,6 +1298,55 @@ class LiveCalibrationControlTests(unittest.TestCase):
         controller.tick()
         self.dot_marker.present.assert_called()
 
+    def test_a_fit_saved_in_the_other_camera_mode_is_named_without_being_used(self):
+        store, _ = self.saved_fit()
+        self.assertIsNone(self.controller.saved_fit_mode(), "a fit is already active")
+        eyes, before = store.load()[0]["eyes"], store.path.read_bytes()
+        runtime, controller = self.restarted(store, eye_mode="fast")
+        self.assertEqual(controller.saved_fit_mode(), "detail")
+        self.assertEqual(runtime.session.stage, "align")
+        self.assertEqual(store.path.read_bytes(), before)
+        runtime.assignment_confirmed = False
+        self.assertIsNone(controller.saved_fit_mode())
+        runtime.assignment_confirmed = True
+        store.quarantine(eyes)
+        self.assertIsNone(controller.saved_fit_mode(), "a doubted fit is not offered")
+
+    def test_setting_an_offset_waits_for_new_gaze_before_pointer_actions(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        before = self.controller.gaze_pixel()
+        self.controller.set_gaze_offset((0.1, 0.0))
+        self.assertIsNone(self.controller.gaze_pixel())
+        self.gaze((0.5, 0.5))
+        self.assertAlmostEqual(self.controller.gaze_pixel()[0] - before[0], 0.1 * 1199, delta=1)
+
+    def test_realigning_restarts_a_failed_preview_and_refuses_another_fit(self):
+        self.saved_fit()
+        self.runtime.profile += (CameraConfig("world", "test-scene", Orientation.IDENTITY),)
+        self.gaze((0.5, 0.5))
+        self.assertIsNone(self.controller.realign_motion(), "no preview is running")
+        with patch("eyetrack_sdk.head_motion.HeadMotion.start") as start:
+            motion, _ = self.controller.start_motion()
+            self.assertIsNone(self.controller.realign_motion(), "it is still aligning")
+            motion.registering = False
+            self.assertIs(self.controller.realign_motion(), motion)
+            self.assertTrue(motion.registering)
+
+            motion.error, motion.thread = "Scene camera unavailable.", Mock()
+            with self.assertRaisesRegex(CommandError, "closing"):
+                self.controller.realign_motion()
+            motion.thread.is_alive.return_value = False
+            replacement = self.controller.realign_motion()
+            self.assertIsNot(replacement, motion)
+            self.assertIs(self.runtime.scene_worker, replacement)
+            self.assertIs(self.runtime.session.motion, replacement)
+            self.assertEqual(start.call_count, 2)
+
+            replacement.registering = False
+            self.runtime.session.calibration_id += 1
+            self.assertIsNone(self.controller.realign_motion(), "another fit needs its own preview")
+
     def test_saved_mapping_is_not_restored_after_a_geometry_change(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -1288,6 +1375,30 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.gaze_offset = (0.05, -0.02)
         store.save_offset(self.controller.gaze_offset)
         return store, self.runtime.session.calibration_id
+
+    def test_a_fit_that_could_not_be_written_stays_marked_until_one_is_saved(self):
+        store, _ = self.saved_fit()
+        self.assertTrue(self.controller.fit_saved)
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.assertTrue(self.controller.has_mapping, "the new fit works for now")
+        self.assertFalse(self.controller.fit_saved)
+        self.start()
+        self.command("cancel")
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_saved, "cancelling returns to the same unsaved fit")
+        self.controller.runtime.cancel_calibration()
+        self.complete_calibration()
+        self.assertTrue(self.controller.fit_saved)
+
+    def test_a_new_session_forgets_that_an_earlier_fit_was_not_saved(self):
+        store, _ = self.saved_fit()
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.controller.use_calibration_store(store)
+        self.assertTrue(self.controller.fit_saved)
 
     def test_cancel_replacement_restores_checked_fit_offset_and_output_preference(self):
         store, original = self.saved_fit()
@@ -1457,7 +1568,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         store = CalibrationStore(folder.name)
         self.controller.calibration_store = store
-        self.command("calibrate", scope="main", world=False)
+        self.command("calibrate", scope="main")
         for _ in range(10):
             self.assert_no_gaze_action()
             self.finish_hold()

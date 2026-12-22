@@ -17,6 +17,7 @@ import tempfile
 import uuid
 
 from . import load_camera_profile
+from .errors import FaultCode, FaultError
 
 EYE_ROLES = ("right_eye", "left_eye")
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
@@ -138,7 +139,8 @@ class CameraSettings:
                 continue
             expected = _identity(config.device_instance_id, config.platform)
             if sum(_identity(camera.device_id, config.platform) == expected for camera in self.available) != 1:
-                raise ValueError("Eye cameras could not open. The saved pair was not found.")
+                raise FaultError(FaultCode.CAMERA_MISSING,
+                                 "Eye cameras could not open. The saved pair was not found.")
 
     def begin_session(self, *, refresh=True):
         # Reconnect must read saved changes, not a profile captured by an old lambda.
@@ -159,6 +161,10 @@ class CameraSettings:
         document = {**self.saved, "version": 1, "eye_mode": self.eye_mode, **changes}
         _atomic_json(self.state_path, document)
         self.saved = document
+
+    def forget_confirmation(self):
+        """The wearer must match the pictures again before these cameras are trusted."""
+        self._save(confirmation=None)
 
     def confirm(self, profile, connections):
         if (profile != self.profile or load_camera_profile(self.path) != profile or
@@ -239,7 +245,7 @@ class CameraSettings:
             document["cameras"].append(camera)
         # Clear confirmation first, including when explicitly reapplying the same
         # IDs. If either atomic write fails, the next session remains unconfirmed.
-        self._save(confirmation=None)
+        self.forget_confirmation()
         _atomic_json(self.path, document)
         self.profile = tuple(result)
 
