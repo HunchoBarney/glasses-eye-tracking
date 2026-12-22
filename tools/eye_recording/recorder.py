@@ -12,8 +12,9 @@ from eyetrack_sdk import Orientation, Sdk
 from eyetrack_sdk.capture import CameraCapture, CapturedFrame, CaptureApi
 from eyetrack_sdk.experimental import ExperimentalApi
 from eyetrack_sdk.feature_log import FeatureRecorder
-from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, make_detector, oriented_gray
+from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, make_detector
 from eyetrack_sdk.pupil_tracking import PupilTracker
+from eyetrack_sdk.pure_detector import oriented_gray
 from eyetrack_sdk.samples import SourceKind
 
 from storage import EYE_ROLES, FEATURES, RecordingFolder

@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "pytho
 import legacy_scene  # noqa: E402
 import rig_scene  # noqa: E402
 from eyetrack_sdk import PixelFormat  # noqa: E402
-from eyetrack_sdk.pupil_detector import PureDetector  # noqa: E402
+from eyetrack_sdk.pure_detector import PureDetector  # noqa: E402
 
 
 def _scene(rng, **overrides):
