@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 Point = tuple[float, float]
 Prediction = tuple[Point, Timestamp, float]  # Where one eye looks, when it was seen, and its quality.
 
-CAMERA_PROBLEM = "Scene camera unavailable. Check the 720p rig camera and try again."
+CAMERA_PROBLEM = "Front camera unavailable. Check its cable and try again."
 INTERNAL_PROBLEM = "Head movement stopped unexpectedly. Try again or use eyes only."
 
 # We called the SDK wrongly, or it broke. Any other failed status comes from the camera or its driver.
@@ -158,7 +158,7 @@ class HeadMotion:
         self.thread: threading.Thread | None = None
         self.tags: tuple[bytes, ...] | None = None  # Code images for the alignment screen.
         self.error: str | None = None  # Set once, when the preview has ended by itself.
-        self.problem = "Opening the scene camera…"  # Why there is no corrected gaze right now.
+        self.problem = "Opening the front camera…"  # Why there is no corrected gaze right now.
 
         self.poses = ScenePoses()
         self.reference: Quad | None = None  # The display as it was when the saved fit held.
@@ -312,7 +312,7 @@ class HeadMotion:
             self.pending_pair = None
             self.fresh = False
             self.hold.clear()
-            self.problem = problem or "Waiting for a fresh scene image."
+            self.problem = problem or "Waiting for a new front camera image."
             return
         self.poses.add(stamp, quad)
         if self.registering and self.reference is None:
