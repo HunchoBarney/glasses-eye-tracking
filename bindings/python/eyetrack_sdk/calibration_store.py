@@ -139,7 +139,7 @@ class CalibrationStore:
         return saved
 
     def prefer(self, fingerprint, mapping, offset):
-        """Promote the exact inspected fit without replacing its correction or scene."""
+        """Put this very fit first, to be found first from now on. Which fit owns corrections stays the same."""
         document = self._document(writing=True)
         fits = self._records(document)
         for index, fit in enumerate(fits):
@@ -147,7 +147,6 @@ class CalibrationStore:
                     fit.get("suspect", False) is False and self._offset(fit) == offset):
                 fits.insert(0, fits.pop(index))
                 self._write_fits(document, fits)
-                self.bind(fingerprint, mapping)
                 return
         raise OSError("The saved screen fit has changed.")
 

@@ -374,19 +374,28 @@ class AppController:
         if not runtime or not self._connections_unchanged():
             raise CommandError("Confirm the eye cameras before changing screens.")
         with runtime.lock:
-            saved = self._saved_scope(scope)
-            if saved is None:
-                raise CommandError("No matching saved fit for those screens.")
-            fingerprint, mapping, offset, display, candidate = saved
-            try:
-                self.calibration_store.prefer(fingerprint, mapping, offset)
-            except OSError as error:
-                raise CommandError(f"Could not switch screen fits: {error}") from error
+            fit_id, generation = runtime.session.calibration_id, runtime.generation
+        saved = self._saved_scope(scope)
+        if saved is None:
+            raise CommandError("No matching saved fit for those screens.")
+        fingerprint, mapping, offset, display, candidate = saved
+        try:
+            self.calibration_store.prefer(fingerprint, mapping, offset)
+        except OSError as error:
+            raise CommandError(f"Could not switch screen fits: {error}") from error
+        with runtime.lock:
+            # The eyes were followed while the file was written, and may have cast doubt on every fit.
+            if (not self.has_mapping or runtime.session.calibration_id != fit_id or
+                    runtime.generation != generation or not runtime.ready or runtime.fault or
+                    runtime.stop_event.is_set() or not runtime.assignment_confirmed or
+                    runtime.session.motion is not None):
+                raise CommandError("Tracking changed while switching. Try again.")
             candidate.sequence = runtime.session.sequence
             candidate.run_id = runtime.session.run_id + 1
             runtime.session = candidate
             runtime.dot.clear()
             self._previous_fit = self.fit_failure = None
+            self.calibration_store.bind(fingerprint, mapping)
             self._install_mapping(fingerprint, mapping, display, offset)
             self._fit_saved = True
             self._fit_frame = candidate.sequence

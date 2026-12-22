@@ -1945,6 +1945,40 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.assertEqual(restored.gaze_offset, offset)
         self.assertEqual(store.scene_reference({"fit": both}), [[0, 1], [2, 3]])
 
+    def test_the_eyes_are_followed_while_a_change_of_screens_is_saved(self):
+        *_, single, _, store = self.two_saved_scopes()
+        write, followed = store._commit, []
+
+        def slow_disk(document):
+            eyes = threading.Thread(target=lambda: followed.append(self.runtime.gaze_pair()), daemon=True)
+            eyes.start()
+            eyes.join(1)
+            self.assertTrue(followed, "the eye threads had to wait for the disk")
+            write(document)
+
+        with patch.object(store, "_commit", side_effect=slow_disk):
+            self.command(self.controller.use_saved_fit, scope="main")
+        self.assertTrue(followed)
+        self.assertEqual(self.runtime.session.calibration_id, single)
+
+    def test_glasses_that_move_while_a_change_of_screens_is_saved_stop_the_change(self):
+        *_, both, store = self.two_saved_scopes()
+        write = store._commit
+
+        def warn_meanwhile(document):
+            write(document)
+            self.runtime.session.fit_warning_pending = True
+
+        with patch.object(store, "_commit", side_effect=warn_meanwhile):
+            with self.assertRaisesRegex(CommandError, "Tracking changed"):
+                self.command(self.controller.use_saved_fit, scope="main")
+        self.assertEqual(self.runtime.session.calibration_id, both)
+        self.assertEqual(store.load()[1]["calibration_id"], both, "corrections still belong to the fit in use")
+        self.controller.tick()
+        self.assertTrue(self.controller.fit_suspect)
+        self.assertFalse(self.controller.has_mapping)
+        self.assertIsNone(store.load(), "no saved fit of these cameras may be trusted now")
+
     def test_saved_scope_refuses_suspect_or_stale_fits_and_leaves_active_binding_on_write_failure(self):
         _, _, _, both, store = self.two_saved_scopes()
         contents = store.path.read_bytes()
