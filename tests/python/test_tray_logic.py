@@ -9,7 +9,7 @@ from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import FaultCode
 from eyetrack_sdk.hotkeys import (DEFAULT_SHORTCUTS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RUN_KEY, RUN_VALUE,
                                   WM_HOTKEY, GlobalHotkeys, StartWithWindows, parse_shortcut)
-from eyetrack_sdk.status import LOST_AMBER_S, eye_meters, tray_status
+from eyetrack_sdk.status import LOST_AMBER_S, Situation, eye_meters, tray_status
 from eyetrack_sdk.wearers import DEFAULT_SETTINGS, AppSettings, WearerStore
 
 
@@ -185,28 +185,28 @@ class OffsetPersistenceTests(unittest.TestCase):
 
 
 class TrayStatusTests(unittest.TestCase):
-    TRACKING = {"connection": "connected", "has_mapping": True, "dot_state": "tracking", "accuracy_deg": 1.24}
+    TRACKING = {"connection": "connected", "has_mapping": True, "dot_state": "tracking"}
 
     def status(self, **changes):
-        return tray_status({**self.TRACKING, **changes})
+        return tray_status(Situation(**{**self.TRACKING, **changes}))
 
     def test_unavailable_gaze_takes_priority_over_hidden_dot_or_previous_support(self):
         for state in ("lost", "blink", "uncertain", "tracking"):
             with self.subTest(state=state):
                 result = self.status(dot_state=state, can_point=False, weak_eye="left_eye", dot_hidden=True)
-                self.assertNotEqual(result["color"], "success")
-                self.assertNotIn("Both eyes", result["detail"])
-                self.assertNotEqual(result["title"], "Tracking")
+                self.assertNotEqual(result.color, "success")
+                self.assertNotIn("Both eyes", result.detail)
+                self.assertNotEqual(result.title, "Tracking")
 
     def test_tracking_lines_and_their_detail(self):
-        self.assertEqual(self.status()["title"], "Tracking")
-        self.assertEqual(self.status()["detail"], "Both eyes · accuracy about 1.2°")
-        self.assertEqual(self.status(dot_state="one_eye", one_eye="left_eye")["detail"],
-                         "Left eye only, right eye hidden · accuracy about 1.2°")
-        self.assertEqual(self.status(dot_hidden=True)["detail"], "Dot hidden · Ctrl+Alt+G shows it")
-        self.assertEqual(self.status(offscreen=True)["detail"], "You are looking away from the screen")
+        self.assertEqual(self.status().title, "Tracking")
+        self.assertEqual(self.status().detail, "Both eyes")
+        self.assertEqual(self.status(dot_state="one_eye", one_eye="left_eye").detail,
+                         "Left eye only, right eye hidden")
+        self.assertEqual(self.status(dot_hidden=True).detail, "Dot hidden · Ctrl+Alt+G shows it")
+        self.assertEqual(self.status(offscreen=True).detail, "You are looking away from the screen")
         for state in ("uncertain", "blink"):
-            self.assertEqual(self.status(dot_state=state)["color"], "success")
+            self.assertEqual(self.status(dot_state=state).color, "success")
 
     def test_each_problem_has_one_line_and_its_fix(self):
         cases = {
@@ -225,12 +225,12 @@ class TrayStatusTests(unittest.TestCase):
         for title, (changes, action) in cases.items():
             with self.subTest(title=title):
                 result = self.status(**changes)
-                self.assertEqual((result["title"], result["action"]), (title, action))
-                self.assertTrue(result["action_label"])
-        self.assertEqual(self.status(dot_state="lost", lost_for_s=1)["title"], "Tracking")
-        self.assertEqual(self.status(dot_state="parked")["title"], "Glasses off")
-        self.assertEqual(self.status(calibrating=True)["title"], "Fitting to screen")
-        self.assertEqual(self.status(connection="starting")["title"], "Connecting")
+                self.assertEqual((result.title, result.action), (title, action))
+                self.assertTrue(result.action_label)
+        self.assertEqual(self.status(dot_state="lost", lost_for_s=1).title, "Tracking")
+        self.assertEqual(self.status(dot_state="parked").title, "Glasses off")
+        self.assertEqual(self.status(calibrating=True).title, "Fitting to screen")
+        self.assertEqual(self.status(connection="starting").title, "Connecting")
 
     def test_eye_meters_list_left_first_and_mark_missing_data(self):
         rows = eye_meters({"right_eye": {"recent_pupil_support": 0.97, "status_state": "tracking"},

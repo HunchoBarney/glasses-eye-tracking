@@ -226,7 +226,7 @@ class ReturningSetupTests(unittest.TestCase):
     def test_a_compatible_other_mode_is_not_blocked_by_automatic_setup(self):
         shell = self.everyday()
         shell.set_eye_mode("fast")
-        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
         self.assertEqual(shell.saved_mode(), "detail")
         self.assertIsNone(shell.setup_window)
         self.assertFalse(shell.can_point())
@@ -253,7 +253,7 @@ class ReturningSetupTests(unittest.TestCase):
         QTest.keyClick(window, Qt.Key.Key_1)
         self.world.closed.clear()
         self.assertTrue(rig.pump(lambda: restored.setup_window is None and restored.flyout.isVisible(), 5))
-        self.assertEqual(restored.status()["action"], "restore_mode")
+        self.assertEqual(restored.status().action, "restore_mode")
         restored.do("restore_mode")
         self.assertTrue(rig.pump(restored.can_point, 6))
         self.assertFalse(restored.stage.active)

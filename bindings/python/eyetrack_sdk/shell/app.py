@@ -21,11 +21,8 @@ import time
 
 PROCESS_START_NS = time.monotonic_ns()
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
-
+# The engine comes before PySide6, which reads the source of every module imported after it.
+# Python then keeps that text in memory for as long as the app runs.
 from .. import Feature, Sdk, load_camera_profile
 from ..app_controller import AppController, CommandError
 from ..calibration_store import app_data_dir
@@ -40,14 +37,21 @@ from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import tray_status
 from ..wearers import AppSettings, WearerDraft, WearerStore
+
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
+
 from . import theme
-from .flyout import Flyout, Toast
+from .flyout import Flyout, FlyoutModel, Toast
 from .head_movement import HeadMovement
 from .overlay import DotOverlay, ScreenFitStage, physical_rect
 from .pointer import PhysicalPointer, PointerActions
 from .reconnect import Reconnect
 from .settings_window import SettingsWindow
 from .setup_window import CAMERAS_STOPPED, SetupWindow
+from .situation import SituationReader
 from .tray import Tray, tray_place
 from .widgets import app_image
 
@@ -139,9 +143,9 @@ class TrayApp(QObject):
         self.flyout.action.connect(self.do)
         self.measure = {"start_ns": PROCESS_START_NS}
         self.reconnect = Reconnect(self)
-        self._lost_since = self._lost_notified = None
+        self.situation = SituationReader(self)
+        self._lost_notified = False
         self._fault_notified = False
-        self._weak = {}
         self._prompted_session = None
         self._mode_offer = None
         self._notice_action = None
@@ -325,14 +329,12 @@ class TrayApp(QObject):
         self.flyout.open_at(*tray_place(self.tray))
 
     def flyout_model(self):
-        return {"status": self.status(),
-                "wearer_name": self.draft.wearer.name if self.draft else self.selected_name,
-                "has_mapping": self.has_mapping(),
-                "motion": bool(self.head_movement.current()),
-                "can_undo": self.pointer_actions.can_undo(),
-                "can_point": self.can_point(), "failed": self.hotkey_failures(),
-                "paused": self.paused, "show_dot": self.settings["show_dot"],
-                "setup_needed": self.setup_needed}
+        return FlyoutModel(status=self.status(),
+                           wearer_name=self.draft.wearer.name if self.draft else self.selected_name,
+                           has_mapping=self.has_mapping(), motion=bool(self.head_movement.current()),
+                           can_undo=self.pointer_actions.can_undo(), can_point=self.can_point(),
+                           failed=self.hotkey_failures(), paused=self.paused, show_dot=self.settings["show_dot"],
+                           setup_needed=self.setup_needed)
 
     def notify(self, title, text="", kind="info", actions=(), seconds=4.0):
         self._notice_action = actions[0][0] if actions else None
@@ -409,7 +411,7 @@ class TrayApp(QObject):
             self.set_setting(show_dot=show)
             if not self.flyout.isVisible() and self.settings["show_dot"] == show:
                 self.notify("Gaze dot enabled" if show else "Gaze dot hidden",
-                            self.status()["title"] if show or self.paused else "Tracking stays on. Pause to close the cameras.",
+                            self.status().title if show or self.paused else "Tracking stays on. Pause to close the cameras.",
                             seconds=3.0)
         elif action == "pause":
             self.paused = not self.paused
@@ -438,7 +440,7 @@ class TrayApp(QObject):
         if self.draft:
             return "Finish setting up this wearer first."
         status = self.fresh_status()
-        return status["detail"] if status["action"] else "Look steadily at the screen and try again."
+        return status.detail if status.action else "Look steadily at the screen and try again."
 
     def restart_cameras(self):
         if self.paused or self.camera_settings is None:
@@ -650,7 +652,7 @@ class TrayApp(QObject):
         """The other camera mode, when this wearer has a trusted fit for it. A draft has none yet."""
         return None if self.draft else self.controller.saved_fit_mode()
 
-    def _offered_mode(self):
+    def offered_mode(self):
         controller = self.controller
         if (not self.assignment_confirmed() or self.draft or controller.has_mapping or controller.fit_suspect
                 or (controller.state.get("calibration") or {}).get("stage") != "align"):
@@ -745,7 +747,7 @@ class TrayApp(QObject):
                  f"Screen fit active: {self.has_mapping()}",
                  f"Gaze dot: {self.dot_summary()}",
                  f"Head preview: {self.camera_row('world')[1]}",
-                 f"Status: {status['title']} · {status['detail']}",
+                 f"Status: {status.title} · {status.detail}",
                  f"Shortcut conflicts: {', '.join(self.hotkey_failures()) or 'none'}"]
         lines += [f"{name}: left {left}, right {right}" for name, left, right in self.diagnostics()]
         return "\n".join(lines)
@@ -791,12 +793,12 @@ class TrayApp(QObject):
         elif self.setup_window is not None:
             self.open_setup(self.setup_window.flow.mode)
         elif self.setup_needed:
-            if self.status()["action"] == "wearers":
+            if self.status().action == "wearers":
                 self.open_settings("wearers")
             else:
                 self.open_setup()
-        elif self.status()["action"] in ("match", "fit_screen"):
-            self.do(self.status()["action"])
+        elif self.status().action in ("match", "fit_screen"):
+            self.do(self.status().action)
         else:
             self.open_flyout()
 
@@ -862,12 +864,12 @@ class TrayApp(QObject):
         if controller.connection_state != "connected" or self.setup_needed or key == self._prompted_session:
             return
         self._prompted_session = key
-        self._weak.clear()
+        self.situation.support.forget()
         if self.setup_window is None:
             if not self.assignment_confirmed():
                 self.open_setup("match", automatic=True)
             elif not self.has_mapping():
-                if mode := self._offered_mode():
+                if mode := self.offered_mode():
                     if self.settings_window is None:
                         label = "Fast" if mode == "fast" else "Wide"
                         self.notify("Camera mode changed", f"Switch to {label} to use your saved fit.",
@@ -886,61 +888,6 @@ class TrayApp(QObject):
         if state.get("stage") not in ("calibrate", "validate"):
             self.stage.close()
 
-    def status_context(self, now_ns):
-        controller = self.controller
-        state = controller.state
-        runtime = controller.runtime
-        dot = controller.dot_status or {}
-        dot_state = dot.get("state")
-        if dot_state == "lost":
-            self._lost_since = self._lost_since or now_ns
-        else:
-            self._lost_since = None
-        stage = (state.get("calibration") or {}).get("stage")
-        one_eye = None
-        if runtime is not None and dot_state == "one_eye":
-            with runtime.lock:
-                seen = [role for role in EYE_ROLES
-                        if runtime.observations.get(role) is not None and runtime.observations[role].point]
-            one_eye = seen[0] if len(seen) == 1 else None
-        cameras = state.get("cameras") or {}
-        weak = None
-        for role in EYE_ROLES:
-            support = (cameras.get(role) or {}).get("recent_pupil_support")
-            if isinstance(support, (int, float)):
-                history = self._weak.setdefault(role, [])
-                history.append((now_ns, support))
-                while history and now_ns - history[0][0] > 60e9:
-                    history.pop(0)
-        averages = {role: sum(value for _, value in rows) / len(rows) for role, rows in self._weak.items()
-                    if rows and now_ns - rows[0][0] >= 30e9}
-        for role, average in averages.items():
-            other = averages.get(EYE_ROLES[1 - EYE_ROLES.index(role)])
-            if average < 0.6 and other is not None and other >= 0.8:
-                weak = role
-        fault = controller.fault
-        saved_mode = self._offered_mode()
-        return {"setup_needed": self.setup_needed, "paused": self.paused,
-                "choose_wearer": self.setup_needed and self.settings["wearer"] == "" and bool(self.wearer_list()),
-                "fit_suspect": controller.fit_suspect,
-                "coverage": self.coverage(),
-                "other_mode": ({"fast": "Fast", "detail": "Wide"}.get(saved_mode)
-                               if saved_mode != self.eye_mode() else None),
-                "shortcut_failures": self.hotkey_failures(),
-                "connection": controller.connection_state, "retrying": not self.paused,
-                "fault": fault.code if fault else None,
-                "confirmed": getattr(runtime, "assignment_confirmed", True) if runtime else True,
-                "calibrating": stage in ("calibrate", "validate"),
-                "checking_fit": bool(self.setup_window and self.setup_window.checking),
-                "has_mapping": controller.has_mapping,
-                "dot_state": dot_state, "dot_hidden": not self.settings["show_dot"],
-                "motion": self.head_movement.current() is not None,
-                "motion_problem": self.head_movement.problem(),
-                "aligning": bool(self.head_movement.alignment),
-                "can_point": self.can_point() if self.settings["show_dot"] else controller.gaze_pixel() is not None,
-                "offscreen": bool(dot.get("edge")), "one_eye": one_eye, "weak_eye": weak,
-                "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0}
-
     def connecting_in_setup(self):
         """Setup is already looking for the cameras itself."""
         return self.setup_window is not None and self.setup_window.flow.step == "connect"
@@ -950,7 +897,7 @@ class TrayApp(QObject):
         self._status = None
 
     def fresh_status(self):
-        return tray_status(self.status_context(time.monotonic_ns()))
+        return tray_status(self.situation.read(time.monotonic_ns()))
 
     def status(self):
         if self._status is None:
@@ -958,32 +905,32 @@ class TrayApp(QObject):
         return self._status
 
     def _refresh_status(self, now_ns):
-        context = self.status_context(now_ns)
-        status = tray_status(context)
+        now = self.situation.read(now_ns)
+        status = tray_status(now)
         changed = status != self._status
         self._status = status
         if self.tray is not None and changed:
             self.tray.show_status(status)
         if self.flyout.isVisible():
             self.flyout.update_view(self.flyout_model())
-        if status["action"] != "restore_mode":
+        if status.action != "restore_mode":
             self.dismiss_notice("restore_mode")
-        if (context["motion_problem"] and context["lost_for_s"] >= 2 and not self._lost_notified):
-            self.warn_on_hold(context["motion_problem"])
-        elif (not context["motion"] and not context["fit_suspect"] and context["dot_state"] == "lost" and
-                context["lost_for_s"] >= 10 and not self._lost_notified):
+        if (now.motion_problem and now.lost_for_s >= 2 and not self._lost_notified):
+            self.warn_on_hold(now.motion_problem)
+        elif (not now.motion and not now.fit_suspect and now.dot_state == "lost" and
+                now.lost_for_s >= 10 and not self._lost_notified):
             self._lost_notified = True
             self.notify("Can't see your eyes", "The dot is holding its last position. Check both eye views.",
                         kind="warning", actions=(("check_fit", "Check eye views"),), seconds=8)
-        elif context["dot_state"] != "lost":
+        elif now.dot_state != "lost":
             self._lost_notified = False
             self.dismiss_notice("check_fit")
-        if context["connection"] == "error" and not self._fault_notified and not self.setup_needed:
+        if now.connection == "error" and not self._fault_notified and not self.setup_needed:
             self._fault_notified = True
             if self.setup_window is None or not self.setup_window.isVisible():
-                self.notify(status["title"], status["detail"], kind="danger",
+                self.notify(status.title, status.detail, kind="danger",
                             actions=(("reconnect", "Reconnect now"), ("setup", "Check connection")), seconds=8)
-        elif context["connection"] == "connected":
+        elif now.connection == "connected":
             self._fault_notified = False
 
     # Setup flow environment --------------------------------------------------------

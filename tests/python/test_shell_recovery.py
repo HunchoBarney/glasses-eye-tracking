@@ -92,7 +92,7 @@ class ShellRecoveryTests(unittest.TestCase):
         with patch.object(rig.CalibrationStore, "_document", side_effect=AssertionError("profile poll")):
             second.refresh()
             self.assertEqual(second.identity.text(), self.wearer.name)
-            self.assertEqual(shell.flyout_model()["wearer_name"], self.wearer.name)
+            self.assertEqual(shell.flyout_model().wearer_name, self.wearer.name)
 
     def test_motion_retry_uses_the_screen_fit_not_the_connected_desktop(self):
         self.world.scene = SimpleNamespace(read=lambda timeout_ms: time.sleep(.01))
@@ -169,8 +169,8 @@ class ShellRecoveryTests(unittest.TestCase):
             with self.subTest(code=code), patch.object(CameraSettings, "check_eye_pair", side_effect=fault):
                 shell = self.shell()
                 self.addCleanup(shell.quit)
-                rig.pump(lambda: shell.status()["title"] == title, 4)
-                self.assertEqual(shell.status()["title"], title)
+                rig.pump(lambda: shell.status().title == title, 4)
+                self.assertEqual(shell.status().title, title)
                 shell.open_setup("fit")
                 page = shell.setup_window.pages["fit"]
                 rig.pump(lambda: page["lead"].text() == lead, 2)
@@ -192,8 +192,8 @@ class ShellRecoveryTests(unittest.TestCase):
         self.world.plugged = False
         shell = self.shell()
         self.addCleanup(shell.quit)
-        rig.pump(lambda: shell.status()["title"] == "Glasses not connected", 4)
-        self.assertEqual(shell.status()["title"], "Glasses not connected")
+        rig.pump(lambda: shell.status().title == "Glasses not connected", 4)
+        self.assertEqual(shell.status().title, "Glasses not connected")
         self.assertEqual(shell.controller.fault.code, FaultCode.CAMERA_MISSING)
 
     def test_reconnected_pair_retires_the_fault_action_before_matching(self):

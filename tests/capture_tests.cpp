@@ -1,4 +1,5 @@
 #include "capture_internal.hpp"
+#include "test_cases.hpp"
 #ifdef _WIN32
 #include "windows_error.hpp"
 #endif
@@ -6,9 +7,7 @@
 #include <array>
 #include <chrono>
 #include <future>
-#include <iostream>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -16,12 +15,6 @@ namespace {
 
 using eyetrack::capture::State;
 using eyetrack::capture::host_time;
-
-void expect(bool value, const char* message) {
-    if (!value) {
-        throw std::runtime_error(message);
-    }
-}
 
 et_capture_config config() {
     et_capture_config value{};
@@ -210,30 +203,19 @@ void windows_errors() {
 }
 
 int main(int argc, char** argv) {
-    try {
-        if (argc != 2) {
-            return 2;
-        }
-        const std::string_view name(argv[1]);
-        if (name == "rows") rows();
-        else if (name == "ownership") {
-            ownership();
-            release_pixels();
-        }
-        else if (name == "latest") latest();
-        else if (name == "buffers") buffers();
-        else if (name == "failure") failure();
-        else if (name == "selection") selection();
-        else if (name == "camera_entries") camera_entries();
-        else if (name == "timing") timing();
-        else if (name == "overflow") overflow();
+    return run_case(argc, argv, {
+        {"rows", rows},
+        {"ownership", ownership},
+        {"release_pixels", release_pixels},
+        {"latest", latest},
+        {"buffers", buffers},
+        {"failure", failure},
+        {"selection", selection},
+        {"camera_entries", camera_entries},
+        {"timing", timing},
+        {"overflow", overflow},
 #ifdef _WIN32
-        else if (name == "windows_errors") windows_errors();
+        {"windows_errors", windows_errors},
 #endif
-        else return 2;
-        return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+    });
 }

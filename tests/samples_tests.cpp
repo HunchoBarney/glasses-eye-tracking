@@ -1,26 +1,18 @@
 #include <eyetrack/samples.h>
 
+#include "test_cases.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <limits>
 #include <mutex>
-#include <stdexcept>
-#include <string_view>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace {
-
-void expect(bool condition, const char* message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
 
 et_timestamp time_at(int64_t ns, uint64_t clock = 1, uint32_t domain = ET_CLOCK_REPLAY) {
     return {ns, clock, domain, 1};
@@ -272,25 +264,16 @@ void concurrent_reads() {
 }
 
 int main(int argc, char** argv) {
-    const std::array<std::pair<std::string_view, void (*)()>, 10> cases = {{
-        {"layouts", layouts}, {"clocks", clocks}, {"frames", frames}, {"validity", validity},
-        {"freshness", freshness}, {"predictions", predictions}, {"replay", replay},
-        {"latest", latest}, {"replay_errors", replay_errors}, {"concurrent_reads", concurrent_reads}
-    }};
-    if (argc != 2) {
-        return 2;
-    }
-    for (const auto& [name, run] : cases) {
-        if (name == argv[1]) {
-            try {
-                run();
-                std::cout << "PASS " << name << '\n';
-                return 0;
-            } catch (const std::exception& error) {
-                std::cerr << "FAIL " << name << ": " << error.what() << '\n';
-                return 1;
-            }
-        }
-    }
-    return 2;
+    return run_case(argc, argv, {
+        {"layouts", layouts},
+        {"clocks", clocks},
+        {"frames", frames},
+        {"validity", validity},
+        {"freshness", freshness},
+        {"predictions", predictions},
+        {"replay", replay},
+        {"latest", latest},
+        {"replay_errors", replay_errors},
+        {"concurrent_reads", concurrent_reads},
+    });
 }

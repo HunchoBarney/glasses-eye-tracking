@@ -486,10 +486,10 @@ class SettingsWindow(QWidget):
         layout.addWidget(frame)
         if current and not self.app.draft and not self.app.has_mapping():
             status = self.app.status()
-            if status["action"]:
-                fix = button(status["action_label"])
-                fix.clicked.connect(lambda: self.app.do(status["action"]))
-                layout.addWidget(setting_row(status["title"], status["detail"], fix))
+            if status.action:
+                fix = button(status.action_label)
+                fix.clicked.connect(lambda: self.app.do(status.action))
+                layout.addWidget(setting_row(status.title, status.detail, fix))
 
     def _delete(self, wearer):
         dialog = ConfirmDelete(wearer.name, self)
@@ -607,18 +607,18 @@ class SettingsWindow(QWidget):
         if "motion" in self.dynamic:
             self._fill_motion(status)
         if "glasses" in self.dynamic:
-            self.dynamic["glasses"].set_signal(status["color"])
+            self.dynamic["glasses"].set_signal(status.color)
             self.dynamic["setup"].setEnabled(not self.app.head_movement.current())
             self.dynamic["login"].setChecked(self.app.start_at_login())
-            self.dynamic["state"].setText(status["title"])
-            detail = status["detail"]
-            if status["title"] == "Tracking" and self.app.settings["show_dot"]:
+            self.dynamic["state"].setText(status.title)
+            detail = status.detail
+            if status.title == "Tracking" and self.app.settings["show_dot"]:
                 detail += " · Keep your head still."
             self.dynamic["detail"].setText(detail)
             action = self.dynamic["action"]
-            command = status["action"] or ("stop_motion" if self.app.head_movement.current() else "pause")
+            command = status.action or ("stop_motion" if self.app.head_movement.current() else "pause")
             action.setProperty("command", command)
-            action.setText(status["action_label"] or ("Use eyes only" if self.app.head_movement.current() else "Pause tracking"))
+            action.setText(status.action_label or ("Use eyes only" if self.app.head_movement.current() else "Pause tracking"))
             action.setVisible(not self.app.stage.active)
             self.dynamic["fit"].setEnabled(not self.app.paused and not self.app.setup_needed and
                                            not self.app.head_movement.current() and self.app.assignment_confirmed())
@@ -644,9 +644,9 @@ class SettingsWindow(QWidget):
         if motion:
             hint = app.head_movement.problem() or ("Checking the main screen…" if app.head_movement.alignment else
                                             "Main screen only. Pointer actions are off. Keep all four edges in view.")
-        elif status["action"]:
-            hint = status["detail"]
-            command = status["action"], status["action_label"]
+        elif status.action:
+            hint = status.detail
+            command = status.action, status.action_label
         elif app.camera_row("world")[1] == "Not found":
             hint = "The front camera is missing from this setup. Connect all three cameras first."
             command = "setup", "Open setup"
@@ -660,7 +660,7 @@ class SettingsWindow(QWidget):
                     "Pointer actions stay off.")
         self.dynamic["hint"].setText(hint)
         refit = self.dynamic["refit"]
-        other_mode = status["action"] == "restore_mode"
+        other_mode = status.action == "restore_mode"
         coverage = app.coverage()
         refit.setVisible(bool(enabled and (other_mode or coverage)))
         refit.setText(f"{coverage} · Change screens" if coverage else "Set up this mode")
@@ -687,7 +687,7 @@ class SettingsWindow(QWidget):
         grid = self.dynamic.get("diag")
         if grid is None:
             return
-        self.dynamic["summary"].setText(f"Gaze dot: {self.app.dot_summary()}\n{self.app.status()['detail']}")
+        self.dynamic["summary"].setText(f"Gaze dot: {self.app.dot_summary()}\n{self.app.status().detail}")
         rows = self.app.diagnostics()
         for row, (name, left, right) in enumerate(rows, start=1):
             for column, text in enumerate((name, left, right)):

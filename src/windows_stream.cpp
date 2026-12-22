@@ -184,12 +184,9 @@ class FrameReceiver final : public Microsoft::WRL::RuntimeClass<
         }
         try {
             function(reader.Get());
-        } catch (const CaptureError& error) {
-            state_->fail(error.status, error.platform_code);
-        } catch (const std::bad_alloc&) {
-            state_->fail(ET_OUT_OF_MEMORY);
         } catch (...) {
-            state_->fail(ET_INTERNAL_ERROR);
+            const auto error = current_error();
+            state_->fail(error.status, error.platform_code);
         }
         const std::lock_guard lock(mutex_);
         reader.Reset();

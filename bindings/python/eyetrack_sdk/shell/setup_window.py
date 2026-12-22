@@ -20,6 +20,8 @@ from .eye_view import EyeViewWidget
 from .instrument import Illustration
 from .widgets import Icon, Label, Segmented, Wordmark, button, card, matrix
 
+# How long to wait for two live pictures before offering a reconnect.
+NO_PICTURES_NS = 4_000_000_000
 CAMERAS_STOPPED = "The eye cameras stopped. Start again when they are back."
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 CAMERA_PROBLEMS = {
@@ -406,30 +408,58 @@ class SetupWindow(QWidget):
         self.tick(time.monotonic_ns())
 
     def tick(self, now_ns):
-        flow = self.flow
-        controller = self.env.controller
-        session = controller.runtime_id
-        interrupted = controller.connection_state == "error" or self.env.paused
-        if self._session != session or (interrupted and self._recovery not in ("resume", "reconnect")):
-            flow.reset_camera_evidence(restarting_swap=self._session != session and not interrupted)
+        self._follow_session()
+        self._undo_outdated_steps()
+        if self._not_needed():
+            self.close()
+            return
+        self._advance(now_ns)
+        if self._found_fit_for_other_mode():
+            self.close()
+            self.env.open_flyout()
+            return
+        if self.flow.finished:
+            self.close()
+            return
+        self._show_page(now_ns)
+        self._show_countdown()
+        self._offer_recovery(now_ns)
+
+    def _interrupted(self):
+        return self.env.controller.connection_state == "error" or self.env.paused
+
+    def _follow_session(self):
+        """Forget what the eyes showed before the cameras stopped or were reopened."""
+        session, interrupted = self.env.controller.runtime_id, self._interrupted()
+        reopened = session != self._session
+        if reopened or (interrupted and self._recovery is None):
+            self.flow.reset_camera_evidence(restarting_swap=reopened and not interrupted)
             self._session = session
-        if (flow.screen_phase == "passed" and controller.connection_state == "connected"
-                and (not self.env.has_mapping() or not self.env.assignment_confirmed())):
+        if interrupted:
+            self._success_since = None
+
+    def _undo_outdated_steps(self):
+        """Go back when a replug or a new screen layout undid a step that had passed."""
+        flow = self.flow
+        if self.env.controller.connection_state != "connected":
+            return
+        confirmed = self.env.assignment_confirmed()
+        if flow.screen_phase == "passed" and not (confirmed and self.env.has_mapping()):
             flow.step, flow.screen_phase, flow.successful = "screen", "intro", False
             self._success_since = None
             self.checking = False
-        if (flow.step in ("fit", "screen") and flow.screen_phase != "running"
-                and controller.connection_state == "connected" and not self.env.assignment_confirmed()):
+        if flow.step in ("fit", "screen") and flow.screen_phase != "running" and not confirmed:
             flow.recover_identity()
-        if interrupted:
-            self._success_since = None
-            if flow.successful:
-                self.close()
-                return
-        if (self.automatic and flow.step == "screen" and flow.screen_phase == "intro"
-                and self.env.assignment_confirmed() and self.env.has_mapping()):
-            self.close()
-            return
+
+    def _not_needed(self):
+        flow = self.flow
+        if flow.successful and self._interrupted():
+            return True
+        return (self.automatic and flow.step == "screen" and flow.screen_phase == "intro"
+                and self.env.assignment_confirmed() and self.env.has_mapping())
+
+    def _advance(self, now_ns):
+        flow = self.flow
         try:
             flow.tick(now_ns)
         except (ValueError, RuntimeError, OSError) as error:
@@ -439,35 +469,43 @@ class SetupWindow(QWidget):
                 and self.env.fit_suspect()):
             flow.ready_since = None
             flow.mode, flow.steps, flow.step = "screen", ("screen",), "screen"
-        if (flow.mode == "match" and flow.step == "fit" and self._shown_step == "match"
-                and self.env.saved_mode()):
-            self.close()
-            self.env.open_flyout()
-            return
-        if flow.finished:
-            self.close()
-            return
+
+    def _found_fit_for_other_mode(self):
+        """The eyes are matched and the saved fit only needs the other camera mode. The flyout offers it."""
+        return (self.flow.mode == "match" and self.flow.step == "fit" and self._shown_step == "match"
+                and self.env.saved_mode())
+
+    def _show_page(self, now_ns):
+        flow = self.flow
         if flow.step != "screen" or flow.screen_phase not in ("intro", "failed") or not self.env.assignment_confirmed():
             self.reviewing = False
         shown = "fit" if self.reviewing else flow.step
         if shown != self._shown_step:
-            if self._shown_step in ("match", "fit"):
-                for panel in self.pages[self._shown_step]["cards"].values():
-                    panel.view.set_view(None)
-            self._shown_step = shown
-            self.stack.setCurrentWidget(self.pages[shown]["page"])
-            self.scroll.verticalScrollBar().setValue(0)
-            self.stack.updateGeometry()
-            self.stack.setFocus()
-            if flow.step == "fit":
-                flow.fit_status = flow.fit.status(now_ns)
-            if flow.step != "screen" and not self.isVisible() and self.env.setup_window is self:
-                self.show()
+            self._turn_to(shown, now_ns)
         self.rename.setVisible(flow.step == "connect")
         self._sync_options()
-        self._recovery = None
         getattr(self, f"_show_{flow.step}")(now_ns)
-        counting = flow.ready_since is not None
+        if flow.step in ("match", "screen"):
+            message = self.pages[flow.step]["message"]
+            message.setVisible(bool(message.text()))
+
+    def _turn_to(self, shown, now_ns):
+        flow = self.flow
+        if self._shown_step in ("match", "fit"):
+            for panel in self.pages[self._shown_step]["cards"].values():
+                panel.view.set_view(None)
+        self._shown_step = shown
+        self.stack.setCurrentWidget(self.pages[shown]["page"])
+        self.scroll.verticalScrollBar().setValue(0)
+        self.stack.updateGeometry()
+        self.stack.setFocus()
+        if flow.step == "fit":
+            flow.fit_status = flow.fit.status(now_ns)
+        if flow.step != "screen" and not self.isVisible() and self.env.setup_window is self:
+            self.show()
+
+    def _show_countdown(self):
+        counting = self.flow.ready_since is not None
         self.countdown.setVisible(counting)
         self.starting.setVisible(counting)
         if self.next.property("counting") != counting:
@@ -475,29 +513,35 @@ class SetupWindow(QWidget):
             self.next.setMinimumWidth(116 if counting else 166)
             self.next.style().unpolish(self.next)
             self.next.style().polish(self.next)
-        if flow.step in ("match", "screen"):
-            message = self.pages[flow.step]["message"]
-            message.setVisible(bool(message.text()))
-        if self.env.views_ready() or interrupted or self._session is None or flow.step not in ("match", "fit", "screen"):
+
+    def _offer_recovery(self, now_ns):
+        """Replace the page's text and button while the cameras are paused, failed or silent."""
+        self._recovery = None
+        needs_cameras = self.flow.step in ("match", "fit", "screen")
+        if self.env.views_ready() or self._interrupted() or self._session is None or not needs_cameras:
             self._waiting_since = None
         elif self._waiting_since is None:
             self._waiting_since = now_ns
-        if flow.step in ("match", "fit", "screen") and flow.screen_phase != "running":
-            if self.env.paused:
-                self._recovery = "resume"
-                self._footer("Tracking is paused", next_text="Resume tracking")
-            elif controller.connection_state == "error":
-                self._recovery = "reconnect"
-                self._footer("Check the cable and close other camera apps. We’ll retry automatically.",
-                             next_text="Reconnect now")
-            elif self._waiting_since and now_ns - self._waiting_since >= 4_000_000_000:
-                self._recovery = "reconnect"
-                self._footer("Check both USB plugs, then reconnect.", next_text="Reconnect now")
-        if self._recovery:
-            page = self.pages[shown]
-            page["heading"].setText("Tracking paused" if self.env.paused else "Check the eye cameras")
-            page["lead"].setText("Resume when you’re ready." if self.env.paused else
-                                 self._camera_problem(controller.fault))
+        if not needs_cameras or self.flow.screen_phase == "running":
+            return
+        if self.env.paused:
+            self._recovery = "resume"
+            heading, lead = "Tracking paused", "Resume when you’re ready."
+            self._footer("Tracking is paused", next_text="Resume tracking")
+        elif self._interrupted():
+            self._recovery = "reconnect"
+            heading, lead = "Check the eye cameras", self._camera_problem(self.env.controller.fault)
+            self._footer("Check the cable and close other camera apps. We’ll retry automatically.",
+                         next_text="Reconnect now")
+        elif self._waiting_since is not None and now_ns - self._waiting_since >= NO_PICTURES_NS:
+            self._recovery = "reconnect"
+            heading, lead = "Check the eye cameras", self._camera_problem(self.env.controller.fault)
+            self._footer("Check both USB plugs, then reconnect.", next_text="Reconnect now")
+        else:
+            return
+        page = self.pages[self._shown_step]
+        page["heading"].setText(heading)
+        page["lead"].setText(lead)
 
     @staticmethod
     def _camera_problem(fault):

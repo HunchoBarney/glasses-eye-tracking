@@ -1,10 +1,10 @@
 #include "capture_internal.hpp"
+#include "test_cases.hpp"
 
 #include <array>
 #include <functional>
-#include <iostream>
+#include <new>
 #include <stdexcept>
-#include <string_view>
 
 // Drives the public capture functions with a platform made of code.
 namespace {
@@ -13,12 +13,6 @@ using eyetrack::capture::CaptureError;
 using eyetrack::capture::State;
 
 std::function<void(State&, const std::function<void()>& opened)> camera;
-
-void expect(bool value, const char* message) {
-    if (!value) {
-        throw std::runtime_error(message);
-    }
-}
 
 struct Capture {
     et_capture* handle = nullptr;
@@ -70,6 +64,16 @@ void refused() {
     Capture().expect_failure(ET_DEVICE_BUSY, 7);
 }
 
+void out_of_memory() {
+    camera = [](State&, const auto&) { throw std::bad_alloc(); };
+    Capture().expect_failure(ET_OUT_OF_MEMORY, 0);
+}
+
+void unexpected_error() {
+    camera = [](State&, const auto&) { throw std::runtime_error("made up"); };
+    Capture().expect_failure(ET_INTERNAL_ERROR, 0);
+}
+
 // The first frame request can fail on another thread while the camera still opens.
 void failed_while_opening() {
     camera = [](State& state, const auto& opened) {
@@ -95,15 +99,11 @@ void run_camera(const std::shared_ptr<State>& state, const std::function<void()>
 }
 
 int main(int argc, char** argv) {
-    try {
-        const std::string_view name = argc == 2 ? argv[1] : "";
-        if (name == "opens") opens();
-        else if (name == "refused") refused();
-        else if (name == "failed_while_opening") failed_while_opening();
-        else return 2;
-        return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+    return run_case(argc, argv, {
+        {"opens", opens},
+        {"refused", refused},
+        {"out_of_memory", out_of_memory},
+        {"unexpected_error", unexpected_error},
+        {"failed_while_opening", failed_while_opening},
+    });
 }

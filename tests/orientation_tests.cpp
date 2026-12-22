@@ -1,22 +1,15 @@
 #include <eyetrack/sdk.h>
 
+#include "test_cases.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <limits>
-#include <stdexcept>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace {
-
-void expect(bool condition, const char* message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
 
 void point_is(et_point2d value, double x, double y) {
     expect(std::abs(value.x - x) < 1e-9 && std::abs(value.y - y) < 1e-9,
@@ -286,30 +279,21 @@ void all_grid_points() {
 }
 
 int main(int argc, char** argv) {
-    const std::array<std::pair<std::string_view, void (*)()>, 15> cases = {{
-        {"abi", abi}, {"dimensions", dimensions}, {"points", points},
-        {"inverse", inverse_points}, {"off_image", off_image}, {"point_errors", point_errors},
-        {"gray_images", gray_images}, {"color_images", color_images}, {"padding", padding},
-        {"raw_immutable", raw_immutable}, {"input_errors", input_errors},
-        {"small_buffers", small_buffers}, {"overlap", overlap},
-        {"metadata_errors", metadata_errors}, {"all_grid_points", all_grid_points}
-    }};
-    if (argc != 2) {
-        std::cerr << "Specify exactly one test case\n";
-        return 2;
-    }
-    for (const auto& [name, run] : cases) {
-        if (name == argv[1]) {
-            try {
-                run();
-                std::cout << "PASS " << name << '\n';
-                return 0;
-            } catch (const std::exception& error) {
-                std::cerr << "FAIL " << name << ": " << error.what() << '\n';
-                return 1;
-            }
-        }
-    }
-    std::cerr << "Unknown test case\n";
-    return 2;
+    return run_case(argc, argv, {
+        {"abi", abi},
+        {"dimensions", dimensions},
+        {"points", points},
+        {"inverse", inverse_points},
+        {"off_image", off_image},
+        {"point_errors", point_errors},
+        {"gray_images", gray_images},
+        {"color_images", color_images},
+        {"padding", padding},
+        {"raw_immutable", raw_immutable},
+        {"input_errors", input_errors},
+        {"small_buffers", small_buffers},
+        {"overlap", overlap},
+        {"metadata_errors", metadata_errors},
+        {"all_grid_points", all_grid_points},
+    });
 }
