@@ -1,7 +1,6 @@
 """Application state and commands, separate from capture, HTTP, and widgets."""
 from __future__ import annotations
 
-from collections import deque
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 import json
@@ -11,6 +10,7 @@ from queue import Empty, Full, Queue
 import secrets
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .calibration_store import fit_geometry
 from .camera_settings import _device_key
@@ -21,9 +21,12 @@ from .errors import Fault, FaultCode, fault_from
 from .eye_views import EyeViews
 from .presentation import ReferencePresenter
 from .samples import SourceKind
+from .steady import Steady
 from .tracking import (CalibrationSession, QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
                        TRAIN_TARGETS, VALIDATION_TARGETS)
 
+if TYPE_CHECKING:
+    from .head_motion import HeadMotion
 
 logger = logging.getLogger(__name__)
 
@@ -69,38 +72,7 @@ class _DesktopSurface:
                 desktop_targets(self.displays, checks, minimum=3))
 
 
-class _Steady:
-    """Hysteresis for a flickering condition, sampled on the runtime clock.
-
-    It turns on once the condition held for ON_FRACTION of the samples in the
-    last ON_WINDOW_NS, and off once it held for less than OFF_FRACTION of the
-    last OFF_WINDOW_NS, so 90-95% detection does not toggle the controls.
-    """
-    ON_FRACTION, ON_WINDOW_NS = 0.8, 1_500_000_000
-    OFF_FRACTION, OFF_WINDOW_NS = 0.6, 3_000_000_000
-
-    def __init__(self):
-        self.samples, self.value = deque(), False
-
-    def update(self, raw, now_ns):
-        if self.samples and now_ns < self.samples[-1][0]:
-            self.samples.clear()
-        if self.samples and self.samples[-1][0] == now_ns:
-            self.samples[-1] = (now_ns, raw)
-        else:
-            self.samples.append((now_ns, raw))
-        while now_ns - self.samples[0][0] > self.OFF_WINDOW_NS:
-            self.samples.popleft()
-
-        def fraction(window):
-            recent = [value for stamp, value in self.samples if now_ns - stamp <= window]
-            return sum(recent) / len(recent)
-
-        if self.value:
-            self.value = fraction(self.OFF_WINDOW_NS) >= self.OFF_FRACTION
-        else:
-            self.value = bool(raw) and fraction(self.ON_WINDOW_NS) >= self.ON_FRACTION
-        return self.value
+_Steady = Steady  # onboarding.py still imports this name.
 
 
 def json_safe(value):
@@ -159,6 +131,7 @@ class AppController:
         self._steady = {}
         self._last_dot = None
         self._retry_dot = None
+        self._motion_fit_id: int | None = None
         self._publish()
 
     def _forget_fit(self):
@@ -440,6 +413,34 @@ class AppController:
         if (candidate.width, candidate.height) != (surface.width, surface.height):
             return None
         return fingerprint, mapping, offset, display, candidate
+
+    @property
+    def needs_full_fit(self) -> bool:
+        """The short check of a doubted fit failed, so only a new fit will do."""
+        return self._full_retry
+
+    def saved_fit_mode(self) -> str | None:
+        """The other camera mode ("fast" or "detail"), when this same setup has
+        a trusted fit saved for it."""
+        self._check_owner()
+        runtime, store = self.runtime, self.calibration_store
+        if not self._tracking() or store is None or self.has_mapping or self.fit_suspect:
+            return None
+        with runtime.lock:
+            session = runtime.session
+            if session.stage != "align" or session.mapping_suspect:
+                return None
+            candidate = CalibrationSession(session.api, source_kind=session.source_kind)
+        other = "fast" if runtime.eye_mode == "detail" else "detail"
+        saved = store.find([{**fingerprint, "eye_mode": other} for fingerprint in self.fit_fingerprints(runtime)])
+        if saved is None:
+            return None
+        fingerprint, mapping, _, suspect = saved
+        if suspect or mapping.get("world_mode") is not False:
+            return None
+        in_this_mode = {**fingerprint, "eye_mode": runtime.eye_mode}
+        usable = self._matching_display(in_this_mode, mapping) is not None and candidate.restore(mapping)
+        return other if usable else None
 
     def can_use_saved_fit(self, scope):
         self._check_owner()
@@ -1171,7 +1172,7 @@ class AppController:
                 pair = tuple(runtime.observations[role] for role in ("right_eye", "left_eye")
                              if role in runtime.observations)
                 now = runtime.capture_api.now()
-                usable = self._steady.setdefault("pupils", _Steady()).update(
+                usable = self._steady.setdefault("pupils", Steady()).update(
                     runtime.selected_regions == {"right_eye", "left_eye"} and
                     runtime.session.usable(pair, now), now.value_ns)
                 model_only = runtime.model_only
@@ -1201,7 +1202,7 @@ class AppController:
                 # The badge follows a steadied state; tracking_state stays raw
                 # for diagnostics.
                 raw = row.get("tracking_state")
-                steady = self._steady.setdefault(role, _Steady()).update(raw == "tracking", now.value_ns)
+                steady = self._steady.setdefault(role, Steady()).update(raw == "tracking", now.value_ns)
                 row["status_state"] = ("stale" if raw == "stale" else "tracking" if steady else
                                        "acquiring" if raw == "tracking" else raw)
             camera_status = runtime.camera_status_snapshot()
@@ -1273,6 +1274,8 @@ class AppController:
     GAZE_POINT_MAX_AGE_NS = DotPresenter.HOLD_NS
 
     def start_motion(self):
+        """Start the head-movement preview on the active fit. Returns it with
+        the key its screen reference is saved under."""
         from .head_motion import HeadMotion
         self._check_owner()
         runtime = self.runtime
@@ -1295,11 +1298,44 @@ class AppController:
                     runtime.session.stage != "live" or runtime.session.world_mode or
                     runtime.session.mapping_suspect or runtime.session.calibration_id != key["fit"]):
                 raise CommandError("Check both eyes and your saved screen fit first.")
-            runtime.dot.clear()
-            runtime.session.set_motion(motion)
-            runtime.scene_worker = motion
-            motion.start(runtime, config)
+            self._motion_fit_id = key["fit"]
+            self._run_motion(motion, config)
         return motion, key
+
+    def _run_motion(self, motion, scene_camera):
+        """Call with the runtime lock held."""
+        runtime = self.runtime
+        runtime.dot.clear()
+        runtime.session.set_motion(motion)
+        runtime.scene_worker = motion
+        motion.start(runtime, scene_camera)
+
+    def realign_motion(self) -> HeadMotion | None:
+        """Check the screen again for the running preview, with a new scene
+        worker if the last one failed. None when there is nothing to realign."""
+        from .head_motion import HeadMotion
+        self._check_owner()
+        runtime = self.runtime
+        if not self._tracking() or self.fit_suspect:
+            return None
+        with runtime.lock:
+            session, motion = runtime.session, runtime.session.motion
+            if (motion is None or not runtime.ready or runtime.stop_event.is_set() or session.stage != "live" or
+                    session.mapping_suspect or session.calibration_id != self._motion_fit_id or
+                    motion.displays != tuple(self.fit_displays)):
+                return None
+            if motion.error:
+                if motion.thread.is_alive():
+                    raise CommandError("Scene camera is closing. Try again in a moment.")
+                scene_camera = next(config for config in runtime.profile if config.role == "world")
+                motion = HeadMotion(self.fit_displays, self.gaze_offset)
+                self._run_motion(motion, scene_camera)
+            elif motion.registering:
+                return None
+            else:
+                motion.realign()
+                runtime.dot.clear()
+            return motion
 
     def stop_motion(self):
         self._check_owner()
@@ -1376,11 +1412,17 @@ class AppController:
         if math.hypot(*offset) > self.MAX_OFFSET:
             raise CommandError("That is too far from where EyeTrack sees your gaze. "
                                "Look right at the pointer and press again.")
+        self.set_gaze_offset(offset)
+        self._publish()
+        return offset
+
+    def set_gaze_offset(self, offset: tuple[float, float]) -> None:
+        """Move the dot by a correction in normalized screen units. Pointer
+        actions wait for the first gaze drawn with it."""
+        self._check_owner()
         self.gaze_offset = offset
         self._last_dot = self._dot_sequence = None
         self.dot_presenter.reset()
-        self._publish()
-        return offset
 
     @property
     def stopped(self):

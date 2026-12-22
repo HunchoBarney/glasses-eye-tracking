@@ -1370,6 +1370,55 @@ class LiveCalibrationControlTests(unittest.TestCase):
         controller.tick()
         self.dot_marker.present.assert_called()
 
+    def test_a_fit_saved_in_the_other_camera_mode_is_named_without_being_used(self):
+        store, _ = self.saved_fit()
+        self.assertIsNone(self.controller.saved_fit_mode(), "a fit is already active")
+        eyes, before = store.load()[0]["eyes"], store.path.read_bytes()
+        runtime, controller = self.restarted(store, eye_mode="fast")
+        self.assertEqual(controller.saved_fit_mode(), "detail")
+        self.assertEqual(runtime.session.stage, "align")
+        self.assertEqual(store.path.read_bytes(), before)
+        runtime.assignment_confirmed = False
+        self.assertIsNone(controller.saved_fit_mode())
+        runtime.assignment_confirmed = True
+        store.quarantine(eyes)
+        self.assertIsNone(controller.saved_fit_mode(), "a doubted fit is not offered")
+
+    def test_setting_an_offset_waits_for_new_gaze_before_pointer_actions(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        before = self.controller.gaze_pixel()
+        self.controller.set_gaze_offset((0.1, 0.0))
+        self.assertIsNone(self.controller.gaze_pixel())
+        self.gaze((0.5, 0.5))
+        self.assertAlmostEqual(self.controller.gaze_pixel()[0] - before[0], 0.1 * 1199, delta=1)
+
+    def test_realigning_restarts_a_failed_preview_and_refuses_another_fit(self):
+        self.saved_fit()
+        self.runtime.profile += (CameraConfig("world", "test-scene", Orientation.IDENTITY),)
+        self.gaze((0.5, 0.5))
+        self.assertIsNone(self.controller.realign_motion(), "no preview is running")
+        with patch("eyetrack_sdk.head_motion.HeadMotion.start") as start:
+            motion, _ = self.controller.start_motion()
+            self.assertIsNone(self.controller.realign_motion(), "it is still aligning")
+            motion.registering = False
+            self.assertIs(self.controller.realign_motion(), motion)
+            self.assertTrue(motion.registering)
+
+            motion.error, motion.thread = "Scene camera unavailable.", Mock()
+            with self.assertRaisesRegex(CommandError, "closing"):
+                self.controller.realign_motion()
+            motion.thread.is_alive.return_value = False
+            replacement = self.controller.realign_motion()
+            self.assertIsNot(replacement, motion)
+            self.assertIs(self.runtime.scene_worker, replacement)
+            self.assertIs(self.runtime.session.motion, replacement)
+            self.assertEqual(start.call_count, 2)
+
+            replacement.registering = False
+            self.runtime.session.calibration_id += 1
+            self.assertIsNone(self.controller.realign_motion(), "another fit needs its own preview")
+
     def test_saved_mapping_is_not_restored_after_a_geometry_change(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
