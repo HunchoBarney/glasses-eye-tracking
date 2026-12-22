@@ -8,6 +8,29 @@ from enum import IntEnum, IntFlag
 from pathlib import Path
 
 
+class Status(IntEnum):
+    OK = 0
+    INVALID_ARGUMENT = 1
+    BUFFER_TOO_SMALL = 2
+    UNSUPPORTED_ORIENTATION = 3
+    UNSUPPORTED_PIXEL_FORMAT = 4
+    OVERLAPPING_BUFFERS = 5
+    INVALID_SAMPLE = 6
+    OUT_OF_MEMORY = 7
+    NO_DATA = 8
+    END_OF_STREAM = 9
+    INTERNAL_ERROR = 10
+    DEVICE_NOT_FOUND = 11
+    PERMISSION_DENIED = 12
+    DEVICE_BUSY = 13
+    UNSUPPORTED_MODE = 14
+    PLATFORM_ERROR = 15
+    CLOSED = 16
+    TIMED_OUT = 17
+    NOT_SUPPORTED = 18
+    DEVICE_AMBIGUOUS = 19
+
+
 class Orientation(IntEnum):
     IDENTITY = 0
     ROTATE_90_CW = 1
@@ -39,6 +62,8 @@ class Feature(IntFlag):
 
 
 class SdkError(RuntimeError):
+    """A native call failed. `status` compares equal to a `Status` member."""
+
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status

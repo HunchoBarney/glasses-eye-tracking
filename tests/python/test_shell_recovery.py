@@ -157,7 +157,8 @@ class ShellRecoveryTests(unittest.TestCase):
 
     def test_a_camera_that_cannot_open_says_why_in_the_tray_and_in_setup(self):
         cases = (
-            (FaultCode.CAMERA_BUSY, "Camera is busy", "Eye camera in use", "Another app is using a camera."),
+            (FaultCode.CAMERA_BUSY, "Camera is busy", "Eye camera in use",
+             "Another app may be using a camera. Close it, or try another USB port."),
             (FaultCode.CAMERA_DENIED, "Camera permission is required", "Camera access is off",
              "Windows is blocking the cameras. Turn on camera access for desktop apps in Windows settings."),
         )
@@ -174,6 +175,17 @@ class ShellRecoveryTests(unittest.TestCase):
                 rig.pump(lambda: page["lead"].text() == lead, 2)
                 self.assertEqual(page["lead"].text(), lead)
                 shell.quit()
+
+    def test_a_notification_is_tall_enough_for_wrapped_text(self):
+        from eyetrack_sdk.shell.flyout import Toast
+        toast = Toast()
+        self.addCleanup(toast.deleteLater)
+        for text in (" ".join(["camera"] * count) for count in (4, 12, 24)):
+            with self.subTest(length=len(text)):
+                toast.notify("Eye camera in use", text, actions=(("reconnect", "Reconnect now"),))
+                rig.pump(lambda: False, .05)
+                self.assertGreaterEqual(toast.text.height(), toast.text.heightForWidth(toast.text.width()))
+        toast.hide()
 
     def test_a_missing_pair_says_the_glasses_are_not_connected(self):
         self.world.plugged = False
@@ -243,7 +255,9 @@ class ShellRecoveryTests(unittest.TestCase):
             settings = shell.open_settings()
             settings.dynamic["fit"].click()
             window = shell.setup_window
-            self.assertTrue(rig.pump(window.next.isEnabled, 5))
+            self.assertTrue(rig.pump(window.next.isEnabled, 5), {
+                "confirmed": shell.assignment_confirmed(), "views": shell.views_ready(),
+                "readiness": controller.state["readiness"], "connection": controller.state["connection"]})
             self.assertFalse(window.scope.isVisible())
             self.assertTrue(window.method.isVisible())
             self.assertIn("5 dots", window.note.text())

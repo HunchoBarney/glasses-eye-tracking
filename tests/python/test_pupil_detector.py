@@ -11,9 +11,9 @@ import numpy as np
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
 from eyetrack_sdk.capture import CapturedFrame
 from eyetrack_sdk.experimental import ExperimentalApi
-from eyetrack_sdk.pupil_detector import (DEFAULT_DETECTOR, DETECTORS, NativeDetector, PureDetector,
-                                         make_detector, oriented_gray)
+from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, NativeDetector, make_detector
 from eyetrack_sdk.pupil_tracking import PupilTracker
+from eyetrack_sdk.pure_detector import PureDetector, oriented_gray
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pupil_bench"))
