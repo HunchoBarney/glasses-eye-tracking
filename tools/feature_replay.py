@@ -9,20 +9,35 @@ import argparse
 import statistics
 import sys
 from collections import defaultdict
-from itertools import islice
+from itertools import groupby, islice, pairwise
+from operator import itemgetter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
 
 from eyetrack_sdk.feature_log import read_feature_log, replay_observations, summarize  # noqa: E402
 
+NS_PER_MS = 1_000_000
 NS_PER_SECOND = 1_000_000_000
+
+
+def gaps_without_pupil(rows: list[dict]) -> tuple[list[int], list[float]]:
+    """One eye's gaps in time order: the length of each in frames, and how long the pupil took to come back.
+
+    A gap that opens or ends the log has a length but no recovery time.
+    """
+    runs = [(valid, list(run)) for valid, run in groupby(rows, key=itemgetter("valid"))]
+    lengths = [len(run) for valid, run in runs if not valid]
+    recoveries = [(found[0]["t_ns"] - lost[0]["t_ns"]) / NS_PER_MS
+                  for (valid, lost), (_, found) in pairwise(runs[1:]) if not valid]
+    return lengths, recoveries
 
 
 def print_summary(path: str) -> None:
     summary = summarize(path)
     if not summary:
         print("The log has no frames.")
+    rows = sorted(read_feature_log(path).rows, key=lambda row: row["t_ns"])
     for role, eye in summary.items():
         confidence = " / ".join(f"{eye['confidence'][key]:.2f}" for key in ("p10", "p50", "p90"))
         by_count = sorted(eye["reasons"].items(), key=lambda item: -item[1])
@@ -32,6 +47,13 @@ def print_summary(path: str) -> None:
               f"longest gap {eye['longest_gap_ms']:.0f} ms\n"
               f"  confidence p10/p50/p90: {confidence}\n"
               f"  reasons: {reasons}")
+        lengths, recoveries = gaps_without_pupil([row for row in rows if row["role"] == role])
+        if lengths:
+            print(f"  gaps without a pupil: {len(lengths)}, median {statistics.median(lengths):.0f} frames, "
+                  f"longest {max(lengths)} frames")
+        if recoveries:
+            print(f"  time to find it again: median {statistics.median(recoveries):.0f} ms, "
+                  f"longest {max(recoveries):.0f} ms")
 
 
 def print_seconds(path: str) -> None:
