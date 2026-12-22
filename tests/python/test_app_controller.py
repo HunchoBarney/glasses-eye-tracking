@@ -396,7 +396,7 @@ class ControllerBoundaryTests(unittest.TestCase):
     def test_failed_close_does_not_open_a_replacement_camera_runtime(self):
         runtime = self.start()
         runtime.close_error = "Injected close failure"
-        self.reconnect()
+        self.controller.stop(restart=True)
         self.controller._closing_worker.join(2)
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 1)
