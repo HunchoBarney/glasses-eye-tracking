@@ -18,7 +18,7 @@ from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.dot_presenter import EyePresence
 from eyetrack_sdk.errors import Fault, FaultCode, FaultError
 from eyetrack_sdk.experimental import EyeFeature
-from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
+from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets, monitor_model
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
 from eyetrack_sdk.eye_views import EyeViews
@@ -569,6 +569,35 @@ class DesktopGeometryTests(unittest.TestCase):
         self.assertEqual(desktop_targets(screens[:1], local), local)
         validation = desktop_targets(screens, local[:4], minimum=2)
         self.assertEqual(len(validation), 4)
+
+
+class MonitorModelTests(unittest.TestCase):
+    ACTIVE, ATTACHED = 1, 2
+
+    def model(self, *monitors):
+        def enumerate_devices(name, index, device, flags):
+            self.assertEqual((name, flags), ("screen", 0))
+            if index >= len(monitors):
+                return 0
+            device._obj.id, device._obj.flags = monitors[index]
+            return 1
+        return monitor_model("screen", enumerate_devices)
+
+    def test_the_model_does_not_depend_on_the_port_or_the_driver_number(self):
+        for port in ("0002", "0011"):
+            self.assertEqual(self.model((rf"MONITOR\GSM5B08\{{4d36e96e-e325-11ce-bfc1-08002be10318}}\{port}",
+                                         self.ACTIVE | self.ATTACHED)), "GSM5B08")
+
+    def test_mirrored_monitors_count_together_and_inactive_ones_do_not(self):
+        one, two = r"MONITOR\GSM5B08\{x}\0001", r"MONITOR\DEL4141\{x}\0002"
+        self.assertEqual(self.model((one, self.ACTIVE), (two, self.ACTIVE)), "DEL4141+GSM5B08")
+        self.assertEqual(self.model((two, self.ATTACHED), (one, self.ACTIVE)), "GSM5B08")
+
+    def test_a_monitor_that_windows_does_not_know_has_no_model(self):
+        for name in ("", "MONITOR", r"MONITOR\Default_Monitor\{x}\0001", "MONITOR\\"):
+            with self.subTest(name=name):
+                self.assertEqual(self.model((r"MONITOR\GSM5B08\{x}\0001", self.ACTIVE), (name, self.ACTIVE)), "")
+        self.assertEqual(self.model(), "")
 
 
 class LiveCalibrationControlTests(unittest.TestCase):
@@ -1718,6 +1747,72 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.assertFalse(restored.has_mapping)
         _, restored = self.restarted(store, eye_mode="fast")
         self.assertFalse(restored.has_mapping)
+
+    def test_a_screen_with_a_new_name_keeps_its_saved_fit(self):
+        main = replace(self.controller.displays[0], monitor="GSM5B08")
+        side = Display("side", 0, 0, 1000, 1200, monitor="DEL4141")
+        store = self.main_fit()
+        fit_id = self.runtime.session.calibration_id
+        store.save_offset((0.035, -0.02))
+        self.assertEqual(self.restarted(store, displays=(main,))[0].session.calibration_id, fit_id)
+        for name in ("second name", "third name"):
+            with self.subTest(name=name):
+                renamed = replace(main, identity=name)
+                runtime, restored = self.restarted(CalibrationStore(store.path.parent), displays=(side, renamed))
+                self.assertTrue(restored.has_mapping)
+                self.assertEqual(runtime.session.calibration_id, fit_id)
+                self.assertEqual(restored.gaze_offset, (0.035, -0.02))
+                self.assertEqual(restored.fit_displays, (renamed,))
+                again = replace(main, identity=name + " while running")
+                restored.update_displays((side, again))
+                self.assertTrue(restored.has_mapping)
+                self.assertEqual(restored.gaze_offset, (0.035, -0.02))
+                restored.calibration_store.save_offset((0.035, -0.02))
+        self.assertEqual(json.loads(store.path.read_text(encoding="utf-8")).get("fits", []), [])
+
+    def test_a_new_name_never_brings_a_fit_to_another_screen(self):
+        main = replace(self.controller.displays[0], monitor="GSM5B08")
+        store = self.main_fit()
+        self.assertTrue(self.restarted(store, displays=(replace(main, monitor=""),))[1].has_mapping)
+        self.assertFalse(self.restarted(store, displays=(replace(main, identity="new"),))[1].has_mapping,
+                         "nothing says yet which monitor the fit was made on")
+        self.assertTrue(self.restarted(store, displays=(main,))[1].has_mapping)
+        saved = store.path.read_bytes()
+        renamed = replace(main, identity="new")
+        for other in (replace(renamed, monitor="DEL4141"), replace(renamed, monitor=""), replace(renamed, left=100),
+                      replace(renamed, width=1201), replace(renamed, primary=False)):
+            with self.subTest(other=other):
+                _, restored = self.restarted(store, displays=(other, Display("side", 0, 0, 1000, 1200)))
+                self.assertFalse(restored.has_mapping)
+                self.assertEqual(store.path.read_bytes(), saved)
+        self.assertTrue(self.restarted(store, displays=(renamed,))[1].has_mapping)
+
+    def test_a_fit_on_all_screens_survives_swapped_names_but_not_swapped_monitors(self):
+        left = Display("one", 0, 0, 1000, 700, True, monitor="GSM5B08")
+        right = Display("two", 1000, 0, 1000, 700, monitor="DEL4141")
+        self.controller.update_displays((left, right))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.controller.calibration_store = store = CalibrationStore(folder.name)
+        self.complete_calibration()
+        self.assertEqual(self.controller.fit_scope, "all")
+        swapped = replace(left, identity="two"), replace(right, identity="one")
+        for displays, usable in (((replace(left, identity="two", monitor="DEL4141"),
+                                   replace(right, identity="one", monitor="GSM5B08")), False),
+                                 (swapped, True), (swapped[::-1], True)):
+            with self.subTest(displays=displays):
+                self.assertEqual(self.restarted(store, displays=displays)[1].has_mapping, usable)
+
+    def test_screen_names_that_cannot_be_written_do_not_cost_the_fit(self):
+        main = replace(self.controller.displays[0], monitor="GSM5B08")
+        store = self.main_fit()
+        store.save_offset((0.01, 0.02))
+        with (patch.object(store, "_commit", side_effect=OSError("read only")),
+              self.assertLogs("eyetrack_sdk", "WARNING")):
+            _, restored = self.restarted(store, displays=(main,))
+        self.assertTrue(restored.has_mapping)
+        store.save_offset((0.03, 0.02))
+        self.assertEqual(CalibrationStore(store.path.parent).offset(), (0.03, 0.02))
 
     def test_all_and_main_scope_swaps_preserve_checked_offsets_and_compare_same_physical_point(self):
         main, = self.controller.displays

@@ -218,7 +218,7 @@ class AppController:
         if display_list and self._previous_fit is not None:
             previous = self._previous_fit
             if previous.store and previous.fingerprint.get("scope") == "main" and len(display_list) > 1:
-                preferred = previous.store.find(self.screens.fingerprints(self.runtime))
+                preferred = previous.store.find(self.screens.fingerprints(self.runtime), self.screens.monitors)
                 if preferred and preferred[0].get("scope", "all") == "all":
                     self._previous_fit = None
             if self._previous_fit is not None:
@@ -286,7 +286,7 @@ class AppController:
                 old = self.screens.surface(previous.fingerprint.get("scope", "all"))
                 prior_target = virtual_normalized(old.displays, display_pixel(surface.displays[0], (0.5, 0.5)))
         elif self.fit_suspect and not self._full_retry and self.calibration_store is not None:
-            saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, scope))
+            saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, scope), self.screens.monitors)
             if saved:
                 prior = saved[1], saved[2]
         if not runtime.calibrate(surface.width, surface.height, mode=surface.mode,
@@ -317,7 +317,7 @@ class AppController:
                 return None
             candidate = CalibrationSession(session.api, source_kind=session.source_kind, space_id=session.space_id)
         fingerprints = [fp for fp in self.screens.fingerprints(runtime) if fp.get("scope", "all") == scope]
-        saved = store.find(fingerprints)
+        saved = store.find(fingerprints, self.screens.monitors)
         if not saved or saved[3]:
             return None
         fingerprint, mapping, offset, _ = saved
@@ -351,7 +351,8 @@ class AppController:
                 return None
             candidate = CalibrationSession(session.api, source_kind=session.source_kind)
         other = "fast" if runtime.eye_mode == "detail" else "detail"
-        saved = store.find([{**fingerprint, "eye_mode": other} for fingerprint in self.screens.fingerprints(runtime)])
+        saved = store.find([{**fingerprint, "eye_mode": other} for fingerprint in self.screens.fingerprints(runtime)],
+                           self.screens.monitors)
         if saved is None:
             return None
         fingerprint, mapping, _, suspect = saved
@@ -507,12 +508,17 @@ class AppController:
         if self.calibration_display is None or not self.has_mapping:
             return None
         with runtime.lock:
-            mapping = runtime.export_calibration()
+            mapping = self._export_fit()
             if mapping is None or not runtime.assignment_confirmed or runtime.session.mapping_suspect:
                 return None
             fingerprint = self.screens.fingerprint(runtime, self._scope)
             return _PreviousFit(runtime.generation, self.calibration_store, fingerprint, mapping,
                                 self.gaze_offset, self.output_enabled)
+
+    def _export_fit(self) -> dict | None:
+        """The active fit as it is saved, with the monitors it was made on."""
+        mapping, monitors = self.runtime.export_calibration(), self.screens.monitors_for(self._scope)
+        return {**mapping, "monitors": monitors} if mapping and monitors else mapping
 
     def _take_fit_warning(self):
         runtime = self.runtime
@@ -543,7 +549,7 @@ class AppController:
         if not self.screens.main_is_known:
             return
         runtime = self.runtime
-        saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, "main"))
+        saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, "main"), self.screens.monitors)
         if saved:
             prior = CalibrationSession(runtime.session.api, source_kind=runtime.session.source_kind)
             self._short_check = (prior.restore(saved[1]) and prior.can_recheck() and
@@ -583,9 +589,10 @@ class AppController:
                 runtime.cancel_calibration(self.fit_failure)
             if not runtime.restore_calibration(previous.mapping):
                 return
+        self._install_mapping(previous.fingerprint, previous.mapping, display, previous.offset)
         if previous.store is not None:
             previous.store.bind(previous.fingerprint, previous.mapping)
-        self._install_mapping(previous.fingerprint, previous.mapping, display, previous.offset)
+            self._note_screens(previous.store)
         self.output_enabled = previous.output_enabled
         self.notice = "Restored the previous checked screen fit."
 
@@ -600,6 +607,13 @@ class AppController:
         self._suspect_point = None
         self.gaze_offset = offset
         self._restart_dot()
+
+    def _note_screens(self, store):
+        """The fit in use may be saved under older screen names, or without its monitors."""
+        try:
+            store.note_screens(self.screens.fingerprint(self.runtime, self._scope), self.screens.monitors_for(self._scope))
+        except OSError:
+            logger.warning("Could not update the screen names of the saved fit", exc_info=True)
 
     def _follow_fit(self):
         """Keep the wearer's saved fit in step with the session."""
@@ -645,7 +659,7 @@ class AppController:
         self._suspect_point = None
         self._layout_generation = runtime.generation
         if self.calibration_store is not None:
-            mapping = runtime.export_calibration()
+            mapping = self._export_fit()
             if mapping is None:
                 return
             self._fit_saved = self._save_fit(mapping)
@@ -676,7 +690,7 @@ class AppController:
             self.fit_suspect = self.output_enabled = True
             return
         try:
-            saved = store.select(candidates)
+            saved = store.select(candidates, self.screens.monitors)
         except OSError:
             self._restore_key = None  # Another program may only be holding the file: look again next frame.
             if not self._restore_failed:
@@ -697,6 +711,7 @@ class AppController:
             self.notice = "The glasses may have moved. Settle them and check the screen fit."
         elif runtime.restore_calibration(mapping):
             self._install_mapping(fingerprint, mapping, display, offset)
+            self._note_screens(store)
             self._fit_saved = True
             self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         else:

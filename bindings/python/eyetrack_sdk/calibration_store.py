@@ -21,12 +21,36 @@ def app_data_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "EyeTrack"
 
 
-def fit_geometry(fingerprint):
-    """Monitor enumeration order can change without moving a single pixel."""
+def same_setup(saved: dict, saved_monitors: object, current: dict, monitors: dict[str, str]) -> bool:
+    """Whether a fit saved for one setup may be used on the current one.
+
+    Everything must match, except two things Windows changes by itself: the order it lists the
+    screens in, and the name it gives one. A screen with another name is the same screen only when
+    its place and size match and both monitors are known to be the same model. Without that it could
+    be a monitor of another size with the same pixels, where the fit would be wrong.
+    monitors: the model on each screen, by Windows' name for the screen."""
+    ours, theirs = _by_place(saved), _by_place(current)
+    return ({**saved, "displays": None} == {**current, "displays": None} and
+            [place for place, _ in ours] == [place for place, _ in theirs] and
+            all(old == new or _same_model(_model(saved_monitors, old), _model(monitors, new))
+                for (_, old), (_, new) in zip(ours, theirs)))
+
+
+def _by_place(fingerprint: dict) -> list[tuple[str, object]]:
+    """Each screen's place and size as text, with Windows' name for it, in a fixed order."""
     displays = fingerprint.get("displays")
-    if not isinstance(displays, list):
-        return fingerprint
-    return {**fingerprint, "displays": sorted(displays, key=lambda d: json.dumps(d, sort_keys=True))}
+    screens = [display if isinstance(display, dict) else {"unreadable": display}
+               for display in displays] if isinstance(displays, list) else []
+    return sorted(((json.dumps({key: value for key, value in screen.items() if key != "identity"}, sort_keys=True),
+                    screen.get("identity")) for screen in screens), key=lambda screen: (screen[0], str(screen[1])))
+
+
+def _model(monitors: object, name: object) -> object:
+    return monitors.get(name) if isinstance(monitors, dict) and isinstance(name, str) else None
+
+
+def _same_model(first: object, second: object) -> bool:
+    return isinstance(first, str) and first != "" and first == second
 
 
 class CalibrationStore:
@@ -78,17 +102,17 @@ class CalibrationStore:
                     and isinstance(fit.get("mapping"), dict)):
                 yield fit
 
-    @staticmethod
-    def _key(fit):
-        return fit_geometry(fit["fingerprint"]), fit["mapping"].get("calibration_id")
-
     def bind(self, fingerprint, mapping):
-        self._selection = fit_geometry(fingerprint), mapping.get("calibration_id")
+        self._selection = fingerprint, mapping.get("calibration_id")
 
     def _selected(self, document):
         if self._selection is None:
             return document
-        return next((fit for fit in self._fits(document) if self._key(fit) == self._selection), None)
+        if self._selection == ():
+            return None
+        fingerprint, calibration_id = self._selection
+        return next((fit for fit in self._fits(document) if fit["mapping"].get("calibration_id") == calibration_id
+                     and same_setup(fit["fingerprint"], None, fingerprint, {})), None)
 
     def load(self):
         """The selected saved fit, or the most recent trusted fit before selection."""
@@ -97,19 +121,19 @@ class CalibrationStore:
                 and isinstance(fit.get("mapping"), dict)):
             return fit["fingerprint"], fit["mapping"]
 
-    def find(self, fingerprints, *, required=False):
-        """Probe exact geometries without changing which fit owns corrections."""
-        candidates = [fit_geometry(fp) for fp in fingerprints]
+    def find(self, fingerprints, monitors=None, *, required=False):
+        """The first saved fit for any of these setups, without changing which fit owns corrections."""
         fit = next((item for item in self._fits(self._document(required=required))
-                    if fit_geometry(item["fingerprint"]) in candidates), None)
+                    if any(same_setup(item["fingerprint"], item["mapping"].get("monitors"), fingerprint, monitors or {})
+                           for fingerprint in fingerprints)), None)
         if fit:
             return fit["fingerprint"], fit["mapping"], self._offset(fit), fit.get("suspect", False) is not False
 
-    def select(self, fingerprints):
-        """Select an exact geometry, including quarantined fits for independent rechecking only.
+    def select(self, fingerprints, monitors=None):
+        """Select the fit for this setup, including quarantined fits for independent rechecking only.
         Raises OSError when the file cannot be opened right now, which says nothing about its fits."""
         self._selection = ()
-        saved = self.find(fingerprints, required=True)
+        saved = self.find(fingerprints, monitors, required=True)
         if saved:
             self.bind(*saved[:2])
         return saved
@@ -126,6 +150,23 @@ class CalibrationStore:
                 self.bind(fingerprint, mapping)
                 return
         raise OSError("The saved screen fit has changed.")
+
+    def note_screens(self, fingerprint, monitors):
+        """Keep the selected fit's screen names and monitor models up to date, so that it is found
+        again after the next change of name. The caller has checked that the fit is for this setup."""
+        document = self._document(writing=True)
+        fit = self._selected(document)
+        if fit is None:
+            return
+        saved = fit["mapping"].get("monitors")
+        saved = saved if isinstance(saved, dict) else {}
+        screens = _by_place(fingerprint)
+        if _by_place(fit["fingerprint"]) == screens and monitors.keys() <= saved.keys():
+            return
+        kept = {name: saved[name] for _, name in screens if name in saved}
+        fit["fingerprint"], fit["mapping"] = fingerprint, {**fit["mapping"], "monitors": {**kept, **monitors}}
+        self._commit(document)
+        self.bind(fingerprint, fit["mapping"])
 
     def _commit(self, document):
         document.update(version=self.VERSION, wearer=self.wearer)
@@ -167,9 +208,10 @@ class CalibrationStore:
     def save(self, fingerprint, mapping):
         """A new mapping is a new baseline, so its offset starts at zero."""
         fit = dict(fingerprint=fingerprint, mapping=mapping, offset=[0.0, 0.0])
-        self._selection = self._key(fit)
+        self.bind(fingerprint, mapping)
         document = self._document(writing=True)
-        others = [item for item in self._records(document) if self._key(item)[0] != self._selection[0]]
+        others = [item for item in self._records(document) if not same_setup(
+            item["fingerprint"], item["mapping"].get("monitors"), fingerprint, mapping.get("monitors") or {})]
         self._write_fits(document, [fit, *others])
 
     def scene_reference(self, key):

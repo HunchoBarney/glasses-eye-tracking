@@ -2,18 +2,24 @@
 from __future__ import annotations
 
 import ctypes as ct
+import itertools
 import math
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
 class Display:
     identity: str
+    """The name Windows gives the screen. It can change without anything else changing."""
     left: int
     top: int
     width: int
     height: int
     primary: bool = False
+    monitor: str = field(default="", compare=False)
+    """The make and model on it, or empty when unknown. Windows can fail to say for a
+    moment, so this alone never makes two layouts different."""
 
     def __post_init__(self):
         if (not self.identity or any(type(v) is not int for v in (
@@ -136,6 +142,30 @@ def clamp_to_displays(displays, point, *, inset=0):
     return (round(cx), round(cy)), edge, outside
 
 
+class _DisplayDevice(ct.Structure):
+    _fields_ = [("size", ct.c_uint32), ("name", ct.c_wchar * 32), ("description", ct.c_wchar * 128),
+                ("flags", ct.c_uint32), ("id", ct.c_wchar * 128), ("key", ct.c_wchar * 128)]
+
+
+_MONITOR_ACTIVE = 1
+_UNKNOWN_MONITOR = "Default_Monitor"
+
+
+def monitor_model(display: str, enumerate_devices: Callable[..., int]) -> str:
+    """The make and model of the monitor behind a Windows screen name, such as "GSM5B08".
+    Mirrored monitors share one name and are listed together. Empty when Windows does not know."""
+    models = []
+    for index in itertools.count():
+        device = _DisplayDevice()
+        device.size = ct.sizeof(device)
+        if not enumerate_devices(display, index, ct.byref(device), 0):
+            break
+        if device.flags & _MONITOR_ACTIVE:
+            parts = device.id.split("\\")  # MONITOR\GSM5B08\{class}\0002
+            models.append(parts[1] if len(parts) > 1 else "")
+    return "" if "" in models or _UNKNOWN_MONITOR in models else "+".join(sorted(models))
+
+
 def win32_displays() -> tuple[Display, ...]:
     """Every connected display in physical pixels, the primary one first."""
     from ctypes import wintypes as wt
@@ -150,6 +180,8 @@ def win32_displays() -> tuple[Display, ...]:
     user32.GetMonitorInfoW.restype = wt.BOOL
     user32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, callback_type, wt.LPARAM]
     user32.EnumDisplayMonitors.restype = wt.BOOL
+    user32.EnumDisplayDevicesW.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(_DisplayDevice), wt.DWORD]
+    user32.EnumDisplayDevicesW.restype = wt.BOOL
     result, failed = [], []
 
     @callback_type
@@ -167,4 +199,5 @@ def win32_displays() -> tuple[Display, ...]:
 
     if not user32.EnumDisplayMonitors(None, None, visit, 0) or failed or not result:
         raise OSError("Could not enumerate desktop displays")
-    return tuple(sorted(result, key=lambda d: (not d.primary, d.left, d.top, d.identity)))
+    known = [replace(display, monitor=monitor_model(display.identity, user32.EnumDisplayDevicesW)) for display in result]
+    return tuple(sorted(known, key=lambda d: (not d.primary, d.left, d.top, d.identity)))

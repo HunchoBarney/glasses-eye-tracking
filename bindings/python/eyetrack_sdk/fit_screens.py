@@ -1,9 +1,9 @@
 """Which screens a fit covers, where its dots go, and which saved fits belong to this setup."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from .calibration_store import fit_geometry
+from .calibration_store import same_setup
 from .camera_settings import device_key
 from .desktop import Display, desktop_point, desktop_targets
 from .errors import CommandError
@@ -87,14 +87,23 @@ class FitScreens:
             raise CommandError("Connect a screen first.")
         return FitSurface(sorted(screens, key=lambda d: not d.primary))
 
+    @property
+    def monitors(self) -> dict[str, str]:
+        """The monitor model on each screen, by Windows' name for the screen. Only the known ones."""
+        return _known_monitors(self.displays)
+
+    def monitors_for(self, scope: str) -> dict[str, str]:
+        """The same for the screens one fit covers, to save with it."""
+        return _known_monitors(self.surface(scope).displays)
+
     def fingerprint(self, runtime, scope: str) -> dict:
         """What a saved fit depends on: which camera is each eye and how it is
         mounted, the capture mode, and the screens it covers."""
         eyes = {config.role: [device_key(config.device_instance_id, config.platform), int(config.orientation)]
                 for config in runtime.profile if config.role in ("right_eye", "left_eye")}
-        screen = {"displays": [asdict(item) for item in self.displays]}
+        screen = {"displays": [_saved_screen(display) for display in self.displays]}
         if scope == "main":
-            screen = {"scope": "main", "displays": [asdict(self.surface(scope).displays[0])]}
+            screen = {"scope": "main", "displays": [_saved_screen(self.surface(scope).displays[0])]}
         if getattr(runtime, "detector", "v9") != "v9":
             screen["detector"] = runtime.detector
         return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": False, **screen}
@@ -109,10 +118,20 @@ class FitScreens:
 
     def display_for(self, runtime, fingerprint: dict, mapping: dict) -> Display | None:
         """The first screen of a saved fit, or None when the fit is not for this setup."""
-        if not self.displays or fit_geometry(fingerprint) not in map(fit_geometry, self.fingerprints(runtime)):
+        if not self.displays or not any(same_setup(fingerprint, mapping.get("monitors"), current, self.monitors)
+                                        for current in self.fingerprints(runtime)):
             return None
         surface = self.surface(fingerprint.get("scope", "all"))
         if (runtime.session.source_kind == SourceKind.LIVE and
                 (mapping.get("width"), mapping.get("height")) != surface.size):
             return None
         return surface.displays[0]
+
+
+def _known_monitors(displays: tuple[Display, ...]) -> dict[str, str]:
+    return {display.identity: display.monitor for display in displays if display.monitor}
+
+
+def _saved_screen(display: Display) -> dict:
+    """The fields every version saves. The monitor is saved beside them, where older versions ignore it."""
+    return {name: getattr(display, name) for name in ("identity", "left", "top", "width", "height", "primary")}
