@@ -64,6 +64,34 @@ class OverlayTests(unittest.TestCase):
         overlay.present(point)
         self.assertFalse(overlay.visible)
 
+    def test_a_fit_dot_is_shown_only_once_it_is_painted(self):
+        from eyetrack_sdk.shell.screen_fit import ScreenFitStage
+        stage = ScreenFitStage(Mock(), Mock())
+        self.addCleanup(stage.close)
+        stage.open()
+        self.app.processEvents()
+        centre = self.app.primaryScreen().geometry().center()
+        self.assertTrue(stage.show((centre.x(), centre.y())))
+        stage.painted = None
+        stage.windows[0].repaint(0, 0, 5, 5)
+        self.assertIsNone(stage.painted, "only a corner was painted")
+        for window in stage.windows:
+            window.hide()
+        self.assertFalse(stage.show((centre.x() + 100, centre.y())))
+
+    def test_windows_keeps_the_dot_out_of_recordings_and_lets_clicks_through(self):
+        from eyetrack_sdk.shell import overlay as module
+        native = object.__new__(module._Win32)
+        native.user32, native.get_long, native.set_long = Mock(), Mock(return_value=0x100), Mock()
+        overlay = module.DotOverlay()
+        self.addCleanup(overlay.close)
+        centre = self.app.primaryScreen().geometry().center()
+        with patch.object(module, "win32", return_value=native):
+            overlay.present((centre.x(), centre.y()))
+            overlay.configure(style="ring", size="medium", opacity="medium", hide_from_capture=False)
+        self.assertEqual([call.args[1:] for call in native.set_long.call_args_list], [(-20, 0x80801A8)])
+        self.assertEqual([call.args[1] for call in native.user32.SetWindowDisplayAffinity.call_args_list], [0x11, 0])
+
     def test_each_state_paints_its_own_look(self):
         from eyetrack_sdk.shell.overlay import paint_dot
 
@@ -152,6 +180,9 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.pointer.position = (gaze[0] + 150, gaze[1])
         self.assertIsNotNone(shell.pointer_actions.adjust())
         self.wait_for(shell.can_point, 3)
+        self.assertTrue(shell.pointer_actions.can_undo())
+        with patch.object(shell.pointer_actions, "last", shell.pointer_actions.last._replace(fit=("another fit",))):
+            self.assertFalse(shell.pointer_actions.can_undo())
         shell.do("undo_offset")
         self.assertFalse(shell.can_point(), "the gaze so far still has the adjustment in it")
         self.assertIsNone(shell.pointer_actions.jump())
@@ -256,6 +287,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Escape)
         self.wait_for(window.isVisible, 2)
         self.assertEqual(window.next.text(), "Try again")
+        self.assertIn("Stopped.", window.flow.screen_message)
         self.assertFalse(shell.stage.active)
         self.wait_for(lambda: shell.controller.fit.usable and shell.overlay.visible, 3)
 

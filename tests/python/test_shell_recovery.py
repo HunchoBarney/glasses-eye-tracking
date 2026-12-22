@@ -8,9 +8,11 @@ from unittest.mock import patch
 import app_rig as rig
 
 from eyetrack_sdk.camera_plan import CameraPlan
+from eyetrack_sdk.camera_profile import EYE_ROLES
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.fit_screens import FitScreens
+from eyetrack_sdk.onboarding import Swap
 from eyetrack_sdk.sim import EYE_DEVICES
 
 try:
@@ -75,6 +77,43 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         self.assertEqual(reopened.eye_mode, "fast")
         self.assertIsNone(reopened.saved.get("confirmation"))
         self.assertFalse(reopened.begin_session()[2])
+
+    def test_a_new_front_camera_keeps_the_confirmed_eyes_but_not_exchanged_ones(self):
+        shell = self.everyday_start()
+        right, left, scene = shell.camera_settings.profile
+        cameras = {camera.device_id: camera for camera in self.world.cameras()}
+        eyes = tuple(cameras[config.device_instance_id] for config in (right, left))
+        for order, confirmed in ((eyes, True), (eyes[::-1], False)):
+            shell.setup.begin(CameraPlan(order, cameras[scene.device_instance_id], scene_changed=True),
+                              self.wearer.name)
+            self.wait_for(lambda: shell.controller.cameras.state == "connected", 5)
+            self.assertEqual(shell.setup.assignment_confirmed(), confirmed)
+
+    def test_eyes_are_exchanged_only_on_the_plugs_the_wearer_saw(self):
+        shell = self.everyday_start()
+        swap = Swap(shell.camera_settings.profile, shell.controller.cameras.plugged_in.by_device())
+        self.assertTrue(shell.setup.swap_matches(swap))
+        unknown = shell.controller.cameras.plugged_in._replace(connections=dict.fromkeys(EYE_ROLES))
+        with patch.object(type(shell.controller.cameras), "plugged_in", unknown):
+            self.assertFalse(shell.setup.swap_matches(swap._replace(connections=unknown.by_device())))
+        with (patch.object(shell.camera_settings, "connections", return_value={"right_eye": "new", "left_eye": "new"}),
+              patch.object(shell.controller, "swap_eyes") as exchange,
+              self.assertRaisesRegex(ValueError, "cameras changed")):
+            shell.setup.swap_eyes()
+        exchange.assert_not_called()
+
+    def test_an_old_picture_is_neither_shown_nor_clickable(self):
+        shell = self.everyday_start()
+        shell.open_setup("fit")
+        self.wait_for(lambda: shell.setup.view("left_eye") is not None, 4)
+        view = shell.setup.view("left_eye")
+        later = replace(view.received_time, value_ns=view.received_time.value_ns + 151_000_000)
+        with (patch.object(shell.controller.cameras.runtime.capture_api, "now", return_value=later),
+              patch.object(shell.controller, "select_pupil") as select):
+            self.assertIsNone(shell.setup.view("left_eye"))
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                shell.setup.select_pupil(view, .5, .5)
+        select.assert_not_called()
 
     def test_settings_reopen_before_deferred_deletion_and_no_profile_polling(self):
         from PySide6.QtCore import QCoreApplication, QEvent
