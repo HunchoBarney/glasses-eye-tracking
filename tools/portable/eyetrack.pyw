@@ -24,6 +24,8 @@ def use_only_packaged_files(qt_platform: str) -> None:
 
 def check_libraries() -> None:
     """Fail now, while EyeTrack.exe can still explain it, if part of the package is missing or blocked."""
+    import PySide6.QtWidgets  # noqa: F401  First, because qwindows.dll needs the Qt libraries this loads.
+
     from eyetrack_sdk import Sdk
 
     Sdk(LIBRARY)
