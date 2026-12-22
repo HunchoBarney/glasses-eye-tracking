@@ -1,13 +1,12 @@
-import sys
 import threading
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock, patch
 
 import cv2
 import numpy as np
+import tools_path
 from clocks import STUCK_S
 
 from eyetrack_sdk import Orientation, SdkError
@@ -16,8 +15,6 @@ from eyetrack_sdk.head_motion import CAMERA_PROBLEM, INTERNAL_PROBLEM, HeadMotio
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import SourceKind
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from head_motion_bench import DISPLAY, FRAME, Scene, eyes, fit, screen_corners, timestamp, trial
 
 
@@ -139,7 +136,7 @@ class ScreenTests(unittest.TestCase):
     def test_motion_reduces_error_on_independently_rendered_fixation(self):
         for case in ("turn", "nod"):
             with self.subTest(case=case):
-                (before, after), _, _, visible, _ = trial(case, 25, 110)
+                (before, after), _, _, visible, *_ = trial(case, 25, 110)
                 self.assertGreater(np.median(before), 160)
                 self.assertLess(np.percentile(after, 95), 48)
                 self.assertEqual(visible, 25)

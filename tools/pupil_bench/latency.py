@@ -1,33 +1,24 @@
-"""Per-frame latency at 640x480, v9 and pure interleaved so both see the same machine load.
+"""Time both detectors at 640x480, taking turns so that both see the same load on the PC.
 
-Full-frame detection is the acquisition cost; tracker steady state is what each
-frame costs once the pupil is locked (search region around the last pupil).
-
-    .venv/Scripts/python tools/pupil_bench/latency.py --library <eyetrack_sdk.dll>
+Full-frame detection is what finding a pupil costs; the tracker's steady state is
+what each frame costs once it follows one (it searches around the last pupil).
 """
 from __future__ import annotations
 
 import argparse
-import os
-import sys
 import time
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
-
-from bench import median_and_p95, open_sdk
-from eyetrack_sdk import PixelFormat
+from bench import measure, median_and_p95, open_sdk
 from eyetrack_sdk.pupil_detector import DETECTORS, make_detector
 from sequence import captured, eye_tracker, frames
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--frames", type=int, default=90)
     parser.add_argument("--passes", type=int, default=3)
-    args = parser.parse_args()
+
+
+def main(args: argparse.Namespace) -> None:
     api = open_sdk(args.library)
     clip = [captured(image, index, 30) for index, (image, _) in enumerate(frames("nominal", args.frames, 1))]
     detectors = {name: make_detector(name, api) for name in DETECTORS}
@@ -37,9 +28,7 @@ def main() -> None:
         trackers = {name: eye_tracker(api, name) for name in DETECTORS}
         for frame in clip:
             for name in DETECTORS:
-                start = time.perf_counter()
-                detectors[name].detect(frame.data, 640, 480, 1920, PixelFormat.BGR24)
-                full[name].append((time.perf_counter() - start) * 1000)
+                full[name].append(measure(detectors[name], frame.data, 640, 480, None)["ms"])
                 start = time.perf_counter()
                 result = trackers[name].process(frame, frame.metadata.received_time)
                 if result.state == "tracking":
@@ -53,7 +42,3 @@ def main() -> None:
 
 def _text(times: list[float]) -> str:
     return "{:.2f} / {:.2f}".format(*median_and_p95(times)) if times else "never tracked"
-
-
-if __name__ == "__main__":
-    main()

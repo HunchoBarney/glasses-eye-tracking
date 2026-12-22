@@ -18,7 +18,8 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pupil_bench"))
 
 from eyetrack_sdk import Sdk, load_camera_profile
 from eyetrack_sdk.capture import CameraCapture, CaptureApi

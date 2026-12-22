@@ -8,10 +8,9 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from zipfile import ZipFile
 
-path = Path(__file__).resolve().parents[2] / "tools/package_windows.py"
-spec = importlib.util.spec_from_file_location("package_windows", path)
-builder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(builder)
+from tools_path import TOOLS
+
+import package_windows as builder
 
 QT = importlib.util.find_spec("PySide6")
 START_LIKE_THE_PACKAGE = """
@@ -34,7 +33,7 @@ print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep
 class EntryScriptTests(unittest.TestCase):
     def test_checking_the_libraries_does_not_keep_engine_source_text_in_memory(self):
         started = subprocess.run(
-            [sys.executable, "-c", START_LIKE_THE_PACKAGE, path.parent / "portable/eyetrack.pyw",
+            [sys.executable, "-c", START_LIKE_THE_PACKAGE, TOOLS / "portable/eyetrack.pyw",
              os.environ["EYETRACK_LIBRARY"], Path(QT.origin).parent / "plugins"],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=False)
         self.assertEqual(started.returncode, 0, started.stderr)

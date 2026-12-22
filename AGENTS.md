@@ -80,6 +80,7 @@ $env:EYETRACK_LIBRARY = "$PWD\.build\windows-msvc\Release\eyetrack_sdk.dll"
 - Rebuild after changing C++ or updating the checkout. The app refuses a library whose detector or interface version does not match.
 - Tests must not touch the real desktop. Use Qt's offscreen mode, a temporary data folder, and fakes for the pointer, shortcuts and Start with Windows.
 - Qt tests are skipped where PySide6 is missing, which includes the Mac CI jobs.
+- A tool starts with `import sdk_path` and a test of a tool with `import tools_path`; both then find what they need from any folder. A tool that is a folder does the same in its `__main__.py`, and `eyetrack.pyw` finds the package itself. Do not edit the import path anywhere else.
 - Files in `tests/python` without `test_` in their name hold the set-up that tests share: `app_rig.py` starts the tray app on simulated glasses, `controller_rig.py` a controller with made-up eyes, `session_rig.py` a screen fit alone.
 - App and controller tests run on a clock from `clocks.py` that stands still until the test moves it. Never sleep or wait for real time in them: the app refuses gaze older than 100 ms, so a busy PC would fail the test.
 - A bug fix starts with a test that fails without it.

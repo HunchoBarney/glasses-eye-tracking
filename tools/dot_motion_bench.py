@@ -11,14 +11,11 @@ import argparse
 import math
 import random
 import statistics
-import sys
 from collections.abc import Iterator
 from itertools import groupby, pairwise
-from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
-
+import sdk_path
 from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.live_gaze import EyeObservation, Point
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
