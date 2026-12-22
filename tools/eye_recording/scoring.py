@@ -12,7 +12,8 @@ import numpy as np
 
 from eyetrack_sdk import PixelFormat, Sdk
 from eyetrack_sdk.experimental import ExperimentalApi
-from eyetrack_sdk.pupil_detector import NativeDetector, PureDetector
+from eyetrack_sdk.pupil_detector import NativeDetector
+from eyetrack_sdk.pure_detector import PureDetector
 
 from labeller import LabelStore
 from storage import load_manifest

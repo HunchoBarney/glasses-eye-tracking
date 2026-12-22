@@ -1198,6 +1198,61 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertTrue(self.controller.has_mapping)
         self.assertEqual(self.published()["fault"]["code"], "display_failed")
 
+    def fail_drawing(self, *states):
+        def present(point, *, state, **look):
+            if state in states:
+                raise RuntimeError("no surface")
+        self.dot_marker.present.side_effect = present
+
+    def test_a_dot_that_cannot_be_moved_turns_grey_instead_of_looking_live(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        shown = self.dot_marker.present.call_args.args[0]
+        self.fail_drawing("tracking")
+        self.dot_marker.hide.reset_mock()
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
+            for _ in range(11):
+                self.gaze((0.7, 0.5))
+            self.assertFalse(self.published()["output"]["visible"], "a short failure changes nothing on screen")
+            for _ in range(4):
+                self.gaze((0.7, 0.5))
+        self.assertEqual(len(logs.records), 1)
+        last = self.dot_marker.present.call_args
+        self.assertEqual((last.args[0], last.kwargs["state"]), (shown, "error"))
+        self.assertEqual(self.dot()["state"], "error")
+        self.assert_no_gaze_action()
+        self.dot_marker.hide.assert_not_called()
+
+        self.dot_marker.present.side_effect = None
+        self.gaze((0.7, 0.5))
+        self.assertEqual(self.dot()["state"], "tracking")
+        self.assertIsNone(self.published()["fault"])
+
+    def test_a_dot_that_cannot_be_drawn_at_all_is_hidden(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.fail_drawing("tracking", "error")
+        self.dot_marker.hide.reset_mock()
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            for _ in range(20):
+                self.gaze((0.5, 0.5))
+        self.dot_marker.hide.assert_called_once_with()
+        self.assertFalse(self.published()["output"]["visible"])
+        self.assertTrue(self.controller.has_mapping)
+
+    def test_a_failed_drawing_never_brings_back_a_hidden_dot(self):
+        self.complete_calibration()
+        self.gaze((0.5, 0.5))
+        self.controller.output_enabled = False
+        self.controller.tick()
+        self.dot_marker.present.reset_mock()
+        self.dot_marker.hide.side_effect = RuntimeError("no surface")
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            for _ in range(20):
+                self.gaze((0.5, 0.5))
+        self.dot_marker.present.assert_not_called()
+        self.dot_marker.hide.side_effect = None
+
     def test_a_failed_drawing_of_the_error_dot_is_tried_again(self):
         self.complete_calibration()
         self.gaze((0.5, 0.5))
