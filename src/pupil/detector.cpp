@@ -10,8 +10,8 @@ namespace eyetrack::pupil {
 namespace {
 
 // Shares of the radius to search for an edge around an ellipse already fitted.
-// A wide search alone lost pupils that had just been found, so version 6 tries
-// the narrow one first.
+// A wide search alone lost pupils that had just been found, so the narrow one
+// comes first.
 constexpr double narrow_search = 0.2;
 constexpr double wide_search = 0.45;
 constexpr double widest_search = 0.75;
