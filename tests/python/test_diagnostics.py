@@ -32,6 +32,13 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(tool.main(["replay", "fixture"]), 1)
         self.assertIn("invalid point", errors.getvalue())
 
+    def test_summary_times_how_long_the_pupil_took_to_come_back(self):
+        tool = load_tool("feature_replay")
+        valid = [False, True, False, False, True, False, True, False]
+        rows = [{"valid": ok, "t_ns": index * 10 * tool.NS_PER_MS} for index, ok in enumerate(valid)]
+        self.assertEqual(tool.recovery_times_ms(rows), [20, 10])
+        self.assertEqual(tool.recovery_times_ms(rows[:4]), [])
+
     def test_every_tool_starts_outside_the_checkout_without_pythonpath(self):
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
         tools = [*TOOLS.glob("*.py"), *(path.parent for path in TOOLS.glob("*/__main__.py"))]

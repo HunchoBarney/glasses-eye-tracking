@@ -9,20 +9,34 @@ import argparse
 import statistics
 import sys
 from collections import defaultdict
-from itertools import islice
+from itertools import islice, pairwise
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
 
 from eyetrack_sdk.feature_log import read_feature_log, replay_observations, summarize  # noqa: E402
 
+NS_PER_MS = 1_000_000
 NS_PER_SECOND = 1_000_000_000
+
+
+def recovery_times_ms(rows: list[dict]) -> list[float]:
+    """For one eye in time order: how long each loss lasted until the pupil was found again."""
+    times, lost_at = [], None
+    for before, after in pairwise(rows):
+        if before["valid"] and not after["valid"]:
+            lost_at = after["t_ns"]
+        elif after["valid"] and lost_at is not None:
+            times.append((after["t_ns"] - lost_at) / NS_PER_MS)
+            lost_at = None
+    return times
 
 
 def print_summary(path: str) -> None:
     summary = summarize(path)
     if not summary:
         print("The log has no frames.")
+    rows = sorted(read_feature_log(path).rows, key=lambda row: row["t_ns"])
     for role, eye in summary.items():
         confidence = " / ".join(f"{eye['confidence'][key]:.2f}" for key in ("p10", "p50", "p90"))
         by_count = sorted(eye["reasons"].items(), key=lambda item: -item[1])
@@ -32,6 +46,10 @@ def print_summary(path: str) -> None:
               f"longest gap {eye['longest_gap_ms']:.0f} ms\n"
               f"  confidence p10/p50/p90: {confidence}\n"
               f"  reasons: {reasons}")
+        recovery = recovery_times_ms([row for row in rows if row["role"] == role])
+        if recovery:
+            print(f"  found again after a loss: {len(recovery)} of {eye['losses']}, "
+                  f"median {statistics.median(recovery):.0f} ms, longest {max(recovery):.0f} ms")
 
 
 def print_seconds(path: str) -> None:
