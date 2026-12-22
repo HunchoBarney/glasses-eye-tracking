@@ -138,6 +138,7 @@ class AppController:
         self._scope = "main"
         self._short_check = False
         self._saved_calibration_id = self._restore_key = None
+        self._fit_saved = True
         self._previous_fit = self.fit_failure = None
         self.fit_suspect = self._full_retry = False
         self._suspect_point = self._layout_generation = None
@@ -411,6 +412,11 @@ class AppController:
         return fingerprint, mapping, offset, display, candidate
 
     @property
+    def fit_saved(self) -> bool:
+        """False when the last passed fit could not be written to disk."""
+        return self._fit_saved
+
+    @property
     def needs_full_fit(self) -> bool:
         """The short check of a doubted fit failed, so only a new fit will do."""
         return self._full_retry
@@ -462,6 +468,7 @@ class AppController:
             runtime.dot.clear()
             self._previous_fit = self.fit_failure = None
             self._install_mapping(fingerprint, mapping, display, offset)
+            self._fit_saved = True
             self._fit_frame = candidate.sequence
 
     def _execute(self, command):
@@ -827,7 +834,9 @@ class AppController:
                 if not self._quarantine(self.calibration_store, fingerprint["eyes"], retry=True):
                     raise OSError("Could not mark the old screen fits for checking.")
                 self.calibration_store.save(fingerprint, json_safe(mapping))
+                self._fit_saved = True
             except OSError as error:
+                self._fit_saved = False
                 self.notice = f"The screen mapping works but could not be saved: {error}"
             self._saved_calibration_id = calibration_id
             return
@@ -858,6 +867,7 @@ class AppController:
         if not runtime.restore_calibration(mapping):
             return
         self._install_mapping(fingerprint, mapping, display, offset)
+        self._fit_saved = True
         self.output_enabled, self.output_mode = True, "gaze"
         self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         self._publish()
