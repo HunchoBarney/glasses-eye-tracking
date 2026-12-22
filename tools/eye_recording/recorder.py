@@ -98,8 +98,9 @@ def _run(workers: list[_EyeWorker], stop: threading.Event, seconds: float) -> No
 
 def record(out: str | Path, *, sdk: Sdk, eyes: Mapping[str, Orientation],
            open_capture: Callable[[str], AbstractContextManager[CameraCapture]], seconds: float = 60,
-           every: int = 3, detector: str = DEFAULT_DETECTOR, source_kind: SourceKind = SourceKind.LIVE) -> dict:
-    """Record both eyes for a while and return the manifest.
+           every: int = 3, detector: str = DEFAULT_DETECTOR, source_kind: SourceKind = SourceKind.LIVE,
+           stop: threading.Event | None = None) -> dict:
+    """Record both eyes until the time is up or `stop` is set, and return the manifest.
 
     Saves every Nth frame per eye as an upright grayscale PNG, and the pupil
     measurements of all frames as numbers. A failure raises, but the folder it
@@ -107,7 +108,7 @@ def record(out: str | Path, *, sdk: Sdk, eyes: Mapping[str, Orientation],
     """
     if set(eyes) != set(EYE_ROLES) or every < 1 or not 0 < seconds <= MAX_SECONDS:
         raise ValueError(f"Recording needs both eye cameras, every >= 1 and 0 < seconds <= {MAX_SECONDS}")
-    api, stop = CaptureApi(sdk), threading.Event()
+    api, stop = CaptureApi(sdk), stop or threading.Event()
     folder = RecordingFolder(out, detector=detector, every=every, seconds=seconds)
     features = FeatureRecorder(folder.path / FEATURES, {"detector": detector})
     workers: list[_EyeWorker] = []

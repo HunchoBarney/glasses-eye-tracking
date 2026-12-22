@@ -2,7 +2,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import math
 import os
 import sys
 import tempfile
@@ -17,9 +16,9 @@ import cv2
 import numpy as np
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
-from eyetrack_sdk.capture import CameraCapture, CapturedFrame, CaptureApi
+from eyetrack_sdk.capture import CapturedFrame, CaptureApi
 from eyetrack_sdk.feature_log import read_feature_log
-from eyetrack_sdk.samples import CameraRole, FrameMetadata, SourceKind
+from eyetrack_sdk.samples import FrameMetadata, SourceKind
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "eye_recording"
 sys.path.insert(0, str(TOOL))
@@ -34,6 +33,8 @@ command_line = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(command_line)
 
 WIDTH, HEIGHT = 320, 240
+FRAMES_PER_EYE = 12
+HANG_LIMIT_S = 60
 
 
 def eye_image(center=(160, 120), radius=18):
@@ -44,10 +45,13 @@ def eye_image(center=(160, 120), radius=18):
 
 
 class FakeEye:
-    """Stands in for CameraCapture: emits SIMULATED frames; marks the raw corner so orientation is visible."""
+    """Stands in for CameraCapture: emits SIMULATED frames; marks the raw corner so orientation is visible.
 
-    def __init__(self, api, role, fail=False):
-        self.api, self.role, self.fail, self.sequence = api, role, fail, 0
+    Each eye delivers FRAMES_PER_EYE frames. The recording stops once both have, however slow the machine is."""
+
+    def __init__(self, api, role, stop, finished, fail=False):
+        self.api, self.role, self.stop, self.finished, self.fail = api, role, stop, finished, fail
+        self.sequence = 0
         self.info = SimpleNamespace(width=WIDTH, height=HEIGHT)
 
     def __enter__(self):
@@ -59,7 +63,12 @@ class FakeEye:
     def read(self, timeout_ms=0):
         if self.fail:
             raise RuntimeError("Injected capture failure")
-        time.sleep(0.004)
+        if self.sequence == FRAMES_PER_EYE:
+            self.finished.add(self.role)
+            if len(self.finished) == len(storage.EYE_ROLES):
+                self.stop.set()
+            time.sleep(0.001)
+            return None
         self.sequence += 1
         image = eye_image()
         image[5, 10] = 255
@@ -135,19 +144,18 @@ class RecordTests(Base):
             self.assertFalse(storage.load_manifest(out)["complete"])
             storage.delete_recording(out)
 
-    def record(self, out, *, every=3, seconds=0.6, fail_role=None, opened=None):
-        api = CaptureApi(self.sdk)
-        roles = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE}
+    def record(self, out, *, every=3, fail_role=None, opened=None):
+        api, stop, finished = CaptureApi(self.sdk), threading.Event(), set()
 
         def opener(role):
             if opened is not None:
                 opened.append(role)
-            return FakeEye(api, roles[role], fail=role == fail_role)
+            return FakeEye(api, storage.EYE_ROLES[role], stop, finished, fail=role == fail_role)
 
         return recorder.record(out, sdk=self.sdk, eyes={"right_eye": Orientation.IDENTITY,
-                                                    "left_eye": Orientation.ROTATE_180},
-                           open_capture=opener, seconds=seconds, every=every, detector="v9",
-                           source_kind=SourceKind.SIMULATED)
+                                                        "left_eye": Orientation.ROTATE_180},
+                               open_capture=opener, seconds=HANG_LIMIT_S, every=every, detector="v9",
+                               source_kind=SourceKind.SIMULATED, stop=stop)
 
     def test_writes_every_nth_png_in_presentation_orientation_manifest_and_feature_log(self):
         out, opened = self.root / "rec", []
@@ -160,9 +168,8 @@ class RecordTests(Base):
             frames = [item for item in manifest["frames"] if item["role"] == role]
             seen = sum(1 for row in log.rows if row["role"] == role)
             self.assertEqual(seen, manifest["stats"][role]["frames"])
-            self.assertGreater(seen, 10)
-            self.assertEqual(len(frames), math.ceil(seen / 3))
-            self.assertEqual([item["sequence"] for item in frames], list(range(1, seen + 1, 3)))
+            self.assertEqual(seen, FRAMES_PER_EYE)
+            self.assertEqual([item["sequence"] for item in frames], [1, 4, 7, 10])
             self.assertEqual(manifest["eyes"][role]["width"], WIDTH)
         self.assertEqual(log.header["detector"], "v9")
         right = next(item for item in manifest["frames"] if item["role"] == "right_eye")
