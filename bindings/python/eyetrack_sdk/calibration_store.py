@@ -43,7 +43,10 @@ class CalibrationStore:
         self.path = Path(root or app_data_dir() / "wearers") / f"{wearer}.json"
         self._selection = None
 
-    def _document(self, *, writing=False):
+    def _document(self, *, writing=False, required=False):
+        """The profile, or {} when there is none that can be used.
+        writing: raise OSError instead when the file holds something this version cannot update.
+        required: raise OSError only when the file cannot be opened right now."""
         try:
             with self.path.open("rb") as source:
                 payload = source.read(self.MAX_BYTES + 1)
@@ -53,7 +56,7 @@ class CalibrationStore:
         except FileNotFoundError:
             return {}
         except OSError:
-            if writing:
+            if writing or required:
                 raise
             return {}
         except (ValueError, RecursionError) as error:
@@ -94,21 +97,21 @@ class CalibrationStore:
                 and isinstance(fit.get("mapping"), dict)):
             return fit["fingerprint"], fit["mapping"]
 
-    def find(self, fingerprints):
+    def find(self, fingerprints, *, required=False):
         """Probe exact geometries without changing which fit owns corrections."""
         candidates = [fit_geometry(fp) for fp in fingerprints]
-        fit = next((item for item in self._fits(self._document())
+        fit = next((item for item in self._fits(self._document(required=required))
                     if fit_geometry(item["fingerprint"]) in candidates), None)
         if fit:
             return fit["fingerprint"], fit["mapping"], self._offset(fit), fit.get("suspect", False) is not False
 
     def select(self, fingerprints):
-        """Select an exact geometry, including quarantined fits for independent rechecking only."""
-        saved = self.find(fingerprints)
+        """Select an exact geometry, including quarantined fits for independent rechecking only.
+        Raises OSError when the file cannot be opened right now, which says nothing about its fits."""
+        self._selection = ()
+        saved = self.find(fingerprints, required=True)
         if saved:
             self.bind(*saved[:2])
-        else:
-            self._selection = ()
         return saved
 
     def prefer(self, fingerprint, mapping, offset):

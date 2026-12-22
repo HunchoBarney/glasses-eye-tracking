@@ -17,7 +17,7 @@ flowchart TD
     G --> P[Pointer actions]
     M --> D[Dot: where to draw it<br/>and how sure to look]
     D --> S[Dot on screen]
-    W[Scene camera<br/>optional preview] -.-> H[Correct for small<br/>head movements]
+    W[Front camera<br/>optional preview] -.-> H[Correct for small<br/>head movements]
     H -.-> M
 ```
 
@@ -47,7 +47,7 @@ One screen takes ten dots and roughly 40 seconds:
 | 1 | The first dot again, to notice if the glasses moved |
 | 4 | Check the result |
 
-Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.6 seconds of "Captured". Collection starts only once the dot is really on screen. The pace is deliberately calm, because a faster version was hard to follow.
+Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.6 seconds of "Captured". Collection starts only once the dot is really on screen. If the pupils cannot be followed, the dot waits longer or is shown again; it never moves on early. The pace is deliberately calm, because a faster version was hard to follow.
 
 Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
@@ -64,7 +64,8 @@ The dot must not vanish while the glasses are on, so it changes its look instead
 | The eyes disagree | The halo grows with the disagreement |
 | A blink | No change |
 | Eyes lost | The ring turns dashed and stays put while the halo grows |
-| Camera problem | A grey dashed ring at the last position |
+| Looking past the screen | The dot waits at the nearest edge, fainter, with a small pointer outwards |
+| Camera problem, or the dot cannot be redrawn | A grey dashed ring at the last position |
 | Glasses off | The dot fades out, and returns when an eye is seen |
 
 Smoothing keeps the dot still while the eye rests and lets it follow at once when the eye really moves. A big jump needs a second picture to confirm it, so one bad measurement does not throw the dot across the screen.
@@ -75,15 +76,15 @@ Pointer actions are stricter than the dot. They need a fresh valid sample from a
 
 Normal tracking assumes the head stays where it was during the fit. The optional preview allows small turns and nods on the main screen.
 
-- At the start, a temporary panel with four printed codes shows the scene camera where the screen is. The wearer looks at a few dots to confirm the existing fit still holds.
+- At the start, a temporary panel with four printed codes shows the front camera where the screen is. The wearer looks at a few dots to confirm the existing fit still holds.
 - After that, EyeTrack follows the four outer edges of the monitor. It ignores what is on the screen. One hidden edge can be bridged briefly; losing more than that asks the wearer to line up again.
-- Each eye picture is matched to a scene picture taken at almost the same time. The gaze point is then moved by however much the screen appears to have moved.
+- Each eye picture is matched to a front-camera picture taken at almost the same time. The gaze point is then moved by however much the screen appears to have moved.
 
 It is a flat approximation, not a 3D model of the head. It works best near the original seat. If both eye cameras slip together, it cannot tell that from an eye movement, which is one reason pointer actions stay off.
 
 ## Which camera is which eye
 
-Windows identifies a USB connection, not a physical camera. After replugging, the same ID can belong to the other eye. EyeTrack therefore asks the wearer to close the left eye and pick the picture that shows it closed. It asks again after the cameras are reconnected.
+Windows identifies a USB connection, not a physical camera. After replugging, the same ID can belong to the other eye. EyeTrack therefore asks the wearer to close the left eye and pick the picture that shows it closed. It asks again after an eye camera is reconnected.
 
 ## Two camera modes
 
@@ -94,6 +95,12 @@ Windows identifies a USB connection, not a physical camera. After replugging, th
 | View | The whole eye area | A crop; the pupil can leave it |
 
 Wide is the default because a pupil that is out of view cannot be tracked at any rate. At 30 pictures per second, very fast eye movements are only seen every 33 ms, and no smoothing can bring back what happened in between.
+
+## When something fails
+
+The code that finds a fault gives it a fixed code, such as "camera busy", and the tray chooses the words and the one action that helps. The app never searches its own messages to learn what happened.
+
+Unexpected errors also go to a small log on this PC, `errors.log`. It holds no pictures, and file paths and camera IDs are removed before anything is written.
 
 ## Look and wording
 

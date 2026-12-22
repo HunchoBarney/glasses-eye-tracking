@@ -19,7 +19,8 @@ from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
 from .samples import ClockDomain, SourceKind, Timestamp
-from .tracking import CalibrationSession, EyeObservation, _AffineMap
+from .screen_map import AffineMap
+from .tracking import CalibrationSession, EyeObservation
 
 W, H = 320, 240
 EYE_DEVICES = (r"USB\VID_32E4&PID_9230&MI_00\7&1A2B3C&0&0000", r"USB\VID_32E4&PID_9230&MI_00\7&4D5E6F&0&0002")
@@ -363,8 +364,7 @@ class SimRuntime:
         with self.lock:
             self.session.reset(message)
 
-    def calibrate(self, width, height, *, guided=True, mode="quick", require_presentation=False,
-                  targets=None):
+    def calibrate(self, width, height, *, mode="quick", require_presentation=False, targets=None):
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
@@ -373,12 +373,12 @@ class SimRuntime:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             if mode == "full" and self.session.api is None:
-                self.session.start(width, height, guided=guided, mode="quick",
+                self.session.start(width, height, mode="quick",
                                    require_presentation=require_presentation, targets=targets)
                 self.session.mode = "full"
-                self.session.api = SimpleNamespace(fit=_AffineMap)
+                self.session.api = SimpleNamespace(fit=AffineMap)
             else:
-                self.session.start(width, height, guided=guided, mode=mode,
+                self.session.start(width, height, mode=mode,
                                    require_presentation=require_presentation, targets=targets)
             return True
 
@@ -418,11 +418,10 @@ class SimRuntime:
                 support = sum(found for _, found in marks) / len(marks) if marks else None
                 state = ("stale" if stale else "tracking" if marks and marks[-1][1] else
                          "unselected" if role not in self.selected_regions else "searching")
-                result[role] = {"width": W, "height": H, "requested_hz": 30, "negotiated_hz": 30.0,
-                                "capture_hz": 0.0 if stale else 30.0, "processing_hz": 0.0 if stale else 29.8,
+                result[role] = {"capture_hz": 0.0 if stale else 30.0, "processing_hz": 0.0 if stale else 29.8,
                                 "recent_pupil_support": None if stale else support,
                                 "recent_processed_frames": len(marks), "current_input_age_ms": 12.0,
                                 "sdk_skipped_frames": 0, "tracking_state": state,
-                                "losses": 0, "reacquisitions": 0,
+                                "losses": 0,
                                 "reasons": {} if support is None or support > 0.9 else {"no_candidate": 3}}
         return result

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
-from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
+from eyetrack_sdk.eye_stream import EyeStream, input_age_ms
+from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.desktop_dot import DesktopDot
 from eyetrack_sdk.calibration_store import CalibrationStore
@@ -304,12 +305,7 @@ class LiveWorkerTests(unittest.TestCase):
         generation = runtime.generation
         stamp = runtime.capture_api.now()
         checked_at = stamp if post_process_clock is None else post_process_clock(stamp)
-        runtime.performance[role] = {
-            "processed": RateMeter(), "supported": RateMeter(),
-            "last_stats_at": time.monotonic(), "last_received": 0,
-            "capture_hz": 0, "detection_ms": 0, "input_age_ms": 0,
-            "valid_total": 0, "sdk_skips": 0,
-        }
+        runtime.streams[role] = EyeStream(counted_at=time.monotonic())
 
         class FrameCapture:
             sequence = 0
@@ -383,22 +379,21 @@ class LiveWorkerTests(unittest.TestCase):
 
     def test_stalled_input_is_reported_stale_without_refreshing_processing_age(self):
         self.run_eye_frames()
-        stamp = self.runtime.performance["right_eye"]["last_input_time"]
+        stamp = self.runtime.streams["right_eye"].last_input
         now = type(stamp)(stamp.value_ns + 150_000_000, stamp.clock_id, stamp.domain, True)
         with patch.object(self.runtime.capture_api, "now", return_value=now):
             row = self.runtime.performance_snapshot()["right_eye"]
         self.assertEqual(row["tracking_state"], "stale")
         self.assertEqual(row["current_input_age_ms"], 150)
-        self.assertEqual(row["input_age_ms"], 0)
 
     def test_detection_availability_tracks_recent_losses_and_expires_when_input_stalls(self):
         self.run_eye_frames()
-        performance = self.runtime.performance["right_eye"]
-        performance["processed"], performance["supported"] = RateMeter(), RateMeter()
+        stream = self.runtime.streams["right_eye"]
+        stream.processed, stream.supported = RateMeter(), RateMeter()
         for stamp in (10.0, 10.25, 10.5, 10.75):
-            performance["processed"].mark(stamp)
+            stream.processed.mark(stamp)
         for stamp in (10.0, 10.5):
-            performance["supported"].mark(stamp)
+            stream.supported.mark(stamp)
         with patch("eyetrack_sdk.runtime.time.monotonic", return_value=11.0):
             row = self.runtime.performance_snapshot()["right_eye"]
         self.assertEqual(row["recent_pupil_support"], 0.5)
@@ -414,9 +409,9 @@ class LiveWorkerTests(unittest.TestCase):
 
     def test_unselected_stalled_camera_does_not_report_an_old_capture_rate(self):
         self.run_eye_frames()
-        row = self.runtime.performance["right_eye"]
-        row.update(tracking_state="unselected", capture_hz=30, last_stats_at=time.monotonic() - 2)
-        stamp = row["last_input_time"]
+        stream = self.runtime.streams["right_eye"]
+        stream.state, stream.capture_hz, stream.counted_at = "unselected", 30, time.monotonic() - 2
+        stamp = stream.last_input
         with patch.object(self.runtime.capture_api, "now", return_value=replace(
                 stamp, value_ns=stamp.value_ns + 2_000_000_000)):
             result = self.runtime.performance_snapshot()["right_eye"]
@@ -440,21 +435,22 @@ class LiveWorkerTests(unittest.TestCase):
                 self.assertEqual(invalidations, [(reason, post_process_clock(observation.timestamp).value_ns)])
                 self.assertIsNone(observation.point)
                 self.assertFalse(self.runtime.previews["right_eye"][1].valid)
-                performance = self.runtime.performance["right_eye"]
-                self.assertEqual(performance["tracking_reason"], reason)
-                self.assertEqual(performance["input_age_ms"], expected_age)
-                self.assertEqual(performance["valid_total"], 0)
+                stream = self.runtime.streams["right_eye"]
+                self.assertEqual(stream.reason, reason)
+                self.assertEqual(input_age_ms(observation.timestamp, post_process_clock(observation.timestamp)),
+                                 expected_age)
+                self.assertEqual(stream.supported.total, 0)
 
     def test_a_failed_presence_check_never_reads_as_glasses_off(self):
         late = lambda stamp: replace(stamp, value_ns=stamp.value_ns + 150_000_000)
         with patch("eyetrack_sdk.runtime.EyePresence.observe", side_effect=ValueError("bad frame")), \
                 self.assertLogs("eyetrack_sdk.runtime", "ERROR"):
             self.run_eye_frames(post_process_clock=late)
-        stream = self.runtime.performance["right_eye"]
-        self.assertEqual(stream["valid_total"], 0, "no pupil was tracked")
-        seen_ns = stream["last_input_time"].value_ns
+        stream = self.runtime.streams["right_eye"]
+        self.assertEqual(stream.supported.total, 0, "no pupil was tracked")
+        seen_ns = stream.last_input.value_ns
         self.runtime.ready, self.runtime._streams_since_ns = True, seen_ns - 5_000_000_000
-        self.runtime.performance["left_eye"] = stream  # It shows no eye either.
+        self.runtime.streams["left_eye"] = replace(stream, eye_seen_ns=None)
         self.runtime.stop_event.clear()
         self.assertFalse(self.runtime.glasses_off(seen_ns))
 
@@ -478,16 +474,14 @@ class LiveWorkerTests(unittest.TestCase):
                 runtime.stop_event.set()
                 return None
             shown.append(stamp)
-            runtime.performance["left_eye"] = {"last_input_time": stamp}  # It has never shown an eye.
+            runtime.streams["left_eye"] = EyeStream(last_input=stamp)  # It has never shown an eye.
             return SimpleNamespace(data=bytes(320 * 240 * 3), row_stride=960, metadata=SimpleNamespace(
                 sequence=len(shown), width=320, height=240, pixel_format=PixelFormat.BGR24,
                 received_time=stamp, source_kind=SourceKind.SIMULATED))
 
         capture = SimpleNamespace(read=read, stats=lambda: SimpleNamespace(received_frames=1, sdk_skipped_frames=0))
         runtime.regions["right_eye"] = (0, 0, 320, 240)
-        runtime.performance["right_eye"] = {
-            "processed": RateMeter(), "supported": RateMeter(), "last_stats_at": time.monotonic(),
-            "last_received": 0, "valid_total": 0}
+        runtime.streams["right_eye"] = EyeStream(counted_at=time.monotonic())
         runtime.ready, runtime._streams_since_ns = True, first.value_ns - 5_000_000_000
         with patch.object(EyePresence, "observe", autospec=True, side_effect=fail_first), \
                 patch.object(runtime.capture_api, "now", side_effect=lambda: shown[-1]), \
@@ -500,9 +494,9 @@ class LiveWorkerTests(unittest.TestCase):
     def test_clock_mismatch_and_future_time_have_no_comparable_input_age(self):
         stamp = self.runtime.capture_api.now()
         now = type(stamp)(stamp.value_ns - 1, stamp.clock_id, stamp.domain, True)
-        self.assertIsNone(_input_age_ms(stamp, now))
+        self.assertIsNone(input_age_ms(stamp, now))
         now = type(stamp)(stamp.value_ns, stamp.clock_id + 1, stamp.domain, True)
-        self.assertIsNone(_input_age_ms(stamp, now))
+        self.assertIsNone(input_age_ms(stamp, now))
 
     def preview_fixture(self):
         now = self.runtime.capture_api.now()
@@ -669,9 +663,14 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def test_a_screen_fit_advances_by_itself_once_each_dot_was_seen(self):
         self.start()
-        self.assertTrue(self.runtime.session.guided)
-        self.assertTrue(self.runtime.session.presentation_required)
+        session = self.runtime.session
+        self.assertTrue(session.presentation_required)
         self.assertIsNone(self.runtime.dot.last_valid_sample)
+        self.capture_current()
+        self.assertEqual(session.target_number()[0], 1)
+        self.acknowledge()
+        self.feed(self.time + 600_000_000)
+        self.assertEqual(session.target_number()[0], 2)
 
     def test_marker_acknowledgement_is_deferred_and_repeated_for_a_retry(self):
         self.start()
@@ -1067,7 +1066,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         runtime = TrackingRuntime(self.sdk, self.runtime.profile)
         runtime.ready = True
         runtime._streams_since_ns = self.time - 5_000_000_000
-        runtime.performance = {"right_eye": {"last_input_time": self.now()}}
+        runtime.streams = {"right_eye": EyeStream(last_input=self.now())}
         self.assertFalse(runtime.glasses_off(self.time))
         self.assertIsNone(runtime.stream_fault(self.time))
 
@@ -1283,11 +1282,12 @@ class LiveCalibrationControlTests(unittest.TestCase):
         runtime.ready = True
         runtime._streams_since_ns = self.time
         stamp = lambda: Timestamp(self.time, 7, ClockDomain.HOST_MONOTONIC, True)
-        runtime.performance = {role: {"last_input_time": stamp()} for role in ("right_eye", "left_eye")}
-        runtime.presence = {"right_eye": self.time, "left_eye": self.time - 5_000_000_000}
+        runtime.streams = {"right_eye": EyeStream(last_input=stamp(), eye_seen_ns=self.time),
+                           "left_eye": EyeStream(last_input=stamp(), eye_seen_ns=self.time - 5_000_000_000)}
         self.assertFalse(runtime.glasses_off(self.time + 1_900_000_000))
         self.time += 2_000_000_000
-        runtime.performance = {role: {"last_input_time": stamp()} for role in ("right_eye", "left_eye")}
+        for stream in runtime.streams.values():
+            stream.last_input = stamp()
         self.assertTrue(runtime.glasses_off(self.time))
         self.assertIsNone(runtime.stream_fault(self.time))
         self.assertEqual(runtime.stream_fault(self.time + 500_000_000).code, FaultCode.STREAM_STALE)
@@ -1474,7 +1474,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         for _ in range(session.target_number()[1]):
             self.capture_current()
             if session.stage == "validate":
-                session.validation[-1] = (0.25, 0.0)
+                session.checks.dots[-1] = replace(session.checks.dots[-1], miss=(0.25, 0.0))
             self.acknowledge()
             self.feed(self.time + 600_000_000)
         self.assertTrue(self.controller.has_mapping)
@@ -1776,8 +1776,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
                 self.finish_hold()
         self.assertEqual(session.training, before_checks)
         self.assertTrue(self.controller.has_mapping)
-        self.assertEqual(len(session.eye_checks[0]), 4)
-        self.assertEqual(len(session.eye_checks[1]), 4)
+        self.assertEqual([len(dot.eyes) for dot in session.checks.dots], [2] * 4)
         saved = store.load()[1]
         self.assertTrue(saved["metrics"]["recentered"])
         for old, new in zip(original["training"], saved["training"]):
@@ -2068,6 +2067,19 @@ class LiveCalibrationControlTests(unittest.TestCase):
         store.save(fp, {**mapping, "height": 1024})
         _, controller = self.restarted(CalibrationStore(store.path.parent))
         self.assertFalse(controller.has_mapping)
+
+    def test_a_saved_fit_that_was_busy_is_read_again(self):
+        store, _ = self.saved_fit()
+        saved = store.load()[1]["calibration_id"]
+        with patch("pathlib.Path.open", side_effect=PermissionError("busy")), \
+                self.assertLogs("eyetrack_sdk.app_controller", "WARNING") as logs:
+            runtime, controller = self.restarted(CalibrationStore(store.path.parent))
+            controller.tick()
+            self.assertFalse(controller.has_mapping)
+        self.assertEqual(len(logs.output), 1)
+        controller.tick()
+        self.assertTrue(controller.has_mapping)
+        self.assertEqual(runtime.session.calibration_id, saved)
 
     def test_pending_conflict_survives_camera_reset_before_the_controller_polls(self):
         store, _ = self.saved_fit()

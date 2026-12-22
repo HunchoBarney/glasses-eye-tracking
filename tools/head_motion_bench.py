@@ -78,7 +78,7 @@ def eyes(case, t, point, ns, rng):
 
 def fit():
     session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
-    session.start(2560, 1440, guided=True, mode="quick")
+    session.start(2560, 1440, mode="quick")
     rng = np.random.default_rng(810)
     for n in range(1800):
         if session.stage == "live":

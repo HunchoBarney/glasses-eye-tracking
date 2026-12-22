@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 
 from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.experimental import EyeFeature
+from eyetrack_sdk.eye_stream import EyeStream
 from eyetrack_sdk.feature_log import (
     FeatureRecorder, SCHEMA_VERSION, read_feature_log, replay_observations, summarize)
-from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
@@ -344,9 +344,7 @@ class RuntimeHookTests(unittest.TestCase):
         runtime = TrackingRuntime(self.sdk, self.profile, feature_log=self.recorder)
         role = "right_eye"
         runtime.set_region(role, 180, 100, 320, 240)
-        runtime.performance[role] = {"processed": RateMeter(), "supported": RateMeter(),
-                                     "last_stats_at": time.monotonic(), "last_received": 0, "capture_hz": 0,
-                                     "detection_ms": 0, "input_age_ms": 0, "valid_total": 0, "sdk_skips": 0}
+        runtime.streams[role] = EyeStream(counted_at=time.monotonic())
         stamps = []
 
         class Capture:

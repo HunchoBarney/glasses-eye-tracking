@@ -54,7 +54,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 | `tests/` | C++ and Python tests |
 | `tools/` | Build check, packaging, camera diagnostics and benches |
 
-The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profile `cameras.json`, and one file per person in `wearers\`. These hold numbers and text only. If there is no `cameras.json`, a source checkout falls back to `.local/cameras.windows.json`. Old files must keep loading.
+The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profile `cameras.json`, and one file per person in `wearers\`. Errors go to `errors.log`, and the older ones to `errors.log.1`. All of these hold numbers and text only. Never log images, gaze points or a wearer's name. If there is no `cameras.json`, a source checkout falls back to `.local/cameras.windows.json`. Old files must keep loading.
 
 ## Build and test
 
@@ -81,7 +81,7 @@ $env:EYETRACK_LIBRARY = "$PWD\.build\windows-msvc\Release\eyetrack_sdk.dll"
 
 **The glasses**
 
-- The frame has no lenses. The scene camera is fixed above the bridge. Each eye camera sits on an adjustable arm below the eye and looks up, so expect tilted pupils, lashes and lower lids.
+- The frame has no lenses. The scene camera is fixed above the bridge; the wearer sees it called the front camera. Each eye camera sits on an adjustable arm below the eye and looks up, so expect tilted pupils, lashes and lower lids.
 - Touching an arm or shifting the glasses changes the fit. If both eyes shift together, the software cannot always tell.
 - Left and right always mean the wearer's own eyes.
 - Mounting on this rig: right eye upright, left eye and scene camera turned 180 degrees. Raw images stay as captured and are turned only when used.

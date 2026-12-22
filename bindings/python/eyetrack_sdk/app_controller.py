@@ -102,6 +102,7 @@ class AppController:
         self._scope = "main"
         self._short_check = False
         self._saved_calibration_id = self._restore_key = None
+        self._restore_failed = False
         self._fit_saved = True
         self._previous_fit = self.fit_failure = None
         self.fit_suspect = self._full_retry = False
@@ -288,7 +289,7 @@ class AppController:
             saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, scope))
             if saved:
                 prior = saved[1], saved[2]
-        if not runtime.calibrate(surface.width, surface.height, guided=True, mode=surface.mode,
+        if not runtime.calibrate(surface.width, surface.height, mode=surface.mode,
                                  require_presentation=True, targets=surface.targets()):
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
         self._scope = scope
@@ -674,7 +675,15 @@ class AppController:
         if not self._quarantines.settled(store, candidates[0]["eyes"]):
             self.fit_suspect = self.output_enabled = True
             return
-        saved = store.select(candidates)
+        try:
+            saved = store.select(candidates)
+        except OSError:
+            self._restore_key = None  # Another program may only be holding the file: look again next frame.
+            if not self._restore_failed:
+                logger.warning("Could not read the saved screen fits. Trying again on every frame.", exc_info=True)
+            self._restore_failed = True
+            return
+        self._restore_failed = False
         if saved is None:
             return
         fingerprint, mapping, offset, suspect = saved
@@ -1056,52 +1065,52 @@ class AppController:
                     self.runtime.dot.clear()
                     self.desktop_dot.shown = None
 
-    def gaze_pixel(self):
-        """Unclamped gaze pixel, only while both the estimate and dot are on the same screen."""
-        runtime = self.runtime
-        shown_gaze = self.desktop_dot.shown
-        if (self.fit_suspect or shown_gaze is None or runtime is None or self.connection_state != "connected" or
-                not self.output_enabled or self.calibration_display is None):
-            return None
-        view, stamp = shown_gaze.view, shown_gaze.sample_ns
-        if shown_gaze.pixel is None or stamp is None or view.state not in self.TRACKED_LOOKS or self.dot_presenter.confirming_move:
+    def gaze_pixel(self) -> tuple[int, int] | None:
+        """Where the wearer looks, for pointer actions. None unless the dot on
+        the desktop shows a current gaze on the same screen as the estimate."""
+        shown, runtime = self.desktop_dot.shown, self.runtime
+        if (shown is None or shown.pixel is None or shown.sample_ns is None or
+                shown.view.state not in self.TRACKED_LOOKS or self.dot_presenter.confirming_move or
+                not self.output_enabled or not self._tracking()):
             return None
         with runtime.lock:
-            if (not runtime.ready or runtime.fault or runtime.stop_event.is_set() or
-                    getattr(runtime.session, "motion", None) is not None or
-                    not getattr(runtime, "assignment_confirmed", True) or shown_gaze.generation != runtime.generation or
-                    runtime.session.stage != "live" or runtime.session.mapping_suspect or
-                    not runtime.session.eye_estimates):
-                return None
             now = runtime.capture_api.now()
-            if not now.valid or not 0 <= now.value_ns - stamp <= self.GAZE_POINT_MAX_AGE_NS:
+            if (not self.has_mapping or not runtime.ready or runtime.fault or runtime.stop_event.is_set() or
+                    runtime.session.motion is not None or shown.generation != runtime.generation or
+                    not now.valid or not 0 <= now.value_ns - shown.sample_ns <= self.GAZE_POINT_MAX_AGE_NS):
                 return None
-            surface = self.calibration_surface
-            shown = surface.point(view.point) if surface else None
-            if shown is None or runtime.session.unfiltered_point is None:
+            pixel = self.calibration_surface.point(shown.view.point)
+            estimates = self._estimates_now(now)
+            if pixel is None or not estimates or not all(self._agrees(point, pixel) for point in estimates):
                 return None
-            estimates = [runtime.session.unfiltered_point]
-            if runtime.session.source_kind == SourceKind.LIVE:
-                sample = runtime.dot.last_valid_sample
-                point = runtime.dot.render(now).point
-                if (point is None or sample is None or sample.sequence != runtime.session.sequence or
-                        sample.calibration_id != runtime.session.calibration_id or
-                        now.value_ns - sample.sample_time.value_ns > self.GAZE_POINT_MAX_AGE_NS):
-                    return None
-                estimates.append(point)
-            elif runtime.session.source_kind != SourceKind.SIMULATED:
-                return None
-            for estimate in estimates:
-                if len(self.fit_displays) < len(self.displays) and surface.point(estimate) is None:
-                    return None
-                corrected = tuple(value + delta for value, delta in zip(estimate, self.gaze_offset))
-                current = surface.point(corrected)
-                if current is None or not any(d.contains(current) and d.contains(shown) for d in self.fit_displays):
-                    return None
-                if (runtime.session.sequence != self._dot_sequence and
-                        math.dist(current, shown) > DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE):
-                    return None
-            return shown
+            return pixel
+
+    def _estimates_now(self, now):
+        """The newest gaze, unsmoothed and as exported. Empty when either is missing or old."""
+        runtime, session = self.runtime, self.runtime.session
+        if not session.eye_estimates or session.unfiltered_point is None:
+            return []
+        if session.source_kind == SourceKind.SIMULATED:
+            return [session.unfiltered_point]
+        if session.source_kind != SourceKind.LIVE:
+            return []  # A replay never steers the pointer.
+        sample, point = runtime.dot.last_valid_sample, runtime.dot.render(now).point
+        if (point is None or sample is None or sample.sequence != session.sequence or
+                sample.calibration_id != session.calibration_id or
+                now.value_ns - sample.sample_time.value_ns > self.GAZE_POINT_MAX_AGE_NS):
+            return []
+        return [session.unfiltered_point, point]
+
+    def _agrees(self, estimate, shown_pixel):
+        """The estimate lands on the screen the dot is on, and has not jumped since it was drawn."""
+        surface = self.calibration_surface
+        if len(self.fit_displays) < len(self.displays) and surface.point(estimate) is None:
+            return False
+        current = surface.point(tuple(value + delta for value, delta in zip(estimate, self.gaze_offset)))
+        if current is None or not any(d.contains(current) and d.contains(shown_pixel) for d in self.fit_displays):
+            return False
+        jump = DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE
+        return self.runtime.session.sequence == self._dot_sequence or math.dist(current, shown_pixel) <= jump
 
     MAX_OFFSET = 0.35
 

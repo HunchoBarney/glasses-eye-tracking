@@ -13,15 +13,9 @@ from dataclasses import dataclass
 import math
 import threading
 
+from .camera_settings import EYE_ROLES
+from .eye_stream import MAX_INPUT_AGE_MS, is_fresh
 from .performance import preview_ppm_raw
-
-
-def input_age_ms(stamp, now):
-    if (not stamp.valid or not now.valid or not stamp.clock_id or
-        stamp.clock_id != now.clock_id or stamp.domain != now.domain):
-        return None
-    age = now.value_ns - stamp.value_ns
-    return age / 1e6 if age >= 0 else None
 
 
 @dataclass(frozen=True)
@@ -41,25 +35,24 @@ class EyeView:
     reason: str | None
     received_time: object
 
-    def fresh(self, now, limit_ms=100):
-        age = input_age_ms(self.received_time, now)
-        return age is not None and age <= limit_ms
+    def fresh(self, now, limit_ms=MAX_INPUT_AGE_MS):
+        return is_fresh(self.received_time, now, limit_ms)
 
 
 class EyeViews:
     """Newest view per eye camera, read under the runtime lock and converted
     after releasing it."""
-    EYE_ROLES = ("right_eye", "left_eye")
     MAX_EDGE = 320
+    CLICK_AGE_MS = 150  # Longer than a frame stays fresh, because the wearer clicks what they saw.
 
     def __init__(self, runtime):
         self.runtime = runtime
-        self._locks = {role: threading.Lock() for role in self.EYE_ROLES}
+        self._locks = {role: threading.Lock() for role in EYE_ROLES}
         self._latest = {}
-        self._geometry = {role: deque(maxlen=4) for role in self.EYE_ROLES}
+        self._geometry = {role: deque(maxlen=4) for role in EYE_ROLES}
 
     def get(self, role):
-        if role not in self.EYE_ROLES:
+        if role not in EYE_ROLES:
             raise ValueError("Unknown eye camera")
         with self._locks[role]:
             with self.runtime.lock:
@@ -95,7 +88,7 @@ class EyeViews:
     def select_pupil(self, role, *, sequence, generation, x, y):
         """Lock the tracker onto a point the wearer clicked in a view, in the
         full-resolution oriented coordinates of that view's frame."""
-        if (role not in self.EYE_ROLES or type(sequence) is not int or type(generation) is not int or
+        if (role not in EYE_ROLES or type(sequence) is not int or type(generation) is not int or
             type(x) not in (int, float) or type(y) not in (int, float) or
             not math.isfinite(x) or not math.isfinite(y)):
             raise ValueError("Invalid pupil selection")
@@ -107,8 +100,8 @@ class EyeViews:
         if not (0 <= x <= width - 1 and 0 <= y <= height - 1):
             raise ValueError("Click a point inside the camera image")
         with self.runtime.lock:
-            age = input_age_ms(stamp, self.runtime.capture_api.now())
-            if (generation != self.runtime.generation or age is None or age > 150 or
+            if (generation != self.runtime.generation or
+                not is_fresh(stamp, self.runtime.capture_api.now(), self.CLICK_AGE_MS) or
                 not self.runtime.ready or self.runtime.stop_event.is_set()):
                 raise ValueError("The image is no longer current. Click the pupil again.")
             self.runtime.set_region(role, x, y, width, height)

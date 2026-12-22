@@ -11,6 +11,10 @@ import threading
 
 class ReferencePresenter:
     TRANSIT_SECONDS = 0.35
+    # A marker that Windows has not painted for this long will not appear by itself.
+    UNPAINTED_SECONDS = 3
+    RADIUS, WIDE_RADIUS = 14, 26
+    LABELS = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
 
     def __init__(self, root, marker):
         self.root, self.marker = root, marker
@@ -37,49 +41,67 @@ class ReferencePresenter:
             self.animation = None
             self._unpainted_since = None
             return
-        token, phase = collection["token"], collection["phase"]
         destination = display.point(target)
         if destination is None:
             self.marker.hide()
             self.animation = self.position = None
             return
-        if destination != self.position:
-            start = self.position or destination
-            self.animation = (start, destination, wall_now)
-            self.position = destination
-        point, arriving = destination, False
-        if self.animation:
-            start, destination, began = self.animation
-            fraction = min(1.0, max(0.0, (wall_now - began) / self.TRANSIT_SECONDS))
-            arriving = fraction < 1 and start != destination
-            eased = fraction * fraction * (3 - 2 * fraction)
-            point = tuple(a + (b - a) * eased for a, b in zip(start, destination))
-            if not arriving:
-                self.animation = None
-        settling = min(1.0, collection.get("remaining_ms", 0) / collection["settle_ms"])
-        labels = {"presenting": "Look here", "settle": "Look here", "hold": "Press Space",
-                  "capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
-        label = labels.get(phase, "Look here")
-        if phase in ("countdown", "validation_intro"):
-            count = max(1, math.ceil(collection["remaining_ms"] / 1000))
-            label = f"Ready in {count}" if phase == "countdown" else f"Check in {count}"
-        if arriving:
-            label = "Follow"
-        if collection.get("simulated"):
-            label = "Test · " + label
+        point, arriving = self._travel(destination, wall_now)
+        phase = collection["phase"]
         painted = self.marker.show(
             point, kind="confirmed" if phase == "captured" else "target",
-            radius=14 + 12 * settling if phase == "settle" else 26 if arriving or phase in (
-                "presenting", "countdown", "validation_intro") else 14,
+            radius=self._radius(collection, arriving),
             progress=collection.get("progress", 0) if phase in ("capture", "captured") else 0,
-            label=label)
-        if not arriving and painted is False:
+            label=self._label(collection, arriving))
+        if arriving:
+            self._unpainted_since = None
+        else:
+            self._arrived(collection["token"], painted is not False, wall_now, acknowledge)
+
+    def _travel(self, destination, wall_now):
+        """Where the marker is on its way to the dot, and whether it still moves."""
+        if destination != self.position:
+            self.animation = (self.position or destination, destination, wall_now)
+            self.position = destination
+        if self.animation is None:
+            return destination, False
+        start, destination, began = self.animation
+        fraction = min(1.0, max(0.0, (wall_now - began) / self.TRANSIT_SECONDS))
+        if fraction >= 1 or start == destination:
+            self.animation = None
+            return destination, False
+        eased = fraction * fraction * (3 - 2 * fraction)
+        return tuple(a + (b - a) * eased for a, b in zip(start, destination)), True
+
+    def _radius(self, collection, arriving):
+        """The ring closes in on the dot while the eyes settle."""
+        phase = collection["phase"]
+        if phase == "settle":
+            left = min(1.0, collection.get("remaining_ms", 0) / collection["settle_ms"])
+            return self.RADIUS + (self.WIDE_RADIUS - self.RADIUS) * left
+        wide = arriving or phase in ("presenting", "countdown", "validation_intro")
+        return self.WIDE_RADIUS if wide else self.RADIUS
+
+    def _label(self, collection, arriving):
+        phase = collection["phase"]
+        if arriving:
+            label = "Follow"
+        elif phase in ("countdown", "validation_intro"):
+            count = max(1, math.ceil(collection["remaining_ms"] / 1000))
+            label = f"{'Ready' if phase == 'countdown' else 'Check'} in {count}"
+        else:
+            label = self.LABELS.get(phase, "Look here")
+        return "Test · " + label if collection.get("simulated") else label
+
+    def _arrived(self, token, painted, wall_now, acknowledge):
+        """Start the timers for this dot once it is really on the screen."""
+        if not painted:
             if self._unpainted_since is None:
                 self._unpainted_since = wall_now
-            if token == self.presented_token or wall_now - self._unpainted_since >= 3:
+            if token == self.presented_token or wall_now - self._unpainted_since >= self.UNPAINTED_SECONDS:
                 raise RuntimeError("The screen fit dot could not be displayed.")
             return
         self._unpainted_since = None
-        if not arriving and token != self.presented_token:
+        if token != self.presented_token:
             self.presented_token = token
-            self.root.after_idle(lambda t=token: acknowledge(t))
+            self.root.after_idle(lambda: acknowledge(token))
