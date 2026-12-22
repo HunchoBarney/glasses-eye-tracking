@@ -92,10 +92,7 @@ class HeadMovement:
         dot = self.shell.controller.dot_status or {}
         if dot.get("state") != "lost":
             return None
-        reason = dot.get("message") or "Waiting for the screen and both eyes."
-        if "synchronized" in reason:
-            return "Keep still while the cameras catch up."
-        return reason
+        return dot.get("message") or "Waiting for the screen and both eyes."
 
     def _check_screen(self, motion):
         self.shell.clear_notices()
