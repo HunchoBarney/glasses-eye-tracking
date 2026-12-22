@@ -141,6 +141,20 @@ void unsupported_mode() {
     }
 }
 
+// A driver may announce a new format while frames flow. Only one that lays out
+// its rows differently ends the capture.
+void format_change() {
+    constexpr LONG camera_stride = fake::width * 2;
+    Capture same({.new_stride = camera_stride});
+    for (int frame = 0; frame < 10; ++frame) {
+        expect(same.read() == ET_OK, "A new format with the same layout ended the capture");
+    }
+    same.close();
+    Capture upside_down({.new_stride = -camera_stride});
+    expect(upside_down.read_until_failure() == ET_UNSUPPORTED_MODE, "Rows in a new order were not reported");
+    upside_down.finish();
+}
+
 // A camera that stops answering must not hold up the program.
 void silent() {
     Capture capture({.frames = 2, .end = S_FALSE});
@@ -178,6 +192,7 @@ int main(int argc, char** argv) {
             else if (name == "busy") busy();
             else if (name == "unplugged") unplugged();
             else if (name == "unsupported_mode") unsupported_mode();
+            else if (name == "format_change") format_change();
             else if (name == "silent") silent();
             else if (name == "closing") closing();
             else return 2;

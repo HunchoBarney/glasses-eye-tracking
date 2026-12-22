@@ -28,6 +28,7 @@ struct Script {
     int frames = -1;          // How many to deliver before the end; -1 never ends.
     HRESULT end = S_OK;       // S_OK ends the stream, a failure breaks it, S_FALSE goes silent.
     DWORD frame_ms = 0;       // Pause before each frame.
+    LONG new_stride = 0;      // Announced as a format change after the second frame; 0 announces none.
 };
 
 inline std::atomic<int> alive{0}; // Sources and streams not yet released.
@@ -69,6 +70,16 @@ class Stream final : public Generator<IMFMediaStream> {
     ComPtr<IMFStreamDescriptor> descriptor_;
     std::atomic<int> delivered_{0};
 
+    ComPtr<IMFMediaType> new_format() {
+        ComPtr<IMFMediaTypeHandler> handler;
+        require(descriptor_->GetMediaTypeHandler(&handler));
+        ComPtr<IMFMediaType> current, changed;
+        require(handler->GetCurrentMediaType(&current));
+        require(MFCreateMediaType(&changed));
+        require(current->CopyAllItems(changed.Get()));
+        require(changed->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(script_.new_stride)));
+        return changed;
+    }
     ComPtr<IMFSample> next_frame() {
         constexpr DWORD bytes = width * height * 2;
         ComPtr<IMFMediaBuffer> buffer;
@@ -111,6 +122,9 @@ public:
             }
             return events_->QueueEventParamVar(script_.end == S_OK ? MEEndOfStream : MEError,
                                                GUID_NULL, script_.end, nullptr);
+        }
+        if (script_.new_stride != 0 && delivered_ == 2) {
+            require(events_->QueueEventParamUnk(MEStreamFormatChanged, GUID_NULL, S_OK, new_format().Get()));
         }
         const auto sample = next_frame();
         ++delivered_;
