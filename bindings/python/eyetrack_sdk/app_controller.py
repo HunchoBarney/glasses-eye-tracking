@@ -1,7 +1,7 @@
 """What the app does and shows: camera sessions, screen fits, and the gaze dot. No widgets."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import wraps
 import logging
 import math
@@ -10,27 +10,21 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from .calibration_store import fit_geometry
+from .calibration_store import CalibrationStore, Quarantines
 from .camera_settings import CameraSettings, device_key
-from .desktop import (clamp_to_displays, desktop_point, desktop_targets, display_pixel,
-                      virtual_normalized, virtual_pixel)
+from .desktop import clamp_to_displays, display_pixel, virtual_normalized, virtual_pixel
 from .dot_presenter import DotPresenter
-from .errors import Fault, FaultCode, fault_from
+from .errors import CommandError, Fault, FaultCode, fault_from
 from .eye_views import EyeViews
-from .presentation import ReferencePresenter
+from .fit_screens import FitPlan, FitScreens, fit_seconds
 from .samples import SourceKind
 from .steady import Steady
-from .tracking import (CalibrationSession, QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
-                       TRAIN_TARGETS, VALIDATION_TARGETS)
+from .tracking import CalibrationSession
 
 if TYPE_CHECKING:
     from .head_motion import HeadMotion
 
 logger = logging.getLogger(__name__)
-
-
-class CommandError(ValueError):
-    """An action that cannot be done now. The text tells the wearer why."""
 
 
 def _wearer_action(method):
@@ -48,14 +42,6 @@ def _wearer_action(method):
 
 
 @dataclass(frozen=True)
-class FitPlan:
-    targets: int
-    seconds: int
-    check_targets: int | None = None
-    check_seconds: int | None = None
-
-
-@dataclass(frozen=True)
 class _PreviousFit:
     generation: int
     store: object
@@ -63,24 +49,6 @@ class _PreviousFit:
     mapping: dict
     offset: tuple
     output_enabled: bool
-
-
-class _DesktopSurface:
-    """Maps virtual-desktop-normalized coordinates to pixels for the presenter."""
-
-    def __init__(self, displays):
-        self.displays = tuple(displays)
-        self.width = max(d.left + d.width for d in displays) - min(d.left for d in displays)
-        self.height = max(d.top + d.height for d in displays) - min(d.top for d in displays)
-
-    def point(self, normalized):
-        return desktop_point(self.displays, normalized)
-
-    def targets(self, mode):
-        train, checks = ((QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS) if mode == "quick"
-                         else (TRAIN_TARGETS, VALIDATION_TARGETS))
-        return (desktop_targets(self.displays, train, minimum=7),
-                desktop_targets(self.displays, checks, minimum=3))
 
 
 def json_safe(value):
@@ -102,10 +70,9 @@ class AppController:
         self.camera_settings = camera_settings
         self.calibration_store = calibration_store
         self._forget_fit()
-        self._pending_quarantine = {}
-        self._next_quarantine_retry = 0
+        self._quarantines = Quarantines(self._quarantine_unsaved)
         self.reference, self.dot_marker = reference, dot_marker
-        self.displays = ()
+        self.screens = FitScreens()
         self.calibration_display = None
         self.calibration_surface = None
         self.output_enabled = False
@@ -187,7 +154,7 @@ class AppController:
     def stop(self, *, restart=False):
         self._check_owner()
         self._take_fit_warning()
-        self._retry_quarantines()
+        self._quarantines.retry()
         self._previous_fit = self.fit_failure = None
         self._restart = restart
         if not restart:
@@ -235,7 +202,7 @@ class AppController:
             self._layout_generation = self.runtime.generation
         if self._active():
             self.fit_failure = "The display layout changed during the fit. The new fit was stopped."
-        self.displays = display_list
+        self.screens = FitScreens(display_list)
         if had_displays:
             self._invalidate_mapping("The display layout changed. Set up screen gaze again.")
             self._scope = "main"
@@ -246,7 +213,7 @@ class AppController:
         if display_list and self._previous_fit is not None:
             previous = self._previous_fit
             if previous.store and previous.fingerprint.get("scope") == "main" and len(display_list) > 1:
-                preferred = previous.store.find(self.fit_fingerprints(self.runtime))
+                preferred = previous.store.find(self.screens.fingerprints(self.runtime))
                 if preferred and preferred[0].get("scope", "all") == "all":
                     self._previous_fit = None
             if self._previous_fit is not None:
@@ -273,6 +240,10 @@ class AppController:
             return self.runtime.session.stage in ("calibrate", "validate")
 
     @property
+    def displays(self):
+        return self.screens.displays
+
+    @property
     def fit_scope(self):
         return self._scope if len(self.displays) > 1 else "main"
 
@@ -282,65 +253,39 @@ class AppController:
             return self.calibration_surface.displays
         return self.displays
 
-    def _fit_surface(self, scope):
-        if scope not in ("main", "all"):
-            raise CommandError("Choose the main screen or all screens.")
-        screens = self.displays
-        if scope == "main" and len(screens) > 1:
-            screens = tuple(d for d in screens if d.primary)
-            if len(screens) != 1:
-                raise CommandError("Choose a main screen in Windows display settings first.")
-        if not screens:
-            raise CommandError("Connect a screen first.")
-        return _DesktopSurface(sorted(screens, key=lambda d: not d.primary))
-
-    @staticmethod
-    def _fit_mode(surface):
-        """One screen needs a five-dot fit. The curve across several needs the full one."""
-        return "full" if len(surface.displays) > 1 else "quick"
-
     def fit_plan(self, scope, *, check=False):
-        """Estimate stage time without pauses or retries, including paint and frame cadence."""
-        surface = self._fit_surface(scope)
-        mode = self._fit_mode(surface)
-        train, checks = surface.targets(mode)
-        count = len(train) + 1 + len(checks)
-
-        def seconds(n):
-            session = CalibrationSession
-            total = session.START_NS + session.VALIDATION_START_NS
-            total += n * (session.SETTLE_NS + session.COLLECT_NS + session.FEEDBACK_NS)
-            return round(total / 1e9 + (n - 1) * ReferencePresenter.TRANSIT_SECONDS + n * 0.08)
-
+        surface = self.screens.surface(scope)
+        train, checks = surface.targets()
+        # The first dot is shown again between the two sets, to notice glasses that moved.
+        short = 1 + len(checks)
+        count = len(train) + short
         eligible = self.fit_suspect and self._short_check
         if check and self.has_mapping:
             with self.runtime.lock:
-                eligible = (self.fit_displays == surface.displays and self.runtime.session.can_recheck() and
-                            (self.runtime.session.width, self.runtime.session.height) ==
-                            (surface.width, surface.height))
-        if eligible and not self._full_retry and mode == "quick":
-            short = 1 + len(checks)
-            return FitPlan(count, seconds(count), short, seconds(short))
-        return FitPlan(count, seconds(count))
+                session = self.runtime.session
+                eligible = (self.fit_displays == surface.displays and session.can_recheck() and
+                            (session.width, session.height) == surface.size)
+        if eligible and not self._full_retry and surface.mode == "quick":
+            return FitPlan(count, fit_seconds(count), short, fit_seconds(short))
+        return FitPlan(count, fit_seconds(count))
 
     def _calibrate_screens(self, scope, previous, check):
         runtime = self.runtime
-        surface = self._fit_surface(scope)
+        surface = self.screens.surface(scope)
         if check and self.fit_plan(scope, check=True).check_targets is None:
             raise CommandError("No matching saved fit to check. Choose a new screen fit.")
-        mode = self._fit_mode(surface)
         prior = prior_target = None
         if previous:
             prior = previous.mapping, previous.offset
             if not check:
-                old = self._fit_surface(previous.fingerprint.get("scope", "all"))
+                old = self.screens.surface(previous.fingerprint.get("scope", "all"))
                 prior_target = virtual_normalized(old.displays, display_pixel(surface.displays[0], (0.5, 0.5)))
         elif self.fit_suspect and not self._full_retry and self.calibration_store is not None:
-            saved = self.calibration_store.find(self._recovery_fingerprints(runtime, scope))
+            saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, scope))
             if saved:
                 prior = saved[1], saved[2]
-        if not runtime.calibrate(surface.width, surface.height, guided=True, mode=mode,
-                                 require_presentation=True, targets=surface.targets(mode)):
+        if not runtime.calibrate(surface.width, surface.height, guided=True, mode=surface.mode,
+                                 require_presentation=True, targets=surface.targets()):
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
         self._scope = scope
         self.calibration_display = surface.displays[0]
@@ -358,7 +303,7 @@ class AppController:
         runtime, store = self.runtime, self.calibration_store
         if (scope not in ("main", "all") or scope == self.fit_scope or len(self.displays) < 2 or
                 self.connection_state != "connected" or not self.has_mapping or not store or
-                any(path == store.path for path, _ in self._pending_quarantine)):
+                self._quarantines.waiting_for(store)):
             return None
         with runtime.lock:
             session = runtime.session
@@ -366,16 +311,15 @@ class AppController:
                     not runtime.assignment_confirmed or session.motion is not None):
                 return None
             candidate = CalibrationSession(session.api, source_kind=session.source_kind, space_id=session.space_id)
-        fingerprints = [fp for fp in self.fit_fingerprints(runtime) if fp.get("scope", "all") == scope]
+        fingerprints = [fp for fp in self.screens.fingerprints(runtime) if fp.get("scope", "all") == scope]
         saved = store.find(fingerprints)
         if not saved or saved[3]:
             return None
         fingerprint, mapping, offset, _ = saved
-        display = self._matching_display(fingerprint, mapping)
+        display = self.screens.display_for(runtime, fingerprint, mapping)
         if display is None or not candidate.restore(mapping):
             return None
-        surface = self._fit_surface(scope)
-        if (candidate.width, candidate.height) != (surface.width, surface.height):
+        if (candidate.width, candidate.height) != self.screens.surface(scope).size:
             return None
         return fingerprint, mapping, offset, display, candidate
 
@@ -402,14 +346,14 @@ class AppController:
                 return None
             candidate = CalibrationSession(session.api, source_kind=session.source_kind)
         other = "fast" if runtime.eye_mode == "detail" else "detail"
-        saved = store.find([{**fingerprint, "eye_mode": other} for fingerprint in self.fit_fingerprints(runtime)])
+        saved = store.find([{**fingerprint, "eye_mode": other} for fingerprint in self.screens.fingerprints(runtime)])
         if saved is None:
             return None
         fingerprint, mapping, _, suspect = saved
         if suspect:
             return None
         in_this_mode = {**fingerprint, "eye_mode": runtime.eye_mode}
-        usable = self._matching_display(in_this_mode, mapping) is not None and candidate.restore(mapping)
+        usable = self.screens.display_for(runtime, in_this_mode, mapping) is not None and candidate.restore(mapping)
         return other if usable else None
 
     def can_use_saved_fit(self, scope):
@@ -534,8 +478,7 @@ class AppController:
 
     def tick(self):
         self._check_owner()
-        if self._pending_quarantine and time.monotonic() >= self._next_quarantine_retry:
-            self._retry_quarantines()
+        self._quarantines.retry_when_due()
         if self._closing_worker is not None and not self._closing_worker.is_alive():
             self._closing_worker.join()
             self._closing_worker = None
@@ -557,34 +500,10 @@ class AppController:
         if self._restart and self.runtime is None and self._closing_worker is None and not self.wants_quit:
             self._restart = False
             self.start()
-        self._sync_saved_mapping()
+        self._follow_fit()
         self._present()
         if time.monotonic() >= self._next_publish:
             self._publish()
-
-    def fit_fingerprints(self, runtime):
-        candidates = [self._fingerprint(runtime, "all")]
-        if len(self.displays) == 1 or sum(d.primary for d in self.displays) == 1:
-            candidates.append(self._fingerprint(runtime, "main"))
-        return candidates
-
-    def _recovery_fingerprints(self, runtime, scope):
-        if len(self.displays) == 1:
-            return self.fit_fingerprints(runtime)
-        return [self._fingerprint(runtime, scope)]
-
-    def _fingerprint(self, runtime, scope):
-        """The geometry a mapping depends on: which camera is each eye, its
-        mounting, the capture mode and the screen layout it covers."""
-        eyes = {config.role: [device_key(config.device_instance_id, config.platform),
-                              int(config.orientation)]
-                for config in runtime.profile if config.role in ("right_eye", "left_eye")}
-        screen = {"displays": [asdict(item) for item in self.displays]}
-        if scope == "main":
-            screen = {"scope": "main", "displays": [asdict(self._fit_surface(scope).displays[0])]}
-        if getattr(runtime, "detector", "v9") != "v9":
-            screen["detector"] = runtime.detector
-        return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": False, **screen}
 
     def _remember_fit(self):
         runtime = self.runtime
@@ -594,7 +513,7 @@ class AppController:
             mapping = runtime.export_calibration()
             if mapping is None or not runtime.assignment_confirmed or runtime.session.mapping_suspect:
                 return None
-            fingerprint = self._fingerprint(runtime, self._scope)
+            fingerprint = self.screens.fingerprint(runtime, self._scope)
             return _PreviousFit(runtime.generation, self.calibration_store, fingerprint, mapping,
                                 self.gaze_offset, self.output_enabled)
 
@@ -607,7 +526,7 @@ class AppController:
             if not getattr(session, "fit_warning_pending", False):
                 return
             session.fit_warning_pending = False
-            eyes = self._fingerprint(runtime, "all")["eyes"]
+            eyes = self.screens.fingerprint(runtime, "all")["eyes"]
             if session.stage == "live":
                 session.quarantined = True
                 session.set_motion(None)
@@ -618,43 +537,24 @@ class AppController:
         self._last_dot = None
         self.notice = "The glasses may have moved. Settle them and check the screen fit."
         if self.calibration_store is not None:
-            self._quarantine(self.calibration_store, eyes)
+            self._quarantines.add(self.calibration_store, eyes)
             self._check_recovery()
 
     def _check_recovery(self):
+        """Whether the saved main-screen fit can prove itself with a few dots."""
         self._short_check = False
-        if not self.displays or (len(self.displays) > 1 and sum(d.primary for d in self.displays) != 1):
+        if not self.screens.main_is_known:
             return
         runtime = self.runtime
-        saved = self.calibration_store.find(self._recovery_fingerprints(runtime, "main"))
+        saved = self.calibration_store.find(self.screens.fingerprints_for(runtime, "main"))
         if saved:
             prior = CalibrationSession(runtime.session.api, source_kind=runtime.session.source_kind)
-            screen = self._fit_surface("main")
             self._short_check = (prior.restore(saved[1]) and prior.can_recheck() and
-                                 (prior.width, prior.height) == (screen.width, screen.height))
+                                 (prior.width, prior.height) == self.screens.surface("main").size)
 
-    def _retry_quarantines(self):
-        self._next_quarantine_retry = time.monotonic() + 1
-        for store, eyes in tuple(self._pending_quarantine.values()):
-            self._quarantine(store, eyes)
-
-    def _quarantine(self, store, eyes, *, retry=False):
-        if not {"left_eye", "right_eye"} <= eyes.keys():
-            return False
-        key = (store.path, tuple(tuple(eyes[role]) for role in ("left_eye", "right_eye")))
-        if retry and key not in self._pending_quarantine:
-            return True
-        try:
-            store.quarantine(eyes)
-        except OSError as error:
-            if not self._pending_quarantine:
-                self._next_quarantine_retry = time.monotonic() + 1
-            self._pending_quarantine[key] = store, eyes
-            if self.calibration_store is not None and self.calibration_store.path == store.path:
-                self.notice = f"Could not save the fit warning. Check the screen fit before restarting: {error}"
-            return False
-        self._pending_quarantine.pop(key, None)
-        return True
+    def _quarantine_unsaved(self, store: CalibrationStore, error: OSError) -> None:
+        if self.calibration_store is not None and self.calibration_store.path == store.path:
+            self.notice = f"Could not save the fit warning. Check the screen fit before restarting: {error}"
 
     def _connections_unchanged(self):
         try:
@@ -668,7 +568,7 @@ class AppController:
         previous, runtime = self._previous_fit, self.runtime
         if previous is None or runtime is None:
             return
-        display = self._matching_display(previous.fingerprint, previous.mapping)
+        display = self.screens.display_for(runtime, previous.fingerprint, previous.mapping)
         if display is not None and not self._connections_unchanged():
             self._previous_fit = None
             return
@@ -692,21 +592,10 @@ class AppController:
         self.output_enabled = previous.output_enabled
         self.notice = "Restored the previous checked screen fit."
 
-    def _matching_display(self, fingerprint, mapping):
-        if not self.displays:
-            return None
-        if not any(fit_geometry(fingerprint) == fit_geometry(f) for f in self.fit_fingerprints(self.runtime)):
-            return None
-        surface = self._fit_surface(fingerprint.get("scope", "all"))
-        if self.runtime.session.source_kind == SourceKind.LIVE and (
-                mapping.get("width"), mapping.get("height")) != (surface.width, surface.height):
-            return None
-        return surface.displays[0]
-
     def _install_mapping(self, fingerprint, mapping, display, offset):
         self._scope = fingerprint.get("scope", "all")
         self.calibration_display = display
-        self.calibration_surface = self._fit_surface(self._scope)
+        self.calibration_surface = self.screens.surface(self._scope)
         self._saved_calibration_id = mapping["calibration_id"]
         self._fit_frame = None
         self._layout_generation = self.runtime.generation
@@ -716,87 +605,99 @@ class AppController:
         self._last_dot = self._dot_sequence = self._offscreen_since = None
         self.dot_presenter.reset()
 
-    def _sync_saved_mapping(self):
-        """Save a newly checked mapping; restore the saved one on a fresh session."""
-        runtime = self.runtime
+    def _follow_fit(self):
+        """Keep the wearer's saved fit in step with the session."""
         self._take_fit_warning()
+        runtime = self.runtime
         if runtime is None or self.connection_state != "connected":
             return
         with runtime.lock:
-            stage, calibration_id = runtime.session.stage, runtime.session.calibration_id
+            stage, suspect = runtime.session.stage, runtime.session.mapping_suspect
+            calibration_id = runtime.session.calibration_id
             if not getattr(runtime, "assignment_confirmed", True):
                 self._previous_fit = None
                 return
-            if stage == "live" and runtime.session.mapping_suspect:
-                return
-            failed = stage == "failed" and self.fit_failure is None
-            if failed:
-                self.fit_failure = runtime.session.message
-                if runtime.session.rechecking or runtime.session.check_only:
-                    self._full_retry = True
-                if runtime.session.mapping_suspect:
-                    self._previous_fit = None
-        if failed:
-            self._restore_previous()
-            self._publish()
+        if stage == "failed" and self.fit_failure is None:
+            self._leave_failed_fit()
+        elif stage == "live" and not suspect:
+            self._keep_passed_fit(calibration_id)
+        elif stage == "align":
+            self._restore_saved_fit()
+
+    def _leave_failed_fit(self):
+        """Say why the fit failed and go back to the one before it, if that is still good."""
+        with self.runtime.lock:
+            session = self.runtime.session
+            self.fit_failure = session.message
+            if session.rechecking or session.check_only:
+                self._full_retry = True
+            if session.mapping_suspect:
+                self._previous_fit = None
+        self._restore_previous()
+        self._publish()
+
+    def _keep_passed_fit(self, calibration_id):
+        """Start using a fit that has just passed its check, and save it."""
+        self._previous_fit = None
+        if calibration_id == self._saved_calibration_id or self.calibration_display is None:
             return
-        if stage == "live":
-            self._previous_fit = None
-            if calibration_id == self._saved_calibration_id or self.calibration_display is None:
-                return
-            with runtime.lock:
-                self._fit_frame = runtime.session.sequence
-            self.gaze_offset = (0.0, 0.0)
-            self.fit_suspect = self._full_retry = False
-            self._suspect_point = None
-            self._layout_generation = runtime.generation
-            if self.calibration_store is None:
-                self._saved_calibration_id = calibration_id
-                return
+        runtime = self.runtime
+        with runtime.lock:
+            self._fit_frame = runtime.session.sequence
+        self.gaze_offset = (0.0, 0.0)
+        self.fit_suspect = self._full_retry = False
+        self._suspect_point = None
+        self._layout_generation = runtime.generation
+        if self.calibration_store is not None:
             mapping = runtime.export_calibration()
             if mapping is None:
                 return
-            fingerprint = self._fingerprint(runtime, self._scope)
-            try:
-                if not self._quarantine(self.calibration_store, fingerprint["eyes"], retry=True):
-                    raise OSError("Could not mark the old screen fits for checking.")
-                self.calibration_store.save(fingerprint, json_safe(mapping))
-                self._fit_saved = True
-            except OSError as error:
-                self._fit_saved = False
-                self.notice = f"The screen mapping works but could not be saved: {error}"
-            self._saved_calibration_id = calibration_id
-            return
+            self._fit_saved = self._save_fit(mapping)
+        self._saved_calibration_id = calibration_id
+
+    def _save_fit(self, mapping):
+        fingerprint = self.screens.fingerprint(self.runtime, self._scope)
+        try:
+            if not self._quarantines.settled(self.calibration_store, fingerprint["eyes"]):
+                raise OSError("Could not mark the old screen fits for checking.")
+            self.calibration_store.save(fingerprint, json_safe(mapping))
+        except OSError as error:
+            self.notice = f"The screen mapping works but could not be saved: {error}"
+            return False
+        return True
+
+    def _restore_saved_fit(self):
+        """Bring back the wearer's fit, once for each session and screen layout."""
+        runtime, store = self.runtime, self.calibration_store
         key = (self.runtime_id, self.displays)
-        if (stage != "align" or key == self._restore_key or not self.displays or self.calibration_store is None or
+        if (key == self._restore_key or not self.displays or store is None or
                 self._layout_generation not in (None, runtime.generation) or
                 self._saved_calibration_id is not None):
             return
         self._restore_key = key
-        candidates = self.fit_fingerprints(runtime)
-        if not self._quarantine(self.calibration_store, candidates[0]["eyes"], retry=True):
+        candidates = self.screens.fingerprints(runtime)
+        if not self._quarantines.settled(store, candidates[0]["eyes"]):
             self.fit_suspect = self.output_enabled = True
             return
-        saved = self.calibration_store.select(candidates)
+        saved = store.select(candidates)
         if saved is None:
             return
         fingerprint, mapping, offset, suspect = saved
-        display = self._matching_display(fingerprint, mapping)
+        display = self.screens.display_for(runtime, fingerprint, mapping)
         if display is None or not self._connections_unchanged():
             return
         if suspect:
             self._scope = fingerprint.get("scope", "all")
             self._check_recovery()
-            self.fit_suspect = self.output_enabled = True
+            self.fit_suspect = True
             self.notice = "The glasses may have moved. Settle them and check the screen fit."
-            self._publish()
+        elif runtime.restore_calibration(mapping):
+            self._install_mapping(fingerprint, mapping, display, offset)
+            self._fit_saved = True
+            self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
+        else:
             return
-        if not runtime.restore_calibration(mapping):
-            return
-        self._install_mapping(fingerprint, mapping, display, offset)
-        self._fit_saved = True
         self.output_enabled = True
-        self.notice = "Restored your saved screen mapping. Set up screen gaze again only if the dot is off."
         self._publish()
 
     EDGE_INSET = 16

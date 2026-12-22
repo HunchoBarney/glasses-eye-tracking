@@ -139,8 +139,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.wearer = WearerStore(self.data / "wearers").create("Priya Raman")
         AppSettings(self.data / "settings.json").set(wearer=self.wearer.id)
         shell = self.shell(start=False)
-        fingerprint = shell.controller._fingerprint(SimpleNamespace(profile=profile, eye_mode=settings.eye_mode),
-                                                    "all")
+        fingerprint = shell.controller.screens.fingerprint(
+            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode), "all")
         shell.quit()
         targets = [(x, y) for y in (0.1, 0.5, 0.9) for x in (0.1, 0.5, 0.9)]
         self.wearer.store.save(fingerprint, {
