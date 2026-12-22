@@ -96,13 +96,13 @@ class ExperimentalApi:
             raise RuntimeError(f"Native pupil detector v{self.detector_version} does not match these bindings. "
                                "Rebuild the SDK with tools/verify.py --configuration Release.")
 
-    def detect(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
-               orientation: Orientation = Orientation.IDENTITY,
+    def detect(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int,
+               pixel_format: PixelFormat, orientation: Orientation = Orientation.IDENTITY,
                roi: tuple[int, int, int, int] | None = None) -> EyeFeature:
         return self._feature(data, width, height, row_stride, pixel_format, orientation, roi)
 
-    def refine(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
-               orientation: Orientation = Orientation.IDENTITY,
+    def refine(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int,
+               pixel_format: PixelFormat, orientation: Orientation = Orientation.IDENTITY,
                roi: tuple[int, int, int, int] | None = None, *, prior: EyeFeature) -> EyeFeature:
         return self._feature(data, width, height, row_stride, pixel_format, orientation, roi, prior)
 

@@ -130,26 +130,31 @@ def _with_platform_code(error: SdkError, code: int) -> SdkError:
     return SdkError(error.status, f"{error} (platform code 0x{code:08x})")
 
 
+def _config(device_id: str, role: CameraRole, *, width: int, height: int, fps_numerator: int, fps_denominator: int,
+            source_pixel_format: PixelFormat | None, stream_id: int | None, configuration_id: int) -> _Config:
+    encoded = device_id.encode("utf-8")
+    if not encoded or b"\0" in encoded or len(encoded) >= _DEVICE_ID_CAPACITY:
+        raise ValueError(f"Camera identity must be nonempty UTF-8 shorter than {_DEVICE_ID_CAPACITY} bytes")
+    if source_pixel_format is None:
+        source_pixel_format = PixelFormat.UNKNOWN if sys.platform == "darwin" else PixelFormat.MJPEG
+    return _Config(
+        struct_size=ct.sizeof(_Config), camera_role=CameraRole(role),
+        stream_id=integer(int(role) if stream_id is None else stream_id, 64),
+        configuration_id=integer(configuration_id, 64), width=integer(width, 32), height=integer(height, 32),
+        fps_numerator=integer(fps_numerator, 32), fps_denominator=integer(fps_denominator, 32),
+        source_pixel_format=PixelFormat(source_pixel_format), device_id=encoded)
+
+
 class CameraCapture:
+    """An open camera. It closes on `close`, at the end of a `with` block, or when nothing refers to it."""
+
     def __init__(self, api: CaptureApi, device_id: str, role: CameraRole, *, width: int = 640,
                  height: int = 480, fps_numerator: int = 30, fps_denominator: int = 1,
                  source_pixel_format: PixelFormat | None = None,
                  stream_id: int | None = None, configuration_id: int = 1):
-        encoded = device_id.encode("utf-8")
-        if not encoded or b"\0" in encoded or len(encoded) >= _DEVICE_ID_CAPACITY:
-            raise ValueError(f"Camera identity must be nonempty UTF-8 shorter than {_DEVICE_ID_CAPACITY} bytes")
-        config = _Config()
-        config.struct_size = ct.sizeof(config)
-        config.camera_role = CameraRole(role)
-        config.stream_id = integer(int(role) if stream_id is None else stream_id, 64)
-        config.configuration_id = integer(configuration_id, 64)
-        config.device_id = encoded
-        for name, value in (("width", width), ("height", height), ("fps_numerator", fps_numerator),
-                            ("fps_denominator", fps_denominator)):
-            setattr(config, name, integer(value, 32))
-        if source_pixel_format is None:
-            source_pixel_format = PixelFormat.UNKNOWN if sys.platform == "darwin" else PixelFormat.MJPEG
-        config.source_pixel_format = PixelFormat(source_pixel_format)
+        config = _config(device_id, role, width=width, height=height, fps_numerator=fps_numerator,
+                         fps_denominator=fps_denominator, source_pixel_format=source_pixel_format,
+                         stream_id=stream_id, configuration_id=configuration_id)
         self._api, self._lock, self._handle = api, threading.RLock(), ct.c_void_p()
         try:
             api.sdk.call("et_capture_open", ct.byref(config), ct.byref(self._handle))
@@ -158,20 +163,22 @@ class CameraCapture:
         # Must not mention self, or the camera would stay open until close is called.
         self._finalizer = weakref.finalize(self, api.sdk.call, "et_capture_close", ct.byref(self._handle))
         try:
-            info = _Info()
-            info.struct_size = ct.sizeof(info)
-            api.sdk.call("et_capture_get_info", self._handle, ct.byref(info))
-            self.info = CaptureInfo(
-                info.width, info.height, info.row_stride, PixelFormat(info.pixel_format),
-                PixelFormat(info.source_pixel_format), info.fps_numerator, info.fps_denominator,
-                info.host_clock_id, info.source_clock_id, info.backend, info.native_source_subtype,
-            )
-            self._buffer = (ct.c_uint8 * (info.row_stride * info.height))()
-            self._destination = ImageBuffer(ct.sizeof(ImageBuffer), self._buffer, len(self._buffer),
-                                             info.width, info.height, info.row_stride, info.pixel_format)
+            self.info = self._read_info()
+            pixels = (ct.c_uint8 * (self.info.row_stride * self.info.height))()
+            self._destination = ImageBuffer(ct.sizeof(ImageBuffer), pixels, len(pixels), self.info.width,
+                                            self.info.height, self.info.row_stride, self.info.pixel_format)
+            self._buffer = pixels
         except BaseException:
             self.close()
             raise
+
+    def _read_info(self) -> CaptureInfo:
+        info = _Info(ct.sizeof(_Info))
+        self._api.sdk.call("et_capture_get_info", self._handle, ct.byref(info))
+        return CaptureInfo(
+            info.width, info.height, info.row_stride, PixelFormat(info.pixel_format),
+            PixelFormat(info.source_pixel_format), info.fps_numerator, info.fps_denominator,
+            info.host_clock_id, info.source_clock_id, info.backend, info.native_source_subtype)
 
     def _require_open(self) -> None:
         if not self._handle.value:
