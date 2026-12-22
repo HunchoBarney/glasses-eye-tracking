@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+Point = tuple[float, float]
 
 # Distances are fractions of the fitted surface.
 MAX_RMS, MAX_ERROR, MAX_SCATTER = 0.06, 0.12, 0.05
@@ -35,11 +38,11 @@ class DotCheck:
 class FitChecks:
     """The check dots of one fit on a surface of width by height pixels."""
 
-    def __init__(self, width, height):
+    def __init__(self, width: int, height: int):
         self.span = width - 1, height - 1
         self.dots: list[DotCheck] = []
 
-    def add(self, target, centers, frames):
+    def add(self, target: Point, centers: Sequence[Point], frames: Sequence[Sequence[Point]]) -> None:
         """centers: where the two maps put the whole hold. frames: the same for each frame of it."""
         gaze = tuple((a + b) / 2 for a, b in zip(*centers))
         offsets = [tuple((a + b) / 2 - middle for a, b, middle in zip(*points, gaze)) for points in frames]
@@ -54,7 +57,7 @@ class FitChecks:
             samples=len(frames),
             agreeing=sum(math.dist(*points) <= MAX_DISAGREEMENT for points in frames)))
 
-    def metrics(self):
+    def metrics(self) -> dict:
         """Plain numbers, shown in diagnostics and saved with the fit."""
         errors = [math.hypot(*dot.miss) for dot in self.dots]
         pixels = [math.hypot(dot.miss[0] * self.span[0], dot.miss[1] * self.span[1]) for dot in self.dots]
@@ -77,7 +80,7 @@ class FitChecks:
         }
 
     @staticmethod
-    def _eye_metrics(checks):
+    def _eye_metrics(checks: Sequence[EyeCheck]) -> dict[str, float]:
         return {
             "normalized_rms": math.sqrt(statistics.mean(check.error ** 2 for check in checks)),
             "normalized_max": max(check.error for check in checks),
@@ -85,7 +88,7 @@ class FitChecks:
         }
 
 
-def _rms(values):
+def _rms(values: Sequence[float]) -> float:
     return math.sqrt(sum(value * value for value in values) / len(values))
 
 
@@ -110,7 +113,7 @@ def passed(metrics: dict) -> bool:
                0 <= result["normalized_scatter_rms"] <= MAX_SCATTER for result in (metrics, *eyes))
 
 
-def _mostly_agree(agreeing, samples):
+def _mostly_agree(agreeing: Sequence[int], samples: Sequence[int]) -> bool:
     """In at least half the frames of every dot, both eyes were on the same place."""
     return len(agreeing) == len(samples) and all(
         type(n) is int and max(MIN_SAMPLES, total / 2) <= n <= total for n, total in zip(agreeing, samples))

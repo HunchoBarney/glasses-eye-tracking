@@ -22,9 +22,9 @@ from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets, monito
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
 from eyetrack_sdk.eye_views import EyeViews
+from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
-from eyetrack_sdk.tracking import EyeObservation
 
 
 class LiveWorkerTests(unittest.TestCase):
@@ -614,7 +614,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         clock = patch.object(self.runtime.capture_api, "now", side_effect=self.now)
         clock.start()
         self.addCleanup(clock.stop)
-        for module in ("app_controller", "calibration_store"):
+        for module in ("app_controller", "calibration_store", "desktop_output"):
             wall = patch(f"eyetrack_sdk.{module}.time", SimpleNamespace(monotonic=lambda: self.time / 1e9))
             wall.start()
             self.addCleanup(wall.stop)
@@ -752,7 +752,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         callback()
         self.assertEqual(self.runtime.session.stage, "align")
         self.assertIsNone(self.runtime.session.presented_token)
-        self.assertIsNone(self.runtime.session.collect_start)
+        self.assertIsNone(self.runtime.session.hold.start)
         self.assertFalse(self.runtime.stop_event.is_set())
         self.assertTrue(self.runtime.ready)
         self.marker.hide.assert_called()
@@ -988,7 +988,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.gaze((1.001, 0.5))
         self.assertIsNotNone(self.runtime.dot.render(self.now()).point)
         self.assert_no_gaze_action()
-        self.controller.gaze_offset = (0.03, 0)
+        self.controller.fit.offset = (0.03, 0)
         for _ in range(4):
             self.gaze((0.993, 0.5))
             self.assert_no_gaze_action()
@@ -1061,11 +1061,11 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.tick()
         replacement = TrackingRuntime(self.sdk, self.runtime.profile)
         replacement.start = Mock()
-        self.controller.runtime_factory = lambda: replacement
+        self.controller.cameras.runtime_factory = lambda: replacement
         self.dot_marker.hide.reset_mock()
         self.controller.stop(restart=True)
         self.assert_no_gaze_action()
-        self.controller._closing_worker.join(2)
+        self.controller.cameras.closing.join(2)
         self.controller.tick()
         self.assertIs(self.controller.runtime, replacement)
         self.assert_no_gaze_action()
@@ -1195,7 +1195,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.complete_calibration()
         self.gaze((0.5, 0.5))
         self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.gaze((0.5, 0.5))
         self.assertTrue(self.controller.has_mapping)
         self.assert_no_gaze_action()
@@ -1213,7 +1213,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
     def test_a_lasting_drawing_failure_is_logged_once_and_never_drops_the_fit(self):
         self.complete_calibration()
         self.dot_marker.present.side_effect = RuntimeError("no surface")
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR") as logs:
             for _ in range(20):
                 self.gaze((0.5, 0.5))
         self.assertEqual(len(logs.records), 1)
@@ -1232,7 +1232,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         shown = self.dot_marker.present.call_args.args[0]
         self.fail_drawing("tracking")
         self.dot_marker.hide.reset_mock()
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR") as logs:
             for _ in range(11):
                 self.gaze((0.7, 0.5))
             self.assertFalse(self.published()["output"]["visible"], "a short failure changes nothing on screen")
@@ -1255,7 +1255,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.gaze((0.5, 0.5))
         self.fail_drawing("tracking", "error")
         self.dot_marker.hide.reset_mock()
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             for _ in range(20):
                 self.gaze((0.5, 0.5))
         self.dot_marker.hide.assert_called_once_with()
@@ -1269,7 +1269,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.tick()
         self.dot_marker.present.reset_mock()
         self.dot_marker.hide.side_effect = RuntimeError("no surface")
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             for _ in range(20):
                 self.gaze((0.5, 0.5))
         self.dot_marker.present.assert_not_called()
@@ -1280,7 +1280,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.gaze((0.5, 0.5))
         self.runtime.fault = Fault(FaultCode.CAMERA_DISCONNECTED, "camera unplugged")
         self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.controller.tick()
         self.assertEqual(self.published()["fault"]["code"], "camera_disconnected")
         self.dot_marker.present.side_effect = None
@@ -1295,11 +1295,11 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.tick()
         replacement = TrackingRuntime(self.sdk, self.runtime.profile)
         replacement.start = Mock()
-        self.controller.runtime_factory = lambda: replacement
+        self.controller.cameras.runtime_factory = lambda: replacement
         self.controller.stop(restart=True)
-        self.controller._closing_worker.join(2)
+        self.controller.cameras.closing.join(2)
         self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.controller.tick()
         self.dot_marker.present.side_effect = None
         self.controller.tick()
@@ -1450,7 +1450,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.calibration_store = store
         self.controller.tick()
         self.complete_calibration()
-        self.controller.gaze_offset = (0.05, -0.02)
+        self.controller.fit.offset = (0.05, -0.02)
         store.save_offset(self.controller.gaze_offset)
         return store, self.runtime.session.calibration_id
 
@@ -1681,7 +1681,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.assert_no_gaze_action()
         self.assertTrue(self.dot()["edge"])
         self.assertEqual(self.dot_marker.present.call_args.args[0][0], -17)
-        self.controller.gaze_offset = (-0.10, 0)
+        self.controller.fit.offset = (-0.10, 0)
         for _ in range(8):
             self.gaze((1.06, 0.5))
             self.assert_no_gaze_action()
@@ -1719,14 +1719,14 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "failed")
         self.assertTrue(self.controller.fit_suspect)
         self.assertIsNone(store.load())
-        self.assertEqual(store.find(self.controller.screens.fingerprints(self.runtime))[1], original)
+        self.assertEqual(store.find(self.controller.fit.screens.fingerprints(self.runtime))[1], original)
         self.assert_no_gaze_action()
 
     def test_main_fit_survives_uncovered_screens_changing_but_not_primary_or_camera_changes(self):
         main, = self.controller.displays
         store = self.main_fit()
         fit_id = self.runtime.session.calibration_id
-        self.controller.gaze_offset = (0.035, -0.02)
+        self.controller.fit.offset = (0.035, -0.02)
         store.save_offset(self.controller.gaze_offset)
         side = Display("side", -2300, 200, 1100, 750)
         for layout in ((side, main), (main, replace(side, left=100)), (main,)):
@@ -1847,7 +1847,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         _, restored = self.restarted(store, displays=(main, side))
         self.assertEqual(restored.fit_scope, "main")
         self.assertEqual(restored.gaze_offset, (0, 0))
-        self.assertEqual(store.find([self.controller.screens.fingerprints(self.runtime)[0]])[2], (.05, -.02))
+        self.assertEqual(store.find([self.controller.fit.screens.fingerprints(self.runtime)[0]])[2], (.05, -.02))
 
     def test_requested_check_learns_only_center_translation_and_persists_after_four_outer_checks(self):
         store = self.main_fit()
@@ -1889,7 +1889,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         side = Display("side", 0, 0, main.width, main.height)
         store = self.main_fit()
         single = self.runtime.session.calibration_id
-        self.controller.gaze_offset = (.01, .02)
+        self.controller.fit.offset = (.01, .02)
         store.save_offset(self.controller.gaze_offset)
         self.controller.update_displays((side, main))
         self.assertEqual(self.controller.fit_scope, "main")
@@ -1907,7 +1907,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         both = self.runtime.session.calibration_id
         self.assertTrue(self.controller.has_mapping)
         self.assertNotEqual(single, both)
-        self.controller.gaze_offset = (.03, .01)
+        self.controller.fit.offset = (.03, .01)
         store.save_offset(self.controller.gaze_offset)
         return main, side, single, both, store
 
@@ -1993,12 +1993,12 @@ class LiveCalibrationControlTests(unittest.TestCase):
             self.assertFalse(self.controller.can_use_saved_fit("main"))
         with patch.object(self.runtime, "eye_mode", "fast"):
             self.assertFalse(self.controller.can_use_saved_fit("main"))
-        fp = self.controller.screens.fingerprints(self.runtime)[1]
+        fp = self.controller.fit.screens.fingerprints(self.runtime)[1]
         prior = store.find([fp])
         writer = CalibrationStore(store.path.parent)
         writer.quarantine(fp["eyes"])
         with self.assertRaises(OSError):
-            writer.prefer(*prior[:3])
+            writer.prefer(prior)
         self.assertFalse(self.controller.can_use_saved_fit("main"))
         with self.assertRaises(CommandError):
             self.command(self.controller.use_saved_fit, scope="main")
@@ -2024,7 +2024,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertIsNone(self.controller.fit_plan("main", check=True).check_targets)
         self.assert_no_gaze_action()
         self.assertIsNone(store.load())
-        prior = store.find(self.controller.screens.fingerprints(self.runtime))
+        prior = store.find(self.controller.fit.screens.fingerprints(self.runtime))
         self.assertEqual(prior[1]["calibration_id"], original)
         self.assertEqual(prior[2], (.05, -.02))
         self.assertTrue(prior[3])
@@ -2145,7 +2145,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.controller.update_displays(side)
         self.complete_calibration()
         dual = self.runtime.session.calibration_id
-        self.controller.gaze_offset = (0.02, 0.03)
+        self.controller.fit.offset = (0.02, 0.03)
         store.save_offset(self.controller.gaze_offset)
         self.runtime, self.controller = self.restarted(store, eye_mode="fast", displays=layout)
         self.assertFalse(self.controller.has_mapping)
@@ -2201,7 +2201,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         store, _ = self.saved_fit()
         saved = store.load()[1]["calibration_id"]
         with patch("pathlib.Path.open", side_effect=PermissionError("busy")), \
-                self.assertLogs("eyetrack_sdk.app_controller", "WARNING") as logs:
+                self.assertLogs("eyetrack_sdk.screen_fit", "WARNING") as logs:
             runtime, controller = self.restarted(CalibrationStore(store.path.parent))
             controller.tick()
             self.assertFalse(controller.has_mapping)

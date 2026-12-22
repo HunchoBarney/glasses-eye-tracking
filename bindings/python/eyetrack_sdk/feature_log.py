@@ -22,8 +22,8 @@ from typing import Any
 from . import Orientation
 from .camera_profile import EYE_ROLES
 from .experimental import EyeFeature
+from .live_gaze import EyeObservation
 from .samples import ClockDomain, SourceKind, Timestamp
-from .tracking import EyeObservation
 
 log = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ class FeatureRecorder:
     def __enter__(self) -> FeatureRecorder:
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
         self.close()
 
     # Called with the lock held.

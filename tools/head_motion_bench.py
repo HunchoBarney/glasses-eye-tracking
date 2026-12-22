@@ -19,7 +19,8 @@ from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.head_motion import HeadMotion
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image, tags
-from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
+from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.tracking import CalibrationSession
 
 
 DISPLAY = Display("main", 0, 0, 2560, 1440, True)
@@ -210,7 +211,7 @@ def trial(case, count, seed, *, scene_hz=30, rim_errors=None):
         locked = observe(tracker, motion, frame, now)
         for i, estimator in ((1, session), (0, baseline)):
             sample = estimator.estimate(pair, now)
-            dots[i].update(now.value_ns, estimator.eye_estimates)
+            dots[i].update(now.value_ns, estimator.gaze.eyes)
             hold = (motion.problem or "Waiting for the screen.") if i and not motion.current(now) else None
             view = dots[i].render(now.value_ns, hold=hold)
             if not n:

@@ -106,6 +106,23 @@ Unexpected errors also go to a small log on this PC, `errors.log`. It holds no p
 
 The app follows the look of the Nothing Headphone (1) page in Nothing's own app: black or off-white surfaces, stacked rounded groups, one red signal colour and a dot-matrix wordmark. Dark is the default; Light and System are in General. All drawings are original. Colour is never the only sign of a problem, and every message says what to do next.
 
+## Who does what in the engine
+
+The engine is the part of the Python package without windows. Each part has one job:
+
+| Part | Job |
+|---|---|
+| `TrackingRuntime` | Runs the threads: one reads each eye camera, one turns pupils into gaze |
+| `CalibrationSession` | Guides one screen fit from the first dot to live gaze |
+| `Hold` | The pictures collected on one dot, and whether they are good enough |
+| `LiveGaze` | One gaze point from each new pair of pupils, or the reason there is none |
+| `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
+| `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
+| `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
+| `AppController` | The one object the windows talk to. It passes each request to the right part |
+
+One lock guards everything the threads share. [shared_tracking.py](bindings/python/eyetrack_sdk/shared_tracking.py) lists what that is and who may change it. Nothing may wait for a disk, a camera or a window while holding it, because the eyes would not be followed meanwhile.
+
 ## What is not proven
 
 - Accuracy on a real wearer has not been measured. Simulation shows how the software behaves, not how well it sees.

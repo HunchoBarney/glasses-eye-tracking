@@ -20,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
 
 from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
-from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
+from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.tracking import CalibrationSession
 
 
 WIDTH, HEIGHT = 2560, 1440
@@ -75,10 +76,10 @@ def trial(case, hz, seed):
                       or (case == "blink" and t > .5 and ns % 400_000_000 < 150_000_000))
             pair.append(None if absent else EyeObservation(frame, stamp, SourceKind.SIMULATED, point, .9))
         sample = session.estimate(pair, stamp)
-        dot.update(ns, session.eye_estimates)
+        dot.update(ns, session.gaze.eyes)
         view = dot.render(ns)
         if t >= 1.3:
-            points = (session.unfiltered_point, (sample.x, sample.y) if sample.valid else None, view.point)
+            points = (session.gaze.unfiltered_point, (sample.x, sample.y) if sample.valid else None, view.point)
             yield t, (x, y), sample.valid, [
                 (p[0]*WIDTH, p[1]*HEIGHT) if p is not None else None for p in points]
 

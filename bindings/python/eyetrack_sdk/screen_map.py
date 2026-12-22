@@ -2,6 +2,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .experimental import CalibrationModel, ExperimentalApi
+
+Point = tuple[float, float]
 
 # A larger disagreement between the fitted dots means the wearer moved or looked away.
 MAX_TRAINING_RMS = 0.05
@@ -17,7 +24,7 @@ class AffineMap:
     # How far past the fitted range, in half-ranges, a pupil may be before the map is a guess.
     MAX_REACH = 1.5
 
-    def __init__(self, points):
+    def __init__(self, points: Sequence[tuple[float, float, float, float]]):
         """points: rows of pupil x, pupil y, screen x, screen y, all from 0 to 1."""
         if len(points) < self.MIN_POINTS or any(
             len(row) != 4 or not all(math.isfinite(v) and 0 <= v <= 1 for v in row)
@@ -35,10 +42,10 @@ class AffineMap:
         self.training_rms = math.sqrt(sum(
             math.dist(self.predict(x, y), (tx, ty)) ** 2 for x, y, tx, ty in points) / len(points))
 
-    def _terms(self, x, y):
+    def _terms(self, x: float, y: float) -> tuple[float, float, float]:
         return 1.0, (x - self.center[0]) / self.scale[0], (y - self.center[1]) / self.scale[1]
 
-    def predict(self, x, y):
+    def predict(self, x: float, y: float) -> Point | None:
         if not all(math.isfinite(value) for value in (x, y)):
             return None
         terms = self._terms(x, y)
@@ -48,7 +55,7 @@ class AffineMap:
         return point if all(math.isfinite(value) for value in point) else None
 
 
-def _least_squares(rows):
+def _least_squares(rows: list[list[float]]) -> list[tuple[float, ...]]:
     """Solve three terms for each of two right-hand sides, by Householder QR. Changes rows."""
     diagonals = []
     for column in range(3):
@@ -76,7 +83,8 @@ def _least_squares(rows):
     return solutions
 
 
-def fit_eye_maps(api, mode, training):
+def fit_eye_maps(api: ExperimentalApi | None, mode: str,
+                 training: Sequence[tuple[tuple[float, ...], Point]]) -> tuple[AffineMap | CalibrationModel, ...]:
     """The right eye's map and the left eye's. Each training row pairs
     (right x, right y, left x, left y) with the dot the eyes were on.
     Raises ValueError or SdkError when the rows cannot support a map."""

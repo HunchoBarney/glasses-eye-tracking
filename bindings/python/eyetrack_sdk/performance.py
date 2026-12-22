@@ -10,14 +10,14 @@ class RateMeter:
     def __init__(self):
         self.times, self.total = deque(maxlen=1024), 0
 
-    def mark(self, now):
+    def mark(self, now: float) -> None:
         if not math.isfinite(now) or (self.times and now < self.times[-1]):
             raise ValueError("Rate observations must use an ordered finite clock")
         self.times.append(now)
         self.total += 1
         self.rate(now)
 
-    def rate(self, now):
+    def rate(self, now: float) -> float:
         while self.times and self.times[0] < now - 2:
             self.times.popleft()
         if len(self.times) < 2 or self.times[-1] <= self.times[0]:

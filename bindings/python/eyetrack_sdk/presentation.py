@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import math
 import threading
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .desktop import Pixel, Point
+    from .fit_screens import FitSurface
 
 
 class ReferencePresenter:
@@ -16,7 +22,7 @@ class ReferencePresenter:
     RADIUS, WIDE_RADIUS = 14, 26
     LABELS = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
 
-    def __init__(self, root, marker):
+    def __init__(self, root: object, marker: object):
         self.root, self.marker = root, marker
         self.presented_token = None
         self.animation = None
@@ -24,17 +30,18 @@ class ReferencePresenter:
         self._unpainted_since = None
         self._owner = threading.get_ident()
 
-    def _check_owner(self):
+    def _check_owner(self) -> None:
         if threading.get_ident() != self._owner:
             raise RuntimeError("Reference presentation must run on its desktop UI thread")
 
-    def clear(self):
+    def clear(self) -> None:
         self._check_owner()
         self.marker.hide()
         self.presented_token = self.animation = self.position = None
         self._unpainted_since = None
 
-    def show(self, target, collection, display, wall_now, acknowledge):
+    def show(self, target: Point | None, collection: dict, display: FitSurface | None, wall_now: float,
+             acknowledge: Callable[[tuple], None]) -> None:
         self._check_owner()
         if target is None or display is None or collection["phase"] == "paused":
             self.marker.hide()
@@ -58,7 +65,7 @@ class ReferencePresenter:
         else:
             self._arrived(collection["token"], painted is not False, wall_now, acknowledge)
 
-    def _travel(self, destination, wall_now):
+    def _travel(self, destination: Pixel, wall_now: float) -> tuple[Point, bool]:
         """Where the marker is on its way to the dot, and whether it still moves."""
         if destination != self.position:
             self.animation = (self.position or destination, destination, wall_now)
@@ -73,7 +80,7 @@ class ReferencePresenter:
         eased = fraction * fraction * (3 - 2 * fraction)
         return tuple(a + (b - a) * eased for a, b in zip(start, destination)), True
 
-    def _radius(self, collection, arriving):
+    def _radius(self, collection: dict, arriving: bool) -> float:
         """The ring closes in on the dot while the eyes settle."""
         phase = collection["phase"]
         if phase == "settle":
@@ -82,7 +89,7 @@ class ReferencePresenter:
         wide = arriving or phase in ("presenting", "countdown", "validation_intro")
         return self.WIDE_RADIUS if wide else self.RADIUS
 
-    def _label(self, collection, arriving):
+    def _label(self, collection: dict, arriving: bool) -> str:
         phase = collection["phase"]
         if arriving:
             label = "Follow"
@@ -93,7 +100,7 @@ class ReferencePresenter:
             label = self.LABELS.get(phase, "Look here")
         return "Test · " + label if collection.get("simulated") else label
 
-    def _arrived(self, token, painted, wall_now, acknowledge):
+    def _arrived(self, token: tuple, painted: bool, wall_now: float, acknowledge: Callable[[tuple], None]) -> None:
         """Start the timers for this dot once it is really on the screen."""
         if not painted:
             if self._unpainted_since is None:

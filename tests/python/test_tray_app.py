@@ -153,8 +153,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.wearer = WearerStore(self.data / "wearers").create("Priya Raman")
         AppSettings(self.data / "settings.json").set(wearer=self.wearer.id)
         shell = self.shell(start=False)
-        fingerprint = shell.controller.screens.fingerprint(
-            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode), "all")
+        fingerprint = shell.controller.fit.screens.fingerprint(
+            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode, detector="v9"), "all")
         shell.quit()
         targets = [(x, y) for y in (0.1, 0.5, 0.9) for x in (0.1, 0.5, 0.9)]
         self.wearer.store.save(fingerprint, {
@@ -188,7 +188,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         from unittest.mock import patch
         shell = self.everyday()
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
-        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.assertTrue(pump(lambda: place.called, 2))
         self.assertTrue(shell.controller.has_mapping)
         self.assertTrue(pump(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2),
@@ -259,10 +259,10 @@ class TrayAppSimulationTests(unittest.TestCase):
                 previous = sequence
                 self.assertTrue(pump(lambda: sequence >= previous+3, 1))
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
+                                 abs(shell.controller.output.dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
             self.world.gaze_override = (.65 - 60/620, .5)
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
+                                 abs(shell.controller.output.dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
             self.assertIsNone(shell.pointer_actions.jump())
             self.assertIsNone(shell.pointer_actions.adjust())
@@ -423,13 +423,13 @@ class TrayAppSimulationTests(unittest.TestCase):
         window = shell.open_setup("screen")
         window.flow.screen_phase = "running"
         window.hide()
-        shell.controller.fit_failure = "The replacement failed its checks."
+        shell.controller.fit.failure = "The replacement failed its checks."
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "failed")
         self.assertEqual(window.pages["screen"]["message"].text(), shell.controller.fit_failure)
         self.assertEqual(window.next.text(), "Try again")
         self.assertTrue(shell.has_mapping())
-        shell.controller.fit_failure = None
+        shell.controller.fit.failure = None
         window.flow.screen_phase = "running"
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "passed")
@@ -437,7 +437,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
     def test_failed_session_survives_until_controller_handles_the_replacement(self):
         shell = self.everyday()
-        shell.controller.fit_failure = None
+        shell.controller.fit.failure = None
         self.world.detection = {"left": 1, "right": 1}
         self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
         shell.start_screen_fit()

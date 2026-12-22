@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import TracebackType
 import re
 import sys
 import threading
@@ -112,12 +113,12 @@ def _log_uncaught_exceptions() -> None:
     """pythonw has no console, so without this an uncaught exception leaves no trace."""
     previous_hook, previous_thread_hook = sys.excepthook, threading.excepthook
 
-    def uncaught(kind, error, trace) -> None:
+    def uncaught(kind: type[BaseException], error: BaseException, trace: TracebackType | None) -> None:
         if issubclass(kind, Exception):
             logger.error("Uncaught exception", exc_info=(kind, error, trace))
         previous_hook(kind, error, trace)
 
-    def uncaught_in_thread(args) -> None:
+    def uncaught_in_thread(args: threading.ExceptHookArgs) -> None:
         if args.exc_value is not None and issubclass(args.exc_type, Exception):
             name = args.thread.name if args.thread else "unknown"
             logger.error("Uncaught exception in thread %s", name,

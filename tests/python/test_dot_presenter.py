@@ -5,7 +5,8 @@ from eyetrack_sdk import PixelFormat
 from eyetrack_sdk.desktop import Display, clamp_to_displays, display_pixel, virtual_pixel
 from eyetrack_sdk.dot_presenter import DotPresenter, EyePresence, correlation, thumbnail
 from eyetrack_sdk.samples import ClockDomain, InvalidReason, SourceKind, Timestamp
-from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
+from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.tracking import CalibrationSession
 
 MS = 1_000_000
 
@@ -264,8 +265,8 @@ class SessionEstimateTests(unittest.TestCase):
         sample = self.session.estimate(pair, now)
         self.assertFalse(sample.valid)
         self.assertEqual(sample.invalid_reason, InvalidReason.LOW_CONFIDENCE)
-        self.assertEqual(set(self.session.eye_estimates), {0, 1})
-        right, quality, time_ns = self.session.eye_estimates[0]
+        self.assertEqual(set(self.session.gaze.eyes), {0, 1})
+        right, quality, time_ns = self.session.gaze.eyes[0]
         self.assertAlmostEqual(right[0], 0.8, places=6)
         self.assertEqual((quality, time_ns), (0.9, now.value_ns))
 
@@ -273,7 +274,7 @@ class SessionEstimateTests(unittest.TestCase):
         _, now = self.pair((0.5, 0.5), (0.5, 0.5))
         sample = self.session.estimate((None, None), now)
         self.assertFalse(sample.valid)
-        self.assertEqual(self.session.eye_estimates, {})
+        self.assertEqual(self.session.gaze.eyes, {})
 
 
 def synthetic_frame(width=160, height=120, *, eye=(80, 60), closed=False, scene=None):

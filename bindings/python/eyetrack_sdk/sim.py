@@ -13,15 +13,24 @@ import random
 import threading
 import time
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from . import Orientation, PixelFormat
 from .camera_settings import EYE_ROLES
 from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
+from .live_gaze import EyeObservation, Point
 from .samples import ClockDomain, SourceKind, Timestamp
 from .screen_map import AffineMap
-from .tracking import CalibrationSession, EyeObservation
+from .shared_tracking import SharedTracking
+from .tracking import CalibrationSession
+
+if TYPE_CHECKING:
+    from .camera_profile import CameraConfig
+    from .onboarding import SetupFlow
+
+Shift = tuple[int, int]  # How far an arm has moved an eye camera, in pixels.
 
 W, H = 320, 240
 EYE_DEVICES = (r"USB\VID_32E4&PID_9230&MI_00\7&1A2B3C&0&0000", r"USB\VID_32E4&PID_9230&MI_00\7&4D5E6F&0&0002")
@@ -30,22 +39,22 @@ OBSBOT_DEVICE = r"USB\VID_3564&PID_FEF8&MI_00\7&AABBCC&0&0000"
 UPRIGHT = {"right": Orientation.IDENTITY, "left": Orientation.ROTATE_180}
 
 
-def now_ts():
+def now_ts() -> Timestamp:
     return Timestamp(time.monotonic_ns(), 7, ClockDomain.HOST_MONOTONIC, True)
 
 
-def _opening(t):
+def _opening(t: float) -> float:
     return max(0.0, math.sin(math.pi * t)) ** 0.85
 
 
 class _EyeArt:
     """Drawn upright eye images for one physical eye, cached per camera pose."""
 
-    def __init__(self, side):
+    def __init__(self, side: str):
         self.side = side
         self._bases = {}
 
-    def base(self, shift, closed):
+    def base(self, shift: Shift, closed: bool) -> tuple[bytes, list[tuple[int, int] | None]]:
         key = (shift, closed)
         if key in self._bases:
             return self._bases[key]
@@ -100,7 +109,7 @@ class _EyeArt:
         self._bases[key] = (bytes(data), spans)
         return self._bases[key]
 
-    def frame(self, shift, closed, pupil):
+    def frame(self, shift: Shift, closed: bool, pupil: Point | None) -> bytes:
         base, spans = self.base(shift, closed)
         data = bytearray(base)
         if closed or pupil is None:
@@ -124,7 +133,7 @@ class _EyeArt:
                     data[(y * W + a) * 3:(y * W + b) * 3] = b"\xfa" * ((b - a) * 3)
         return bytes(data)
 
-    def pupil_visible(self, shift, pupil):
+    def pupil_visible(self, shift: Shift, pupil: Point) -> bool:
         _, spans = self.base(shift, False)
         x, y = int(pupil[0]), int(pupil[1] + 6)
         return 0 <= y < H and spans[y] is not None and spans[y][0] <= x < spans[y][1]
@@ -136,10 +145,10 @@ class SimPointer:
     def __init__(self):
         self.position = (0, 0)
 
-    def get(self):
+    def get(self) -> tuple[int, int]:
         return self.position
 
-    def set(self, point):
+    def set(self, point: tuple[int, int]) -> bool:
         self.position = tuple(point)
         return True
 
@@ -148,7 +157,7 @@ class SimWorld:
     """The simulated wearer and glasses. Fields are plain so a script or the
     autopilot can change them while the runtime runs."""
 
-    def __init__(self, *, seed=7, left_device=0, displays=1):
+    def __init__(self, *, seed: int = 7, left_device: int = 0, displays: int = 1):
         self.random = random.Random(seed)
         self.left_device = EYE_DEVICES[left_device]
         self.devices = {EYE_DEVICES[left_device]: "left", EYE_DEVICES[1 - left_device]: "right"}
@@ -165,7 +174,7 @@ class SimWorld:
         self.displays = displays
         self.events = []
 
-    def cameras(self):
+    def cameras(self) -> tuple[CameraInfo, ...]:
         if not self.plugged:
             return (CameraInfo(OBSBOT_DEVICE, "OBSBOT Tiny 2", 1),)
         return (CameraInfo(OBSBOT_DEVICE, "OBSBOT Tiny 2", 1),
@@ -173,10 +182,10 @@ class SimWorld:
                 CameraInfo(EYE_DEVICES[1], "USB2.0 Camera", 1),
                 CameraInfo(SCENE_DEVICE, "HD USB Camera", 1))
 
-    def connection(self, config):
+    def connection(self, config: CameraConfig) -> str | None:
         return "sim-" + config.device_instance_id[-4:] if self.plugged else None
 
-    def gaze(self, now, target=None):
+    def gaze(self, now: float, target: Point | None = None) -> Point:
         if self.gaze_override is not None:
             return self.gaze_override
         if target is not None:
@@ -189,11 +198,11 @@ class SimWorld:
         column, line = step % 9, (step // 9) % 7
         return (0.24 + 0.065 * column, 0.3 + 0.07 * line)
 
-    def pupil(self, side, gaze):
+    def pupil(self, side: str, gaze: Point) -> Point:
         ox, oy = self.arm[side]
         return (160 + ox - 120 * (gaze[0] - 0.5), 120 + oy + 70 * (gaze[1] - 0.5))
 
-    def autopilot(self, flow, now):
+    def autopilot(self, flow: SetupFlow | None, now: float) -> None:
         """Plays the wearer during setup: winks when asked, fixes the left arm
         a few seconds into the fit check, then looks around the screen."""
         if flow is None:
@@ -216,26 +225,20 @@ class SimWorld:
             self.look_around_since = None
 
 
-class SimRuntime:
+class SimRuntime(SharedTracking):
     """Stands in for TrackingRuntime with the same attributes the controller
     and shell read. Calibration runs the real CalibrationSession."""
     STARTUP_S = 0.6
     SEED_S = 0.3
 
-    def __init__(self, world, profile, *, eye_mode="detail", assignment_confirmed=True,
-                 camera_connections=None, fit_api=None):
+    def __init__(self, world: SimWorld, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
+                 assignment_confirmed: bool = True, camera_connections: dict[str, str | None] | None = None,
+                 fit_api: Any = None):
+        super().__init__(CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED),
+                         SimpleNamespace(now=now_ts, cameras=world.cameras), SimpleNamespace(clear=lambda: None),
+                         assignment_confirmed=assignment_confirmed)
         self.world, self.profile, self.eye_mode = world, profile, eye_mode
-        self.assignment_confirmed = assignment_confirmed
         self.camera_connections = camera_connections or {}
-        self.lock = threading.RLock()
-        self.stop_event, self.input_event = threading.Event(), threading.Event()
-        self.ready, self.fault = False, None
-        self.generation = 1
-        self.previews, self.observations, self.selected_regions = {}, {}, set()
-        self.session = CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED)
-        self.capture_api = SimpleNamespace(now=now_ts, cameras=world.cameras)
-        self.scene_worker = None
-        self.dot = SimpleNamespace(clear=lambda: None)
         self.thread = None
         self._sequence = 0
         self._marks = {role: [] for role in EYE_ROLES}
@@ -244,14 +247,14 @@ class SimRuntime:
         self._started_ns = None
         self.configs = {config.role: config for config in profile}
 
-    def physical(self, role):
+    def physical(self, role: str) -> str | None:
         return self.world.devices.get(self.configs[role].device_instance_id)
 
-    def start(self):
+    def start(self) -> None:
         self.thread = threading.Thread(target=self._run, name="eyetrack-sim", daemon=True)
         self.thread.start()
 
-    def _run(self):
+    def _run(self) -> None:
         started = time.monotonic()
         while not self.stop_event.is_set():
             elapsed = time.monotonic() - started
@@ -273,7 +276,7 @@ class SimRuntime:
             self._frame(target)
             time.sleep(1 / 30)
 
-    def _frame(self, target):
+    def _frame(self, target: Point | None) -> None:
         now = now_ts()
         self._sequence += 1
         gaze = self.world.gaze(time.monotonic(), target)
@@ -315,7 +318,7 @@ class SimRuntime:
             self.session.estimate(pair, now_ts())
         self.input_event.set()
 
-    def close(self):
+    def close(self) -> None:
         self.stop_event.set()
         if self.scene_worker is not None:
             self.scene_worker.close()
@@ -324,7 +327,7 @@ class SimRuntime:
         with self.lock:
             self.ready = False
 
-    def stream_fault(self, now_ns):
+    def stream_fault(self, now_ns: int) -> Fault | None:
         with self.lock:
             if not self.ready or self._started_ns is None:
                 return None
@@ -334,38 +337,35 @@ class SimRuntime:
             return Fault(FaultCode.STREAM_STALE,
                          "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
 
-    def glasses_off(self, now_ns):
+    def glasses_off(self, now_ns: int) -> bool:
         with self.lock:
             if not self.ready or self._started_ns is None or self.stream_fault(now_ns):
                 return False
             return all(now_ns - self._last_eye.get(role, self._started_ns) >= 2_000_000_000
                        for role in EYE_ROLES)
 
-    def check_camera_connections(self):
+    def check_camera_connections(self) -> None:
         pass
 
-    def camera_views_ready(self):
+    def camera_views_ready(self) -> bool:
         with self.lock:
             return self.ready and not self.fault and set(EYE_ROLES) <= set(self.previews)
 
-    def confirm_camera_assignment(self):
+    def confirm_camera_assignment(self) -> None:
         with self.lock:
             if not self.camera_views_ready():
                 raise ValueError("Wait for fresh images from both eye cameras before confirming their sides.")
             self.assignment_confirmed = True
 
-    def set_region(self, role, x, y, width, height):
+    def set_region(self, role: str, x: float, y: float, width: int, height: int) -> None:
         with self.lock:
             self.generation += 1
             self.selected_regions.add(role)
             if self.session.stage != "live":
                 self.session.reset("Pupil lock updated.")
 
-    def cancel_calibration(self, message="Calibration cancelled. Eye tracking is still running."):
-        with self.lock:
-            self.session.reset(message)
-
-    def calibrate(self, width, height, *, mode="quick", require_presentation=False, targets=None):
+    def calibrate(self, width: int, height: int, *, mode: str = "quick", require_presentation: bool = False,
+                  targets: tuple | None = None) -> bool:
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
@@ -383,33 +383,14 @@ class SimRuntime:
                                    require_presentation=require_presentation, targets=targets)
             return True
 
-    def export_calibration(self):
+    def export_calibration(self) -> dict | None:
         with self.lock:
-            mapping = self.session.export()
+            mapping = super().export_calibration()
             if mapping is not None and self.session.api is not None and not hasattr(self.session.api, "detect"):
                 mapping["mode"] = "quick"
             return mapping
 
-    def restore_calibration(self, mapping):
-        with self.lock:
-            if not self.ready or not self.assignment_confirmed or self.session.stage != "align":
-                return False
-            return self.session.restore(mapping)
-
-    def present_target(self, token):
-        with self.lock:
-            self.session.present_target(token, now_ts().value_ns)
-
-    def retry_target(self):
-        with self.lock:
-            self.session.resume()
-
-    def snapshot(self):
-        with self.lock:
-            return (self.session.stage, self.session.target, self.session.message, self.session.metrics,
-                    dict(self.previews), self.fault, self.session.collection(now_ts().value_ns))
-
-    def performance_snapshot(self):
+    def performance_snapshot(self) -> dict[str, dict]:
         result = {}
         with self.lock:
             for role in EYE_ROLES:

@@ -29,7 +29,7 @@ DASHES = 8
 MIN_HALO, MAX_HALO = 16.0, 160.0
 
 
-def size_for(halo, scale=1.0):
+def size_for(halo: float, scale: float = 1.0) -> int:
     """Even window size that holds the halo, the ring, its pointer and a label."""
     reach = max(halo + 2.0, 17.0 * scale, 26.0)
     return 2 * math.ceil(reach + 1)

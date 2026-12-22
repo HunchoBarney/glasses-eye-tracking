@@ -25,14 +25,13 @@ from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS, CameraRole, SourceKind, 
 
 # screen_pose is imported where it is used: it loads OpenCV, which only a started preview needs.
 if TYPE_CHECKING:
-    from .runtime import TrackingRuntime
+    from .live_gaze import EyeObservation, Look
     from .screen_pose import GrayImage, Quad
-    from .tracking import EyeObservation
+    from .shared_tracking import SharedTracking
 
 log = logging.getLogger(__name__)
 
 Point = tuple[float, float]
-Prediction = tuple[Point, Timestamp, float]  # Where one eye looks, when it was seen, and its quality.
 
 CAMERA_PROBLEM = "Front camera unavailable. Check its cable and try again."
 INTERNAL_PROBLEM = "Head movement stopped unexpectedly. Try again or use eyes only."
@@ -123,23 +122,22 @@ class ScenePoses:
         """
         if not self._poses or not _same_clock(self.newest, moment):
             return None
-        before = after = None
-        for stamp, quad in self._poses:
-            if now.value_ns - stamp.value_ns > MAX_POSE_AGE_NS:
-                continue
-            if stamp.value_ns == moment.value_ns:
-                return quad, stamp
-            if stamp.value_ns > moment.value_ns:
-                after = stamp, quad
-                break
-            before = stamp, quad
+        recent = [pose for pose in self._poses if now.value_ns - pose[0].value_ns <= MAX_POSE_AGE_NS]
+        before = next((pose for pose in reversed(recent) if pose[0].value_ns <= moment.value_ns), None)
+        after = next((pose for pose in recent if pose[0].value_ns >= moment.value_ns), None)
         if before and after and after[0].value_ns - before[0].value_ns <= 2 * MAX_POSE_SKEW_NS:
-            since, until = moment.value_ns - before[0].value_ns, after[0].value_ns - moment.value_ns
-            return (before[1] * until + after[1] * since) / (since + until), before[0]
-        for stand_in in (after, before):
-            if stand_in and abs(stand_in[0].value_ns - moment.value_ns) <= MAX_POSE_SKEW_NS:
-                return stand_in[1], stand_in[0]
+            return self._between(before, after, moment), before[0]
+        for neighbour in (after, before):
+            if neighbour and abs(neighbour[0].value_ns - moment.value_ns) <= MAX_POSE_SKEW_NS:
+                return neighbour[1], neighbour[0]
         return None
+
+    @staticmethod
+    def _between(before: tuple[Timestamp, Quad], after: tuple[Timestamp, Quad], moment: Timestamp) -> Quad:
+        if before is after:  # This image was taken at that very moment.
+            return before[1]
+        since, until = moment.value_ns - before[0].value_ns, after[0].value_ns - moment.value_ns
+        return (before[1] * until + after[1] * since) / (since + until)
 
 
 class HeadMotion:
@@ -152,6 +150,7 @@ class HeadMotion:
         self.display = next(d for d in displays if d.primary)
         self.offset = offset
         self.saved = saved
+        self.fit_id: int | None = None  # The fit it was started on.
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         self.tags: tuple[bytes, ...] | None = None  # Code images for the alignment screen.
@@ -182,7 +181,7 @@ class HeadMotion:
     def target(self) -> Point:
         return self.CHECKS[self.index]
 
-    def start(self, runtime: TrackingRuntime, config: CameraConfig) -> None:
+    def start(self, runtime: SharedTracking, config: CameraConfig) -> None:
         self.thread = threading.Thread(target=self._run, args=(runtime, config),
                                        name="eyetrack-screen", daemon=True)
         self.thread.start()
@@ -194,7 +193,7 @@ class HeadMotion:
 
     # The worker thread.
 
-    def _run(self, runtime: TrackingRuntime, config: CameraConfig) -> None:
+    def _run(self, runtime: SharedTracking, config: CameraConfig) -> None:
         try:
             self._follow_screen(runtime, config)
         except Exception as error:
@@ -215,7 +214,7 @@ class HeadMotion:
         self.poses.clear()
         self.stop.set()
 
-    def _follow_screen(self, runtime: TrackingRuntime, config: CameraConfig) -> None:
+    def _follow_screen(self, runtime: SharedTracking, config: CameraConfig) -> None:
         from .screen_pose import ScreenTracker, tags
         tracker = ScreenTracker()
         images = tuple(image.tobytes() for image in tags())
@@ -225,7 +224,7 @@ class HeadMotion:
         with self._capture(runtime, config) as capture:
             self._read_images(runtime, config, capture, tracker)
 
-    def _read_images(self, runtime: TrackingRuntime, config: CameraConfig, capture: CameraCapture,
+    def _read_images(self, runtime: SharedTracking, config: CameraConfig, capture: CameraCapture,
                      tracker: ScreenTracker) -> None:
         silent_after = time.monotonic() + FIRST_IMAGE_S
         while not self.stop.is_set() and not runtime.stop_event.is_set():
@@ -251,7 +250,7 @@ class HeadMotion:
                     runtime.dot.clear()
             runtime.input_event.set()
 
-    def _capture(self, runtime: TrackingRuntime, config: CameraConfig) -> AbstractContextManager:
+    def _capture(self, runtime: SharedTracking, config: CameraConfig) -> AbstractContextManager:
         """The open scene camera, once it is certain to be the rig's and nothing else's."""
         if runtime.session.source_kind != SourceKind.LIVE:
             return nullcontext(runtime.world.scene)
@@ -283,7 +282,7 @@ class HeadMotion:
         except ValueError as error:
             raise SceneCameraError(str(error)) from error
 
-    def _wait_for_image(self, runtime: TrackingRuntime, silent: bool) -> None:
+    def _wait_for_image(self, runtime: SharedTracking, silent: bool) -> None:
         """Let the dot go stale. A silent camera is named but kept open, because it may come back by itself."""
         with runtime.lock:
             if runtime.session.motion is not self or self.ready(runtime.capture_api.now()):
@@ -334,7 +333,7 @@ class HeadMotion:
                 all(eye is not None and eye.timestamp == stamp for eye, stamp in zip(pair, stamps)) and
                 all(self.poses.at(stamp, now) is not None for stamp in stamps))
 
-    def correct(self, predictions: dict[int, Prediction], now: Timestamp) -> dict[int, Prediction] | None:
+    def correct(self, predictions: dict[int, Look], now: Timestamp) -> dict[int, Look] | None:
         """Gaze per eye on the display as it is now, or None with the reason in problem.
 
         Runs on the eye-tracking thread, so an error here must end the preview, not the tracking.
@@ -346,7 +345,7 @@ class HeadMotion:
             self._fail(INTERNAL_PROBLEM)
             return None
 
-    def _correct(self, predictions: dict[int, Prediction], now: Timestamp) -> dict[int, Prediction] | None:
+    def _correct(self, predictions: dict[int, Look], now: Timestamp) -> dict[int, Look] | None:
         self.fresh = False
         self.pending_pair = None
         if self.reference is None or not self.ready(now):
@@ -354,33 +353,40 @@ class HeadMotion:
         if len(predictions) != 2:
             self.problem = "Both eyes are needed for head movement."
             return None
-        stamps = tuple(stamp for _, stamp, _ in predictions.values())
-        points, sources, corrected = [], [], {}
-        for eye, (point, stamp, quality) in predictions.items():
-            match = self.poses.at(stamp, now)
-            if match is None:
-                self.problem = "Hold still while the cameras catch up."
-                self.pending_pair = self.poses.newest.value_ns, stamps
-                return None
-            quad, source = match
-            local = self._on_display_now(point, quad)
-            if local is None:
-                return None
-            points.append(local)
-            sources.append(source)
-            result = virtual_normalized(self.displays, display_pixel(self.display, local))
-            corrected[eye] = result, stamp, quality
-        times = [stamp.value_ns for stamp in stamps]
+        found = self._find_on_display(predictions, now)
+        if found is None:
+            return None
+        points, oldest_pose = found
+        times = [stamp.value_ns for _, stamp, _ in predictions.values()]
         if max(times) - min(times) > MAX_PAIR_GAP_NS or math.dist(*points) > MAX_DISAGREEMENT:
             self.problem = "Eyes disagree. Check the glasses and camera arms."
             return None
         if self.registering:
             self._check_target(points, min(times))
             return None
-        self.sample_pose = min(sources, key=lambda source: source.value_ns)
+        self.sample_pose = oldest_pose
         self.fresh = True
         self.problem = ""
-        return corrected
+        return {eye: (virtual_normalized(self.displays, display_pixel(self.display, point)), stamp, quality)
+                for point, (eye, (_, stamp, quality)) in zip(points, predictions.items())}
+
+    def _find_on_display(self, predictions: dict[int, Look], now: Timestamp) -> tuple[list[Point], Timestamp] | None:
+        """Where each eye looks on the display as it is now, and the oldest scene image that rests on.
+        None, with the reason in problem, as soon as that cannot be said for one eye."""
+        points, sources = [], []
+        for point, stamp, _ in predictions.values():
+            pose = self.poses.at(stamp, now)
+            if pose is None:
+                self.problem = "Hold still while the cameras catch up."
+                self.pending_pair = self.poses.newest.value_ns, tuple(seen for _, seen, _ in predictions.values())
+                return None
+            quad, source = pose
+            local = self._on_display_now(point, quad)
+            if local is None:
+                return None
+            points.append(local)
+            sources.append(source)
+        return points, min(sources, key=lambda source: source.value_ns)
 
     def _on_display_now(self, point: Point, quad: Quad) -> Point | None:
         """Carry one eye's fitted point from the reference display position to the current one."""
