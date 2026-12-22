@@ -62,6 +62,16 @@ class PortableVerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"cv2.*\.venv.*requirements-app.txt"):
                 verifier.check_dependencies("Windows")
 
+    def test_windows_needs_qt_or_the_interface_tests_would_be_skipped_unnoticed(self):
+        def without_qt(module):
+            if module.startswith("PySide6"):
+                raise ImportError("missing")
+
+        with patch.object(verifier.importlib, "import_module", side_effect=without_qt):
+            with self.assertRaisesRegex(RuntimeError, "PySide6.*requirements-app.txt"):
+                verifier.check_dependencies("Windows")
+            verifier.check_dependencies("Darwin")
+
 
 if __name__ == "__main__":
     unittest.main()

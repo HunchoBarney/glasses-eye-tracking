@@ -4,7 +4,7 @@ import ctypes as ct
 import math
 from dataclasses import dataclass
 
-from . import Orientation, PixelFormat, Sdk, _ImageView, _Point
+from . import Orientation, PixelFormat, Sdk, Status, _ImageView, _Point
 from .samples import _integer
 
 _DETECTOR_VERSION = 9
@@ -71,7 +71,7 @@ class CalibrationModel:
         result = _Point()
         status = self._api.sdk._native.et_predict_calibration(
             ct.byref(self._model), _Point(x, y), ct.byref(result))
-        if status == 8:
+        if status == Status.NO_DATA:
             return None
         self._api.sdk._check(status)
         return result.x, result.y

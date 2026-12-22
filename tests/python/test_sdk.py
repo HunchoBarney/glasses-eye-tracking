@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from eyetrack_sdk import (
-    CameraIntrinsics, Feature, Orientation, PixelFormat, Sdk, SdkError,
+    CameraIntrinsics, Feature, Orientation, PixelFormat, Sdk, SdkError, Status,
     load_camera_profile, orient_intrinsics,
 )
 from eyetrack_sdk.camera_settings import CameraSettings
@@ -29,6 +29,14 @@ class NativeBindingTests(unittest.TestCase):
         self.assertTrue(self.sdk.features & Feature.IMAGE_ORIENTATION)
         self.assertTrue(self.sdk.features & Feature.SAMPLE_CONTRACTS)
         self.assertFalse(self.sdk.features & Feature.GAZE_ESTIMATION)
+
+    def test_status_names_match_the_native_library(self):
+        message = self.sdk._native.et_status_message
+        self.assertEqual(message(Status.DEVICE_BUSY), b"Camera is busy")
+        for status in Status:
+            with self.subTest(status=status.name):
+                self.assertNotEqual(message(status), b"Unknown status")
+        self.assertEqual(message(max(Status) + 1), b"Unknown status")
 
     def test_missing_library_is_not_simulated(self):
         with self.assertRaises(FileNotFoundError):

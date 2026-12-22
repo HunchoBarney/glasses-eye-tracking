@@ -57,8 +57,10 @@ def discover_cmake(system: str) -> Path:
 
 
 def check_dependencies(system: str) -> None:
+    # Without Qt the interface tests skip themselves, so Windows would pass unchecked.
+    modules = ("numpy", "cv2", "PySide6.QtWidgets") if system == "Windows" else ("numpy", "cv2")
     try:
-        for module in ("numpy", "cv2"):
+        for module in modules:
             importlib.import_module(module)
     except (ImportError, OSError) as error:
         command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"

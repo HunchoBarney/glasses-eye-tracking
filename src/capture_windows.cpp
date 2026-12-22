@@ -1,11 +1,11 @@
 #include "capture_internal.hpp"
+#include "windows_error.hpp"
 
 #include <initguid.h>
 #include <windows.h>
 #include <cfgmgr32.h>
 #include <devpkey.h>
 #include <mfapi.h>
-#include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
@@ -24,37 +24,6 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr DWORD video_stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 constexpr DWORD all_streams = static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS);
-
-struct NativeError {
-    HRESULT code;
-    et_status status;
-};
-
-et_status status_for(HRESULT code) noexcept {
-    if (code == E_OUTOFMEMORY) {
-        return ET_OUT_OF_MEMORY;
-    }
-    if (code == E_ACCESSDENIED) {
-        return ET_PERMISSION_DENIED;
-    }
-    if (code == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) {
-        return ET_DEVICE_BUSY;
-    }
-    if (code == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED) {
-        return ET_DEVICE_NOT_FOUND;
-    }
-    return ET_PLATFORM_ERROR;
-}
-
-void check(HRESULT result) {
-    if (FAILED(result)) {
-        throw NativeError{result, status_for(result)};
-    }
-}
-
-uint64_t platform_code(HRESULT value) noexcept {
-    return static_cast<uint32_t>(value);
-}
 
 struct Apartment {
     Apartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
