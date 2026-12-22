@@ -293,6 +293,7 @@ class ScreenFit:
         self.take_warning()
         had_screens = bool(self.screens.displays)
         if had_screens and self.usable:
+            self._save_again()  # The other screens may have a saved fit, which then takes the place of this one.
             self._previous = self._remember()
             self._generation = self._cameras.open_runtime.generation
         if self.running:

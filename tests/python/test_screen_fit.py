@@ -340,6 +340,20 @@ class ReplacingAFitTests(rig.ControllerTest):
         self.controller.close()
         self.assertEqual(store.load()[1]["calibration_id"], fit_id)
 
+    def test_an_unsaved_fit_is_tried_once_more_before_another_layout_takes_over(self):
+        self.new_store()
+        self.controller.update_displays((replace(rig.SCREEN, width=1920, height=1080),))
+        self.complete_fit()
+        other_id = self.runtime.session.calibration_id
+        self.controller.update_displays((rig.SCREEN,))
+        with patch("eyetrack_sdk.calibration_store.write_json", side_effect=OSError("disk full")):
+            self.complete_fit()
+        fit_id = self.runtime.session.calibration_id
+        for width, height, expected in ((1920, 1080, other_id), (1200, 700, fit_id)):
+            self.controller.update_displays((replace(rig.SCREEN, width=width, height=height),))
+            self.controller.tick()
+            self.assertEqual(self.runtime.session.calibration_id, expected)
+
     def test_an_unsaved_fit_is_not_written_once_the_glasses_may_have_moved(self):
         store, _ = self.unsaved_fit()
         for _ in range(16):
