@@ -12,6 +12,7 @@ from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.camera_settings import write_json
 from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.tracking import QUICK_TRAIN_TARGETS
 
 
 class SavedFitTests(rig.ControllerTest):
@@ -20,7 +21,7 @@ class SavedFitTests(rig.ControllerTest):
         self.complete_fit()
         document = json.loads(store.path.read_text(encoding="utf-8"))
         self.assertEqual(set(document), {"version", "wearer", "fingerprint", "mapping", "offset"})
-        self.assertEqual(len(document["mapping"]["training"]), len(self.runtime.session.train_targets))
+        self.assertEqual(len(document["mapping"]["training"]), len(QUICK_TRAIN_TARGETS) + 1)
         self.assertLess(store.path.stat().st_size, 20_000)
         text = store.path.read_text(encoding="utf-8")
         for forbidden in ("test-right", "test-left", "preview", "png", "data"):

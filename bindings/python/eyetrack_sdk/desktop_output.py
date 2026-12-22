@@ -161,7 +161,7 @@ class DesktopOutput:
     def _present_suspect(self, runtime: SharedTracking, fit: ScreenFit) -> None:
         """Hold a visibly uncertain dot until the wearer checks the fit."""
         with runtime.lock:
-            disagreeing = runtime.session.quarantined and len(runtime.session.gaze.eyes) == 2
+            disagreeing = runtime.session.phase.doubted and len(runtime.session.gaze.eyes) == 2
         if disagreeing:
             self._present_gaze(runtime, fit)
             return

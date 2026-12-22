@@ -11,6 +11,7 @@ import app_rig as rig
 
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.onboarding import write_profile
+from eyetrack_sdk.tracking import Failed
 from eyetrack_sdk.wearers import WearerStore
 
 try:
@@ -284,7 +285,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         shell.screen_fit.start(shell.controller.fit_scope)
         runtime = shell.controller.runtime
         with runtime.lock:
-            runtime.session.stage, runtime.session.message = "failed", "Declined by validation."
+            runtime.session.phase = Failed("Declined by validation.", None, doubted=False, tests_saved_fit=False)
             self.assertEqual(shell.screen_fit.result(), ("failed", "Declined by validation."))
             self.assertEqual(runtime.session.stage, "failed")
 

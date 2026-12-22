@@ -20,22 +20,22 @@ class RecheckTests(rig.ControllerTest):
         self.assertEqual((plan.targets, plan.check_targets), (10, 5))
         self.assertLess(plan.check_seconds, plan.seconds)
         self.start_fit(scope="main", check=True)
-        self.assertEqual(self.runtime.session.target_number(), (1, 5))
+        self.assertEqual(self.runtime.session.dots.number, (1, 5))
         self.slip = .014
         self.finish_dot()
         session = self.runtime.session
-        self.assertTrue(session.recentered)
+        self.assertTrue(session.phase.recentered)
         self.assertEqual(session.stage, "validate")
-        self.assertTrue(set(session.validation_targets).isdisjoint(t for _, t in session.training))
-        before_checks = list(session.training)
+        self.assertTrue(set(session.dots.checks).isdisjoint(t for _, t in session.phase.fit.training))
+        before_checks, checks = list(session.phase.fit.training), session.phase.checks
         for _ in range(4):
             self.assertFalse(self.controller.has_mapping)
             self.assert_no_gaze_action()
             self.finish_dot()
         self.slip = 0
-        self.assertEqual(session.training, before_checks)
+        self.assertEqual(session.phase.fit.training, before_checks)
         self.assertTrue(self.controller.has_mapping)
-        self.assertEqual([len(dot.eyes) for dot in session.checks.dots], [2] * 4)
+        self.assertEqual([len(dot.eyes) for dot in checks.dots], [2] * 4)
         saved = store.load()[1]
         self.assertTrue(saved["metrics"]["recentered"])
         for old, new in zip(original["training"], saved["training"]):
@@ -45,7 +45,7 @@ class RecheckTests(rig.ControllerTest):
         runtime, restored = self.new_session(store)
         self.assertTrue(restored.has_mapping)
         eyes = eyes_looking_at((.7, .4), self.clock.now(), 1, SourceKind.LIVE, slip=.014)
-        for model, eye in zip(runtime.session.models, eyes, strict=True):
+        for model, eye in zip(runtime.session.phase.fit.maps, eyes, strict=True):
             point = model.predict(*eye.point)
             self.assertAlmostEqual(point[0], .7)
             self.assertAlmostEqual(point[1], .4)
@@ -93,12 +93,12 @@ class RecheckTests(rig.ControllerTest):
         with self.assertRaises(CommandError):
             self.start_fit(scope=self.controller.fit_scope, check=True)
         self.start_fit(scope="main")
-        self.assertEqual(self.runtime.session.target_number(), (1, 10))
+        self.assertEqual(self.runtime.session.dots.number, (1, 10))
 
     def test_displacement_survives_restart_cancel_and_an_independent_recheck(self):
         store, original = self.saved_fit()
         self.start_fit()
-        for _ in range(self.runtime.session.probe_index):
+        for _ in range(self.runtime.session.phase.probe_index):
             self.finish_dot()
         self.wait_for_dot()
         self.slip = 12 / 319
@@ -118,8 +118,8 @@ class RecheckTests(rig.ControllerTest):
             self.assert_no_gaze_action()
             self.start_fit()
             self.finish_dot()
-            self.assertEqual(self.runtime.session.target_number(), (2, 5))
-            self.assertTrue(self.runtime.session.rechecking)
+            self.assertEqual(self.runtime.session.dots.number, (2, 5))
+            self.assertTrue(self.runtime.session.phase.rechecking)
             self.command(self.controller.cancel_screen_fit)
             self.assertTrue(self.controller.fit_suspect)
             self.assert_no_gaze_action()
@@ -151,7 +151,7 @@ class RecheckTests(rig.ControllerTest):
         self.start_fit()
         self.slip = 12 / 319
         self.finish_dot()
-        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+        self.assertEqual(self.runtime.session.dots.number, (2, 10))
         for _ in range(9):
             self.assert_no_gaze_action()
             self.finish_dot()
@@ -181,7 +181,7 @@ class RecheckTests(rig.ControllerTest):
         self.assertIn("missed a check", self.controller.fit_failure)
         self.start_fit()
         self.finish_dot()
-        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+        self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
     def test_repeated_out_of_range_recheck_offers_a_full_fit_instead_of_an_endless_pause(self):
         store, _ = self.saved_fit()
@@ -191,7 +191,7 @@ class RecheckTests(rig.ControllerTest):
         self.start_fit()
         self.finish_dot()
         self.slip = 0.2
-        for _ in range(self.runtime.session.MAX_ATTEMPTS):
+        for _ in range(self.runtime.session.dots.MAX_ATTEMPTS):
             self.wait_for_dot()
             self.hold_still()
         self.slip = 0
@@ -199,7 +199,7 @@ class RecheckTests(rig.ControllerTest):
         self.assert_no_gaze_action()
         self.start_fit()
         self.finish_dot()
-        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+        self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
 
 class SavingDoubtTests(rig.ControllerTest):

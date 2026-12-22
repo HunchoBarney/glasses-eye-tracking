@@ -46,7 +46,7 @@ class ImageTests(RuntimeTest):
         Returns the runtime's generation from before the image, and the tracker."""
         runtime, seen = self.runtime, self.clock.now()
         runtime.set_region("right_eye", 180, 100, 320, 240)
-        runtime.session.stage = "calibrate"
+        runtime.session.start(1200, 700)
         generation, tracker = runtime.generation, fake_tracker()
 
         def process(_image, _now):

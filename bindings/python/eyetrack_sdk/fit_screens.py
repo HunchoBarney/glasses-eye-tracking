@@ -10,15 +10,11 @@ from .camera_profile import EYE_ROLES
 from .camera_settings import device_key
 from .desktop import Display, Pixel, Point, desktop_frame, desktop_targets
 from .errors import CommandError
+from .fit_dots import FitDots
+from .hold import Hold
 from .presentation import ReferencePresenter
 from .pupil_detector import DEFAULT_DETECTOR
-from .tracking import (
-    QUICK_TRAIN_TARGETS,
-    QUICK_VALIDATION_TARGETS,
-    TRAIN_TARGETS,
-    VALIDATION_TARGETS,
-    CalibrationSession,
-)
+from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGETS, VALIDATION_TARGETS
 
 if TYPE_CHECKING:
     from .shared_tracking import SharedTracking
@@ -41,9 +37,8 @@ class FitPlan:
 
 def fit_seconds(targets: int) -> int:
     """Time on the dots without pauses or retries."""
-    session = CalibrationSession
-    waiting = session.START_NS + session.VALIDATION_START_NS
-    showing = targets * (session.SETTLE_NS + session.COLLECT_NS + session.FEEDBACK_NS)
+    waiting = FitDots.START_NS + FitDots.CHECKS_START_NS
+    showing = targets * (FitDots.SETTLE_NS + Hold.DURATION_NS + FitDots.FEEDBACK_NS)
     moving = (targets - 1) * ReferencePresenter.TRANSIT_SECONDS
     return round((waiting + showing) / 1e9 + moving + targets * TARGET_OVERHEAD_SECONDS)
 

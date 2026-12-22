@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .pupil_detector import DEFAULT_DETECTOR
 from .samples import SourceKind, Timestamp
-from .tracking import CalibrationSession, FitProgress, Targets, TargetToken
 
 if TYPE_CHECKING:
     from .app_state import StreamRow
@@ -25,12 +24,14 @@ if TYPE_CHECKING:
     from .capture import CapturedFrame
     from .errors import Fault
     from .experimental import EyeFeature
+    from .fit_dots import TargetToken
     from .gaze_dot import GazeDotModel
     from .head_motion import HeadMotion
     from .live_gaze import EyeObservation, EyePair
     from .native import Orientation
     from .pupil_tracking import Roi
     from .sim import SimWorld
+    from .tracking import CalibrationSession, FitProgress, Live, Targets
 
     # One eye's last image: the pupil in it, how to turn it upright, the region searched, and the tracker's state.
     Preview = tuple[CapturedFrame, EyeFeature, Orientation, Roi, str, str | None]
@@ -42,7 +43,6 @@ class FitView(NamedTuple):
     message: str
     calibration_id: int
     suspect: bool
-    size: tuple[int, int]
     sequence: int
     checking: bool
     """The fit is an earlier one being tested, not a new one."""
@@ -88,8 +88,7 @@ class SharedTracking:
         with self.lock:
             session = self.session
             return FitView(session.stage, session.message, session.calibration_id, session.mapping_suspect,
-                           (session.width, session.height), session.gaze.sequence,
-                           session.rechecking or session.check_only)
+                           session.gaze.sequence, session.phase.tests_saved_fit)
 
     @property
     def simulated(self) -> bool:
@@ -122,44 +121,37 @@ class SharedTracking:
         with self.lock:
             return self.session.export()
 
-    def read_fit(self, mapping: dict[str, Any]) -> CalibrationSession | None:
-        """A session that runs a saved fit, apart from the one in use. None when the fit is not good enough."""
-        session = CalibrationSession(self.session.api, source_kind=self.session.source_kind,
-                                     space_id=self.session.space_id)
-        return session if session.restore(mapping) else None
+    def read_fit(self, mapping: dict[str, Any]) -> Live | None:
+        """A saved fit, ready for use. None when it is not good enough."""
+        return self.session.read(mapping)
 
     # What the app may change.
 
     def take_fit_warning(self) -> bool:
         """Whether the glasses may have moved since the last call. If so, the fit in use stops giving gaze."""
         with self.lock:
-            session = self.session
-            if not session.fit_warning_pending:
-                return False
-            session.fit_warning_pending = False
-            if session.stage == "live":
-                session.quarantined = True
-                session.set_motion(None)
-            return True
+            return self.session.take_fit_warning()
 
-    def replace_fit(self, replacement: CalibrationSession, expected: FitView, generation: int) -> bool:
+    def replace_fit(self, replacement: Live, expected: FitView, generation: int) -> bool:
         """Change to another fit. False when the one it should replace is no longer in use or in doubt."""
         with self.lock:
             fit = self.fit
             if (not self.trusted or not fit.usable or self.session.motion is not None or
                     fit.calibration_id != expected.calibration_id or generation != self.generation):
                 return False
-            replacement.gaze.sequence, replacement.run_id = self.session.gaze.sequence, self.session.run_id + 1
-            self.session = replacement
+            self.session.use(replacement)
             self.dot.clear()
             return True
 
     def restore_calibration(self, mapping: dict[str, Any]) -> bool:
         """Install a saved mapping once the eye sides are confirmed."""
         with self.lock:
-            if (not self.ready or not self.assignment_confirmed or self.session.stage != "align" or
-                    not self.session.restore(mapping)):
+            if not self.ready or not self.assignment_confirmed or self.session.stage != "align":
                 return False
+            fit = self.session.read(mapping)
+            if fit is None:
+                return False
+            self.session.use(fit)
             self.dot.clear()
         self.input_event.set()
         return True

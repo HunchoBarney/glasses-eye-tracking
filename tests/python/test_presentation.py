@@ -5,27 +5,29 @@ from unittest.mock import Mock
 import controller_rig as rig
 from clocks import MS, STUCK_S
 
+from eyetrack_sdk.fit_dots import Settling, Showing
+
 
 class ReferencePresenterTests(rig.ControllerTest):
     def test_marker_acknowledgement_is_deferred_and_repeated_for_a_retry(self):
         self.start_fit()
         session = self.runtime.session
-        self.assertIsNone(session.presented_token)
+        self.assertIsInstance(session.dots.step, Showing)
         self.assertEqual(len(self.idle), 1)
         self.acknowledge()
-        self.assertEqual(session.presented_token, session.target_token)
+        self.assertIsInstance(session.dots.step, Settling)
         self.controller.tick()
         self.assertEqual(self.idle, [])
-        old_token = session.target_token
+        old_token = session.dots.token
         self.runtime.session.pause("Both pupils need fresh, stable tracking.")
         self.controller.tick()
         self.marker.hide.assert_called()
         self.command(self.controller.resume_screen_fit)
-        self.assertNotEqual(session.target_token, old_token)
-        self.assertIsNone(session.presented_token)
+        self.assertNotEqual(session.dots.token, old_token)
+        self.assertIsInstance(session.dots.step, Showing)
         self.assertEqual(len(self.idle), 1)
         self.acknowledge()
-        self.assertEqual(session.presented_token, session.target_token)
+        self.assertIsInstance(session.dots.step, Settling)
 
     def test_moving_marker_is_not_acknowledged_until_it_reaches_the_target(self):
         display = self.controller.displays[0]
@@ -53,27 +55,26 @@ class ReferencePresenterTests(rig.ControllerTest):
 
     def test_cancel_ignores_queued_ack_without_stopping_the_camera_runtime(self):
         self.start_fit()
-        old_token = self.runtime.session.target_token
+        old_token = self.runtime.session.dots.token
         callback = self.idle.pop()
         self.command(self.controller.cancel_screen_fit)
         callback()
         self.assertEqual(self.runtime.session.stage, "align")
-        self.assertIsNone(self.runtime.session.presented_token)
-        self.assertIsNone(self.runtime.session.hold.start)
+        self.assertIsNone(self.runtime.session.dots)
         self.assertFalse(self.runtime.stop_event.is_set())
         self.assertTrue(self.runtime.ready)
         self.marker.hide.assert_called()
         self.start_fit()
-        self.assertNotEqual(self.runtime.session.target_token, old_token)
+        self.assertNotEqual(self.runtime.session.dots.token, old_token)
         callback()
-        self.assertIsNone(self.runtime.session.presented_token)
+        self.assertIsInstance(self.runtime.session.dots.step, Showing)
 
     def test_unpainted_reference_cannot_start_a_hold_or_replace_a_trusted_fit(self):
         store, original = self.saved_fit()
         self.marker.show.return_value = False
         self.start_fit(scope="main")
         self.acknowledge()
-        self.assertIsNone(self.runtime.session.presented_token)
+        self.assertIsInstance(self.runtime.session.dots.step, Showing)
         self.feed(3_100 * MS)
         self.assertIn("marker unavailable", self.controller.fit_failure)
         self.assertTrue(self.controller.has_mapping)
