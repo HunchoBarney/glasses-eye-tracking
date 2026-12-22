@@ -30,7 +30,7 @@ from .. import Feature, Sdk, load_camera_profile
 from ..app_controller import AppController, CommandError
 from ..calibration_store import app_data_dir
 from ..camera_settings import CameraSettings, connection_stamp
-from ..desktop import Display, displays as win32_displays
+from ..desktop import Display, win32_displays
 from ..dot_presenter import DotPresenter
 from ..error_log import start_error_log
 from ..feature_log import FeatureRecorder
@@ -184,7 +184,7 @@ class TrayApp(QObject):
         self.stage = ScreenFitStage(self._cancel_screen_fit, self._resume_screen_fit)
         self.camera_settings = None
         self.controller = AppController(self._make_runtime, reference=ReferencePresenter(_Idle(), self.stage),
-                                        dot_marker=self.overlay, fiducials=None)
+                                        dot_marker=self.overlay)
         self.controller.output_enabled = False
         self._apply_motion()
         wearer = self.current_wearer()
@@ -306,7 +306,7 @@ class TrayApp(QObject):
                 path = path.with_name(f"{path.stem}-{self._feature_sessions}{path.suffix}")
             feature_log = FeatureRecorder(path)
         return TrackingRuntime(self._sdk(), current, eye_mode=settings.eye_mode, assignment_confirmed=confirmed,
-                               eye_only=True, refresh_cameras=settings.check_eye_pair,
+                               refresh_cameras=settings.check_eye_pair,
                                camera_connections=connections,
                                connection_check=lambda: settings.connections(current) == connections,
                                feature_log=feature_log, detector=self.detector)
@@ -324,7 +324,7 @@ class TrayApp(QObject):
     def update_displays(self):
         if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
             try:
-                found = win32_displays(None)
+                found = win32_displays()
             except OSError:
                 logger.warning("Could not list the screens", exc_info=True)
                 return
@@ -1346,7 +1346,7 @@ class TrayApp(QObject):
         scope = self.setup_window.fit_scope if self.setup_window else self.controller.fit_scope
         options = {"check": True} if self.setup_window and self.setup_window.quick_check else {}
         self._fit_cancelled = False
-        self.controller.run("calibrate", world=False, scope=scope, **options)
+        self.controller.run("calibrate", scope=scope, **options)
         try:
             self.stage.open()
         except (ValueError, RuntimeError, OSError):
