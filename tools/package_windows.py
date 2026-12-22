@@ -186,16 +186,18 @@ def smoke_test(folder: Path, scratch: Path) -> None:
                               "QT_PLUGIN_PATH"), str(scratch))
     env = {**os.environ, **isolated, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
 
-    def self_test() -> int:
+    def self_test(**options: bool) -> subprocess.CompletedProcess:
         return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
-                              timeout=SELF_TEST_SECONDS).returncode
+                              timeout=SELF_TEST_SECONDS, **options)
 
-    if self_test() != 0:
-        raise RuntimeError("The packaged app did not pass its self-test")
+    # No output is captured here: like a double-clicked app, it must work without any.
+    if self_test().returncode != 0:
+        errors = self_test(capture_output=True).stderr.decode(errors="replace")
+        raise RuntimeError(f"The packaged app did not pass its self-test:\n{errors}")
     library = folder / "runtime/eyetrack_sdk.dll"
     hidden = library.rename(scratch / library.name)
     try:
-        if self_test() != 1:
+        if self_test().returncode != 1:
             raise RuntimeError("Missing SDK did not trigger recovery")
     finally:
         hidden.rename(library)
@@ -227,7 +229,4 @@ def package(output: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="A new .zip path")
-    try:
-        package(parser.parse_args().output.resolve())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"package_windows: {error}\n")
+    package(parser.parse_args().output.resolve())

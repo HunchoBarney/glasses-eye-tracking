@@ -1,3 +1,4 @@
+"""Build the C++ library, run every test, then build a small program against the installed package."""
 from __future__ import annotations
 
 import argparse
@@ -95,7 +96,7 @@ def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build, test, install, and consume the SDK without installing tools.")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("Debug", "Release"), default="Release")
     parser.add_argument("--compiler", choices=("auto", "msvc", "clangcl"), default="auto")
     args = parser.parse_args()

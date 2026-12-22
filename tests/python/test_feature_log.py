@@ -315,6 +315,8 @@ class ReplayToolTests(Base):
         self.assertIn("right_eye: 6 frames", summary)
         self.assertIn("66.7% valid", summary)
         self.assertIn("no_current_pupil x2", summary)
+        self.assertIn("gaps without a pupil: 2, median 1 frames, longest 1 frames", summary)
+        self.assertIn("time to find it again: median 400 ms, longest 400 ms", summary)
         listing = run("replay", "--limit", "3").splitlines()
         self.assertEqual(len(listing), 3)
         self.assertIn("no pupil", run("replay"))
