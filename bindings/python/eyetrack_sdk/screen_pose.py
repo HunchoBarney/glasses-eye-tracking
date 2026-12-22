@@ -86,7 +86,7 @@ NO_CODES = "Face the main display so all four codes are visible."
 NO_EDGES = "Need four dark monitor edges against a lighter background."
 AMBIGUOUS_EDGES = "Can't tell the screen edges apart. Make sure all four edges stand out."
 PARTLY_HIDDEN = "Keep the whole monitor in view."
-LOST = "Screen lock lost. Face the main screen and try again."
+LOST = "Lost the screen. Face all four edges and try again."
 
 
 @dataclass(frozen=True)
