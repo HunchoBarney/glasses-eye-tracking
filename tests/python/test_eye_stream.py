@@ -109,6 +109,24 @@ class ImageTests(RuntimeTest):
         self.assertIsNone(input_age_ns(seen, replace(seen, clock_id=seen.clock_id + 1)))
 
 
+class SeedingTests(RuntimeTest):
+    def test_a_pupil_found_in_an_image_that_grew_old_meanwhile_is_not_followed(self):
+        runtime = self.runtime
+        for search_ms, found in ((150, []), (20, ["right_eye"])):
+            with self.subTest(search_ms=search_ms):
+                run_eye_loop(runtime, [eye_image(self.clock.now())], fake_tracker())
+                runtime.stop_event.clear()
+                self.pretend_streaming_since(self.clock.ns)
+
+                def detect(*_, search_ms=search_ms):
+                    self.clock.ns += search_ms * MS
+                    return PUPIL
+
+                with patch.object(runtime._seed_detector, "detect", side_effect=detect):
+                    self.assertEqual(runtime.auto_seed_once(), found)
+                self.assertEqual(runtime.selected_regions, set(found))
+
+
 class CameraReportTests(RuntimeTest):
     """What Settings and setup say about a camera."""
 
