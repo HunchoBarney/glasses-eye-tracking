@@ -6,6 +6,8 @@ bookkeeping and registry logic run in tests on any platform.
 from __future__ import annotations
 
 import ctypes as ct
+from pathlib import Path
+import re
 import sys
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
@@ -102,6 +104,13 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "EyeTrack"
 
 
+def command_works(command: str | None) -> bool:
+    """Whether the files a saved start command names are still there, so Windows can run it.
+    Only quoted full paths are checked, which is how EyeTrack writes them."""
+    return bool(command) and all(path.exists() for path in map(Path, re.findall(r'"([^"]+)"', command))
+                                 if path.is_absolute())
+
+
 class StartWithWindows:
     """One value under HKCU Run; nothing machine-wide, no admin rights."""
 
@@ -114,14 +123,15 @@ class StartWithWindows:
     def available(self):
         return self.registry is not None
 
-    def command(self):
+    def command(self) -> str | None:
         if not self.available:
             return None
         try:
             with self.registry.OpenKey(self.registry.HKEY_CURRENT_USER, RUN_KEY) as key:
-                return self.registry.QueryValueEx(key, RUN_VALUE)[0]
+                value = self.registry.QueryValueEx(key, RUN_VALUE)[0]
         except OSError:
             return None
+        return value if isinstance(value, str) else None
 
     def set(self, enabled, command=None):
         if not self.available:

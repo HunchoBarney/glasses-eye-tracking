@@ -31,7 +31,7 @@ from ..desktop import Display, win32_displays
 from ..dot_presenter import DotPresenter
 from ..error_log import start_error_log
 from ..feature_log import FeatureRecorder
-from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOTKEY
+from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOTKEY, command_works
 from ..onboarding import EYE_ROLES, write_profile
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
@@ -620,7 +620,7 @@ class TrayApp(QObject):
         presenter.reset()
 
     def start_at_login(self):
-        return bool(self.login_available() and self.login.command())
+        return self.login_available() and command_works(self.login.command())
 
     def login_available(self):
         return self.login.available and not self._isolated

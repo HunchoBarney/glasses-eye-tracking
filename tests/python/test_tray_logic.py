@@ -8,7 +8,7 @@ from pathlib import Path
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import FaultCode
 from eyetrack_sdk.hotkeys import (DEFAULT_SHORTCUTS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RUN_KEY, RUN_VALUE,
-                                  WM_HOTKEY, GlobalHotkeys, StartWithWindows, parse_shortcut)
+                                  WM_HOTKEY, GlobalHotkeys, StartWithWindows, command_works, parse_shortcut)
 from eyetrack_sdk.status import LOST_AMBER_S, Situation, eye_meters, tray_status
 from eyetrack_sdk.wearers import DEFAULT_SETTINGS, AppSettings, WearerStore
 
@@ -104,6 +104,24 @@ class HotkeyTests(unittest.TestCase):
         login.set(False)
         login.set(False)
         self.assertEqual(registry.values, {})
+
+
+    def test_a_start_command_counts_only_while_its_files_exist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, script = Path(folder) / "pythonw.exe", Path(folder) / "eyetrack.pyw"
+            for path in (runner, script):
+                path.touch()
+            command = f'"{runner}" "{script}"'
+            self.assertTrue(command_works(command))
+            script.unlink()
+            self.assertFalse(command_works(command))
+        self.assertFalse(command_works(None))
+        self.assertTrue(command_works("old launcher"), "a command without full paths cannot be judged")
+
+    def test_a_run_value_that_is_not_text_is_no_command(self):
+        registry = FakeRegistry()
+        registry.values[RUN_KEY, RUN_VALUE] = 7
+        self.assertIsNone(StartWithWindows(registry).command())
 
 
 class WearerAndSettingsTests(unittest.TestCase):

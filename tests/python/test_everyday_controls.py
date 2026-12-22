@@ -135,6 +135,23 @@ class EverydayTests(unittest.TestCase):
         self.assertEqual(again.settings_window.page, "wearers")
         self.assertIsNone(again.controller.runtime)
 
+    def test_start_with_windows_shows_off_once_its_folder_is_gone(self):
+        from test_tray_logic import FakeRegistry
+        from eyetrack_sdk.hotkeys import StartWithWindows
+        from eyetrack_sdk.shell.app import TrayApp
+        login = StartWithWindows(FakeRegistry())
+        gone = self.data / "moved away"
+        login.set(True, f'"{gone / "pythonw.exe"}" "{gone / "tools/eyetrack.pyw"}"')
+        with patch.object(TrayApp, "login_available", return_value=True):
+            shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
+            self.addCleanup(shell.quit)
+            self.assertFalse(shell.settings["start_at_login"])
+            switch = shell.open_settings("general").dynamic["login"]
+            self.assertFalse(switch.isChecked())
+            switch.click()
+            self.assertEqual(login.command(), shell.start_command())
+            self.assertTrue(switch.isChecked())
+
     def test_mode_mismatch_offers_restore_and_refreshes_open_settings(self):
         shell = self.everyday()
         ui = shell.open_settings("cameras")
