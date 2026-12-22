@@ -6,7 +6,10 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
-add_library(eyetrack_sdk SHARED src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp src/pupil.cpp)
+add_library(eyetrack_sdk SHARED
+    src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp
+    src/pupil/image.cpp src/pupil/ellipse.cpp src/pupil/candidates.cpp
+    src/pupil/robust_fit.cpp src/pupil/measure.cpp src/pupil/detector.cpp)
 add_library(eyetrack::sdk ALIAS eyetrack_sdk)
 target_compile_features(eyetrack_sdk PRIVATE cxx_std_20)
 target_compile_definitions(eyetrack_sdk PRIVATE EYETRACK_BUILDING_SDK)
