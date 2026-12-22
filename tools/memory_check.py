@@ -69,8 +69,8 @@ def scene(shell, world, until, started):
     world.gaze_override = (.5, .5)
     settle = time.perf_counter() + .6
     until(lambda: time.perf_counter() > settle and shell.can_point())
-    shell.start_motion()
-    motion = shell.head_motion()
+    shell.head_movement.start()
+    motion = shell.head_movement.current()
     if not motion:
         raise RuntimeError("Preview did not start")
     until(lambda: motion.tags is not None)
@@ -84,14 +84,14 @@ def scene(shell, world, until, started):
         image[190:525, 330:950] = cv2.resize(content, (620, 335))
         return cv2.cvtColor(cv2.flip(image, -1), cv2.COLOR_GRAY2BGR).tobytes()
 
-    shell.alignment.resize(960, 540)
+    shell.head_movement.alignment.resize(960, 540)
     image = QImage(960, 540, QImage.Format.Format_Grayscale8)
-    shell.alignment.render(image)
+    shell.head_movement.alignment.render(image)
     pixels = render(np.frombuffer(image.bits(), np.uint8).reshape(540, 960))
 
     def aligned():
         world.gaze_override = motion.target
-        return shell.alignment is None
+        return shell.head_movement.alignment is None
 
     until(aligned, 24)
     measure("scene check", started, frames=sequence, aligned=not motion.registering)
@@ -103,7 +103,7 @@ def scene(shell, world, until, started):
     if shell.can_point() or not shell.overlay.visible:
         raise RuntimeError("Unexpected preview output")
     measure("scene tracking", started, frames=sequence)
-    shell.stop_motion()
+    shell.head_movement.stop()
     until(lambda: not motion.thread.is_alive() and shell.can_point())
 
 
