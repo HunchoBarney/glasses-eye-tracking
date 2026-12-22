@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, Protocol, TypeGuard
 
 from .fit_checks import MAX_DISAGREEMENT
 from .pupil_tracking import OneEuro
@@ -52,7 +52,7 @@ def clock_usable(now: Timestamp, source_kind: SourceKind) -> bool:
     return clock_known(now) and (source_kind != SourceKind.LIVE or now.domain == ClockDomain.HOST_MONOTONIC)
 
 
-def eye_usable(eye: EyeObservation | None, now: Timestamp, source_kind: SourceKind) -> bool:
+def eye_usable(eye: EyeObservation | None, now: Timestamp, source_kind: SourceKind) -> TypeGuard[EyeObservation]:
     if eye is None:
         return False
     point = eye.point
@@ -65,15 +65,17 @@ def eye_usable(eye: EyeObservation | None, now: Timestamp, source_kind: SourceKi
         not all(math.isfinite(value) and 0 <= value <= 1 for value in point))
 
 
-def pair_usable(pair: EyePair | None, now: Timestamp, source_kind: SourceKind) -> bool:
+def pair_usable(pair: EyePair | None, now: Timestamp,
+                source_kind: SourceKind) -> TypeGuard[tuple[EyeObservation, EyeObservation]]:
     """Both eyes fresh and seen together: required for calibration samples."""
-    if (pair is None or len(pair) != 2 or not clock_usable(now, source_kind) or
-            not all(eye_usable(eye, now, source_kind) for eye in pair)):
+    if pair is None or len(pair) != 2 or not clock_usable(now, source_kind):
         return False
-    return abs(pair[0].timestamp.value_ns - pair[1].timestamp.value_ns) <= MAX_PAIR_GAP_NS
+    right, left = pair
+    return (eye_usable(right, now, source_kind) and eye_usable(left, now, source_kind) and
+            abs(right.timestamp.value_ns - left.timestamp.value_ns) <= MAX_PAIR_GAP_NS)
 
 
-def finite_point(point: Point | None) -> bool:
+def finite_point(point: Point | None) -> TypeGuard[Point]:
     return point is not None and len(point) == 2 and all(math.isfinite(value) for value in point)
 
 
@@ -84,7 +86,7 @@ class LiveGaze:
     # Screen-normalized One-Euro settings for the live dot: fixation jitter
     # is filtered, a move larger than 5% of the surface snaps through, and a
     # gap longer than SMOOTHING_GAP_NS restarts the filter at the new point.
-    SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 0.05}
+    SMOOTHING: ClassVar[dict[str, float]] = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 0.05}
     SMOOTHING_GAP_NS = 200_000_000
 
     def __init__(self, source_kind: SourceKind):
@@ -139,18 +141,22 @@ class LiveGaze:
             return InvalidReason.LOW_CONFIDENCE
         if self.motion is not None:
             self.eyes.clear()
-            looks = self.motion.correct(looks, now)
-            if not looks:
+            corrected = self.motion.correct(looks, now)
+            if not corrected:
                 return InvalidReason.LOW_CONFIDENCE
+            looks = corrected
             self._show_eyes(looks)
         return self._join(looks)
 
     @staticmethod
     def _map_eyes(maps: tuple[EyeMap, EyeMap], eyes: dict[int, EyeObservation]) -> dict[int, Look]:
         """Where each eye looks, for the eyes that are inside the range of their map."""
-        points = {index: maps[index].predict(*eye.point) for index, eye in eyes.items()}
-        return {index: (points[index], eye.timestamp, eye.quality) for index, eye in eyes.items()
-                if finite_point(points[index])}
+        looks: dict[int, Look] = {}
+        for index, eye in eyes.items():
+            point = None if eye.point is None else maps[index].predict(*eye.point)
+            if finite_point(point):
+                looks[index] = point, eye.timestamp, eye.quality
+        return looks
 
     def _show_eyes(self, looks: dict[int, Look]) -> None:
         self.eyes = {index: (point, quality, stamp.value_ns) for index, (point, stamp, quality) in looks.items()}
@@ -177,7 +183,8 @@ class LiveGaze:
             self.eyes.clear()
             self.motion.problem = "Eyes disagree. Check the glasses and camera arms."
         seen_ns = min(right_time.value_ns, left_time.value_ns)
-        if self._conflict_last is None or seen_ns - self._conflict_last > MAX_INPUT_AGE_NS:
+        if (self._conflict_start is None or self._conflict_last is None or
+                seen_ns - self._conflict_last > MAX_INPUT_AGE_NS):
             self._conflict_start = seen_ns
         self._conflict_last = seen_ns
         if seen_ns - self._conflict_start >= self.CONFLICT_NS:
@@ -185,12 +192,13 @@ class LiveGaze:
         return False
 
     def _join(self, looks: dict[int, Look]) -> Gaze:
-        point = tuple(sum(look[0][axis] for look in looks.values()) / len(looks) for axis in range(2))
+        x, y = (sum(look[0][axis] for look in looks.values()) / len(looks) for axis in range(2))
         seen = min((look[1] for look in looks.values()), key=lambda stamp: stamp.value_ns)
-        if self.motion is not None and self.motion.sample_pose.value_ns < seen.value_ns:
-            seen = self.motion.sample_pose
-        self.unfiltered_point = point
-        smooth = self._smooth(point, sum(look[1].value_ns for look in looks.values()) // len(looks))
+        pose = None if self.motion is None else self.motion.sample_pose
+        if pose is not None and pose.value_ns < seen.value_ns:
+            seen = pose
+        self.unfiltered_point = x, y
+        smooth = self._smooth((x, y), sum(look[1].value_ns for look in looks.values()) // len(looks))
         return Gaze(smooth, seen, sum(1 << index for index in looks))
 
     def _smooth(self, point: Point, time_ns: int) -> Point:
@@ -198,4 +206,5 @@ class LiveGaze:
             self._smoother = OneEuro(**self.SMOOTHING)
         dt = None if self._smoothed_ns is None else (time_ns - self._smoothed_ns) / 1e9
         self._smoothed_ns = time_ns
-        return self._smoother.update(point, dt)
+        x, y = self._smoother.update(point, dt)
+        return x, y

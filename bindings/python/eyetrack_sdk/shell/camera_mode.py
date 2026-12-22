@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 class CameraMode:
     def __init__(self, shell: TrayApp) -> None:
         self.shell = shell
-        self._offer: tuple[tuple, str | None] | None = None
+        self._offer: tuple[tuple[object, ...], str | None] | None = None
 
     def current(self) -> str:
         settings = self.shell.camera_settings

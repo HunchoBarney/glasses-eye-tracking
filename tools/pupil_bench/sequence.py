@@ -21,23 +21,30 @@ import os
 import statistics
 import sys
 import time
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-import rig_scene  # noqa: E402
-from bench import bgr, close_enough, median_and_p95, open_sdk  # noqa: E402
-from eyetrack_sdk import Orientation, PixelFormat  # noqa: E402
-from eyetrack_sdk.capture import CapturedFrame  # noqa: E402
-from eyetrack_sdk.pupil_detector import make_detector  # noqa: E402
-from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
-from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp  # noqa: E402
+import rig_scene
+from bench import bgr, close_enough, median_and_p95, open_sdk
+from eyetrack_sdk import Orientation, PixelFormat
+from eyetrack_sdk.capture import CapturedFrame
+from eyetrack_sdk.pupil_detector import make_detector
+from eyetrack_sdk.pupil_tracking import PupilTracker
+from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
 
-SEQUENCES = {
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+    from eyetrack_sdk.experimental import ExperimentalApi
+
+SEQUENCES: dict[str, dict[str, Any]] = {
     "nominal": {},
     "dark_iris": dict(iris_value=38, pupil_value=15),
     "heavy_lashes": dict(upper_lashes=70, lower_lashes=80, lash_scale=1.4),
@@ -49,7 +56,7 @@ SEQUENCES = {
 }
 
 
-def frames(name, count, seed, fps=30):
+def frames(name: str, count: int, seed: int, fps: int = 30) -> Iterator[tuple[NDArray[np.uint8], rig_scene.Truth]]:
     rng = np.random.default_rng([seed, list(SEQUENCES).index(name)])
     base = replace(rig_scene.Scene(), **SEQUENCES[name])
     yaw, pitch, target, pupil = 0.0, -10.0, (0.0, -10.0), 2.5
@@ -68,7 +75,7 @@ def frames(name, count, seed, fps=30):
         yield rig_scene.render(scene, rng), rig_scene.truth(scene)
 
 
-def captured(image, index, fps):
+def captured(image: NDArray[np.uint8], index: int, fps: int) -> CapturedFrame:
     """The image as the right eye camera would deliver it."""
     height, width = image.shape
     stamp = Timestamp(1_000_000_000 + index * 1_000_000_000 // fps, 7, ClockDomain.REPLAY, True)
@@ -77,24 +84,27 @@ def captured(image, index, fps):
     return CapturedFrame(bgr(image), metadata, width * 3, 0)
 
 
-def eye_tracker(sdk, detector):
+def eye_tracker(sdk: ExperimentalApi, detector: str) -> PupilTracker:
     return PupilTracker(sdk, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
                         detector=make_detector(detector, sdk))
 
 
-def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_crop=False, tolerance=None):
+def run(library: str | None, detectors: Sequence[str], names: Sequence[str], count: int, seed: int, fps: int = 30, *,
+        baseline: str | None = None, fast_crop: bool = False,
+        tolerance: float | None = None) -> dict[tuple[str, str], dict[str, Any]]:
     api = open_sdk(library)
     builds = {detector: (api, detector) for detector in detectors}
     if baseline:
         builds["baseline"] = open_sdk(baseline), "v9"
-    results = {}
+    results: dict[tuple[str, str], dict[str, Any]] = {}
     for name in names:
         trackers = {}
         for detector_name, (sdk, detector) in builds.items():
             trackers[detector_name] = eye_tracker(sdk, detector)
             results[name, detector_name] = dict(correct=0, wrong=0, missed=0, present=0,
                                                false_positive=0, ms=[], errors=[], recovery_ms=[])
-        was_present = None
+        was_present: bool | None = None
+        reopened = 0
         order = list(trackers)
         for index, (image, truth) in enumerate(frames(name, count, seed, fps)):
             if fast_crop:
@@ -137,7 +147,7 @@ def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_c
     return results
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
     parser.add_argument("--baseline", help="Run v9 from this SDK alongside the current build.")

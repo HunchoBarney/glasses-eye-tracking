@@ -1,13 +1,13 @@
 """Shared controls for setup and everyday tracking."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
-from functools import lru_cache
 import math
 import re
+from collections.abc import Iterable, Iterator, Sequence
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -17,17 +17,25 @@ if TYPE_CHECKING:
     from PySide6.QtCore import QEvent, QPoint
     from PySide6.QtGui import QKeyEvent, QMouseEvent, QPaintEvent
 
-_ICONS = {
-    "eye": ["M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],
+_ICONS: dict[str, list[str | tuple[str, float, float, float]]] = {
+    "eye": [
+        "M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],
     "orbit": [("circle", 8, 8, 6.3), ("circle", 8, 8, 2.4)],
     "sliders": ["M2 5 H4 M8 5 H14 M2 11 H8 M12 11 H14", ("circle", 6, 5, 2), ("circle", 10, 11, 2)],
     "target": [("circle", 8, 8, 4.5), "M8 1.5 V4 M8 12 V14.5 M1.5 8 H4 M12 8 H14.5"],
-    "glasses": [("circle", 4.3, 9.5, 2.8), ("circle", 11.7, 9.5, 2.8), "M7.1 9.3 C7.7 8.7 8.3 8.7 8.9 9.3 M1.5 9 L2.5 5.5 M14.5 9 L13.5 5.5"],
+    "glasses": [
+        ("circle", 4.3, 9.5, 2.8), ("circle", 11.7, 9.5, 2.8),
+        "M7.1 9.3 C7.7 8.7 8.3 8.7 8.9 9.3 M1.5 9 L2.5 5.5 M14.5 9 L13.5 5.5"],
     "pause": ["M5.5 3.5 V12.5 M10.5 3.5 V12.5"],
     "play": ["M5 3.5 L12.5 8 L5 12.5 Z"],
     "person": [("circle", 8, 5.5, 2.8), "M2.5 14 C3 10.8 5.2 9.5 8 9.5 C10.8 9.5 13 10.8 13.5 14"],
-    "gear": [("circle", 8, 8, 2.2), "M8 1.5 V3.3 M8 12.7 V14.5 M1.5 8 H3.3 M12.7 8 H14.5 M3.4 3.4 L4.7 4.7 M11.3 11.3 L12.6 12.6 M3.4 12.6 L4.7 11.3 M11.3 4.7 L12.6 3.4", ("circle", 8, 8, 4.7)],
-    "power": ["M8 1.8 V7.5", "M4.6 3.9 C2.6 5.3 2.2 8.2 3.5 10.3 C4.8 12.4 7.6 13.3 9.9 12.4 C12.2 11.5 13.6 9 13 6.6 C12.7 5.5 12.1 4.6 11.4 3.9"],
+    "gear": [
+        ("circle", 8, 8, 2.2), "M8 1.5 V3.3 M8 12.7 V14.5 M1.5 8 H3.3 M12.7 8 H14.5",
+        "M3.4 3.4 L4.7 4.7 M11.3 11.3 L12.6 12.6 M3.4 12.6 L4.7 11.3 M11.3 4.7 L12.6 3.4", ("circle", 8, 8, 4.7)],
+    "power": [
+        "M8 1.8 V7.5",
+        ("M4.6 3.9 C2.6 5.3 2.2 8.2 3.5 10.3 C4.8 12.4 7.6 13.3 9.9 12.4 "
+         "C12.2 11.5 13.6 9 13 6.6 C12.7 5.5 12.1 4.6 11.4 3.9")],
     "chevron": ["M6 3.5 L10.5 8 L6 12.5"],
     "chevron_down": ["M3.5 6 L8 10.5 L12.5 6"],
     "check": ["M3 8.5 L6.5 12 L13 4.5"],
@@ -311,7 +319,8 @@ class Switch(QCheckBox):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.text if checked else "#707070" if p.dark else "#868686"))
         painter.drawRoundedRect(rect, 11, 11)
-        x = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else 35 if checked else 15
+        sliding = self.slide.state() == QVariantAnimation.State.Running
+        x = self.slide.currentValue() if sliding else 35 if checked else 15
         painter.setBrush(QColor(p.bg if checked else "#ffffff"))
         radius = 9 if self.isDown() else 8
         painter.drawEllipse(QPointF(x, 18), radius, radius)
@@ -352,7 +361,8 @@ class Segmented(QWidget):
 
     def _selected(self) -> QRectF:
         if self.slide.state() == QVariantAnimation.State.Running:
-            return self.slide.currentValue()
+            sliding: QRectF = self.slide.currentValue()
+            return sliding
         return next(rect for key, _, rect in self._positions() if key == self.value)
 
     def set_value(self, value: str) -> None:
@@ -455,13 +465,15 @@ class Kbd(QLabel):
         self.setProperty("role", "key")
 
 
-def card() -> QFrame:
-    frame = QFrame()
-    frame.setProperty("role", "card")
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    return frame
+class Card(QFrame):
+    """A rounded box. What it holds goes in body, from top to bottom."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setProperty("role", "card")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(0)
 
 
 def setting_row(title: str, detail: str | None, control: QWidget | Sequence[QWidget], first: bool = False) -> QFrame:
@@ -491,9 +503,9 @@ def section(title: str, rows: Iterable[QWidget], note: str | None = None) -> QWi
     layout.addWidget(Label(title, size=14))
     if note:
         layout.addWidget(Label(note, size=13, role="muted", wrap=True))
-    frame = card()
+    frame = Card()
     for index, row in enumerate(rows):
         row.setProperty("first", "true" if index == 0 else "false")
-        frame.layout().addWidget(row)
+        frame.body.addWidget(row)
     layout.addWidget(frame)
     return box

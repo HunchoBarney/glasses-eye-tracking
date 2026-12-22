@@ -76,8 +76,9 @@ def _observed(gaze):
 class ImportTests(unittest.TestCase):
     def test_source_text_is_not_kept_in_memory(self):
         kept = subprocess.run(
-            [sys.executable, "-c", "import linecache, eyetrack_sdk.shell.app\n"
-             "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')"],
+            [sys.executable, "-c",
+             ("import linecache, eyetrack_sdk.shell.app\n"
+              "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')")],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=True)
         self.assertEqual(kept.stdout.split(), [])
 
@@ -164,9 +165,8 @@ class TrayAppSimulationTests(unittest.TestCase):
     def shell(self, **options):
         from eyetrack_sdk.shell.app import TrayApp
         self.pointer = FakePointer()
-        shell = TrayApp(APP, data_dir=self.data, simulate=self.world, pointer=self.pointer,
-                        hotkeys=GlobalHotkeys(user32=None), login=FakeLogin(), tray=False, **options)
-        return shell
+        return TrayApp(APP, data_dir=self.data, simulate=self.world, pointer=self.pointer,
+                       hotkeys=GlobalHotkeys(user32=None), login=FakeLogin(), tray=False, **options)
 
     def everyday(self):
         shell = self.shell()
@@ -215,17 +215,19 @@ class TrayAppSimulationTests(unittest.TestCase):
         from unittest.mock import patch
         shell = self.everyday()
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
-        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
+        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place, \
+                self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.assertTrue(pump(lambda: place.called, 2))
         self.assertTrue(shell.controller.has_mapping)
         self.assertTrue(pump(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2),
                         shell.status())
 
     def test_head_movement_uses_only_opt_in_scene_and_holds_when_hidden(self):
-        from dataclasses import replace
         from unittest.mock import Mock, patch
+
         import cv2
         import numpy as np
+
         from eyetrack_sdk import Orientation, PixelFormat
         from eyetrack_sdk.capture import CapturedFrame
         from eyetrack_sdk.samples import CameraRole, FrameMetadata
@@ -350,6 +352,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
     def test_simulation_never_constructs_the_desktop_pointer(self):
         from unittest.mock import patch
+
         from eyetrack_sdk.shell.app import TrayApp
 
         with patch("eyetrack_sdk.shell.app.PhysicalPointer", side_effect=AssertionError("real pointer")):
@@ -375,6 +378,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
     def test_corrupt_profile_opens_recovery_and_a_slow_scan_does_not_block_the_ui(self):
         from threading import Event
+
         from eyetrack_sdk.shell.app import TrayApp
 
         (self.data / "cameras.json").write_text("{")

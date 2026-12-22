@@ -16,10 +16,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-from bench import median_and_p95, open_sdk  # noqa: E402
-from sequence import captured, eye_tracker, frames  # noqa: E402
-from eyetrack_sdk import PixelFormat  # noqa: E402
-from eyetrack_sdk.pupil_detector import DETECTORS, make_detector  # noqa: E402
+from bench import median_and_p95, open_sdk
+from eyetrack_sdk import PixelFormat
+from eyetrack_sdk.pupil_detector import DETECTORS, make_detector
+from sequence import captured, eye_tracker, frames
 
 
 def main() -> None:
@@ -31,8 +31,8 @@ def main() -> None:
     api = open_sdk(args.library)
     clip = [captured(image, index, 30) for index, (image, _) in enumerate(frames("nominal", args.frames, 1))]
     detectors = {name: make_detector(name, api) for name in DETECTORS}
-    full = {name: [] for name in DETECTORS}
-    tracked = {name: [] for name in DETECTORS}
+    full: dict[str, list[float]] = {name: [] for name in DETECTORS}
+    tracked: dict[str, list[float]] = {name: [] for name in DETECTORS}
     for _ in range(args.passes):
         trackers = {name: eye_tracker(api, name) for name in DETECTORS}
         for frame in clip:

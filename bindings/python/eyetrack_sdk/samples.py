@@ -8,8 +8,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from .native import Feature, Orientation, PixelFormat, Sdk, Status, boolean as _boolean, integer as _integer
-
+from .native import Feature, Orientation, PixelFormat, Sdk, Status
+from .native import boolean as _boolean
+from .native import integer as _integer
 
 # Older than this, an input no longer says where the eye is.
 MAX_INPUT_AGE_NS = 100_000_000

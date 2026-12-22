@@ -1,10 +1,10 @@
 """Setup and reconnection against synthetic cameras and a temporary wearer store."""
 import os
-from pathlib import Path
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 import test_tray_app as rig
 
@@ -126,7 +126,7 @@ class GuidedSetupTests(unittest.TestCase):
         self.window.next.click()
         self.assertFalse(self.flow.auto_start)
         self.assertIsNone(self.flow.ready_since)
-        self.until(lambda: self.window.next.isEnabled())
+        self.until(self.window.next.isEnabled)
         self.assertFalse(self.shell.stage.active)
         self.assertNotIn("around", self.window.pages["fit"].heading.text())
         view = self.window.pages["fit"].cards["left_eye"].view

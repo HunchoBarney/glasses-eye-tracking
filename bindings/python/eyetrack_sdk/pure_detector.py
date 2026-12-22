@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from itertools import combinations
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -118,7 +119,7 @@ class _Ellipse:
     angle: float
 
     @classmethod
-    def fit(cls, points: NDArray) -> _Ellipse | None:
+    def fit(cls, points: NDArray[Any]) -> _Ellipse | None:
         (cx, cy), (first, second), degrees = cv2.fitEllipse(points)
         major, minor = 0.5 * max(first, second), 0.5 * min(first, second)
         if not all(map(math.isfinite, (cx, cy, major))) or minor <= 0:
@@ -126,17 +127,17 @@ class _Ellipse:
         angle = math.radians(degrees if first >= second else degrees + 90)
         return cls(cx, cy, major, minor, math.remainder(angle, math.pi))
 
-    def radius_at(self, x: NDArray, y: NDArray) -> NDArray:
+    def radius_at(self, x: NDArray[Any] | float, y: NDArray[Any] | float) -> NDArray[Any]:
         """Distance from the centre, scaled so that the outline is at 1."""
         cos, sin = math.cos(self.angle), math.sin(self.angle)
         dx, dy = x - self.cx, y - self.cy
         return np.hypot((cos * dx + sin * dy) / self.major, (-sin * dx + cos * dy) / self.minor)
 
-    def misfit(self, points: NDArray) -> NDArray:
+    def misfit(self, points: NDArray[Any]) -> NDArray[Any]:
         """How far points lie off the outline, as a share of the radius."""
         return np.abs(self.radius_at(points[:, 0], points[:, 1]) - 1)
 
-    def outline(self) -> tuple[NDArray, NDArray]:
+    def outline(self) -> tuple[NDArray[Any], NDArray[Any]]:
         cos, sin = math.cos(self.angle), math.sin(self.angle)
         along, across = self.major * _COS, self.minor * _SIN
         return self.cx + cos * along - sin * across, self.cy + sin * along + cos * across
@@ -150,7 +151,7 @@ class _Candidate:
     support_share: float
     supported: NDArray[np.bool_]  # Which of the 48 outline points lie on a real edge.
     residual: float
-    points: NDArray
+    points: NDArray[Any]
 
 
 @dataclass(frozen=True)
@@ -158,10 +159,10 @@ class _View:
     """One image with everything measured from it once."""
     image: GrayImage  # Lightly blurred.
     dark_limit: float  # Levels up to here count as dark.
-    labels: NDArray  # Which edge curve each pixel belongs to, 0 for none.
-    stats: NDArray  # OpenCV's box and area for each of those curves.
-    edge_distance: NDArray  # How far each pixel is from the nearest curve.
-    edge_extent: NDArray  # How large that nearest curve is.
+    labels: NDArray[Any]  # Which edge curve each pixel belongs to, 0 for none.
+    stats: NDArray[Any]  # OpenCV's box and area for each of those curves.
+    edge_distance: NDArray[Any]  # How far each pixel is from the nearest curve.
+    edge_extent: NDArray[Any]  # How large that nearest curve is.
 
     @classmethod
     def of(cls, image: GrayImage) -> _View | None:
@@ -177,17 +178,17 @@ class _View:
         dark_limit = darkest + DARK_SHARE * max(0.0, median - darkest)
         return cls(blurred, dark_limit, labels, stats, distance, edge_extent[nearest])
 
-    def levels(self, x: NDArray, y: NDArray) -> NDArray:
+    def levels(self, x: NDArray[Any], y: NDArray[Any]) -> NDArray[Any]:
         return cv2.remap(self.image, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
                          borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
 
 
-def _nearest(layer: NDArray, x: NDArray, y: NDArray, outside: float) -> NDArray:
+def _nearest(layer: NDArray[Any], x: NDArray[Any], y: NDArray[Any], outside: float) -> NDArray[Any]:
     return cv2.remap(layer, x.reshape(1, -1).astype(np.float32), y.reshape(1, -1).astype(np.float32),
                      cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=outside).ravel()
 
 
-def _extent(stats: NDArray) -> NDArray:
+def _extent(stats: NDArray[Any]) -> NDArray[Any]:
     return np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
 
 
@@ -230,7 +231,7 @@ def _edges(blurred: GrayImage) -> GrayImage:
     return edges
 
 
-def _dark_curves(view: _View, radii: Radii, min_points: int) -> list[NDArray]:
+def _dark_curves(view: _View, radii: Radii, min_points: int) -> list[NDArray[Any]]:
     """Curves of a plausible size that mostly run beside dark pixels, longest first.
 
     A pupil outline has the pupil on one side; iris texture, sclera and skin edges do not.
@@ -254,7 +255,7 @@ def _dark_curves(view: _View, radii: Radii, min_points: int) -> list[NDArray]:
     return sorted(curves, key=len, reverse=True)[:MAX_CURVES]
 
 
-def _split(curve: NDArray, min_points: int) -> list[NDArray]:
+def _split(curve: NDArray[Any], min_points: int) -> list[NDArray[Any]]:
     """Break a curve at its sharp corners, where a lid or lash joins the pupil outline."""
     origin = curve.min(axis=0).astype(np.int32) - 1
     path = _walk(curve.astype(np.int32) - origin)
@@ -270,7 +271,7 @@ def _split(curve: NDArray, min_points: int) -> list[NDArray]:
     return [(piece + origin).astype(np.float32) for piece in np.split(path, cuts) if len(piece) >= min_points]
 
 
-def _walk(pixels: NDArray) -> NDArray:
+def _walk(pixels: NDArray[Any]) -> NDArray[Any]:
     """The same pixels in order along the curve."""
     width, height = pixels.max(axis=0) + 2
     mask = np.zeros((height, width), np.uint8)
@@ -280,13 +281,13 @@ def _walk(pixels: NDArray) -> NDArray:
     # The contour of an open curve goes out and back; between its two end pixels
     # it visits each pixel once. A branched curve has more ends, but its whole
     # contour turns sharply at each branch, so it still splits there.
-    neighbours = cv2.filter2D(mask, cv2.CV_8U, np.float32([[1, 1, 1], [1, 0, 1], [1, 1, 1]]),
+    neighbours = cv2.filter2D(mask, cv2.CV_8U, np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.float32),
                               borderType=cv2.BORDER_CONSTANT)
     ends = np.flatnonzero(neighbours[contour[:, 1], contour[:, 0]] == 1)
     return contour[ends[0]:ends[1] + 1] if len(ends) == 2 else contour
 
 
-def _box(curve: NDArray) -> tuple[float, ...]:
+def _box(curve: NDArray[Any]) -> tuple[float, ...]:
     return *curve.min(axis=0).tolist(), *curve.max(axis=0).tolist()
 
 
@@ -296,7 +297,7 @@ def _near(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
             a[1] - PAIR_GAP <= b[3] and b[1] - PAIR_GAP <= a[3])
 
 
-def _rate(view: _View, points: NDArray, radii: Radii) -> _Candidate | None:
+def _rate(view: _View, points: NDArray[Any], radii: Radii) -> _Candidate | None:
     """Fit an ellipse and rate it as a pupil outline, or None if it cannot be one."""
     ellipse = _Ellipse.fit(points) if len(points) >= MIN_FIT_POINTS else None
     if ellipse is None or not _possible(ellipse, view.image.shape, radii):
@@ -332,7 +333,7 @@ def _possible(ellipse: _Ellipse, shape: tuple[int, int], radii: Radii) -> bool:
 def _candidates(view: _View, radii: Radii) -> list[_Candidate]:
     min_points = max(MIN_FIT_POINTS, int(0.5 * math.pi * radii[0]))  # A quarter of the smallest outline.
     whole = _dark_curves(view, radii, min_points)
-    curves: list[NDArray] = list(whole)
+    curves: list[NDArray[Any]] = list(whole)
     found: list[tuple[_Candidate, set[int]]] = []  # Each with the curves it was fitted to.
     loose: list[int] = []
 
@@ -365,13 +366,13 @@ def _candidates(view: _View, radii: Radii) -> list[_Candidate]:
     return [candidate for candidate, _ in found] + _gather(view, found, curves, radii)
 
 
-def _gather(view: _View, found: list[tuple[_Candidate, set[int]]], curves: list[NDArray],
+def _gather(view: _View, found: list[tuple[_Candidate, set[int]]], curves: list[NDArray[Any]],
             radii: Radii) -> list[_Candidate]:
     """Refit the best candidates with every other curve on the same outline.
 
     A lash, reflection, glint or lid can cut one outline into several curves.
     """
-    better = []
+    better: list[_Candidate] = []
     if not found:
         return better
     lengths = np.array([len(curve) for curve in curves])
@@ -401,18 +402,24 @@ def _best(image: GrayImage, radii: Radii, min_nested_confidence: float) -> _Cand
     return max(nested or [best], key=lambda candidate: candidate.confidence)
 
 
+def _close_fit(points: NDArray[Any]) -> tuple[_Ellipse, NDArray[Any]] | None:
+    """The ellipse through enough edge points, and how far off it each of them lies, in pixels."""
+    ellipse = _Ellipse.fit(points) if len(points) >= MIN_POLISH_POINTS else None
+    return None if ellipse is None else (ellipse, ellipse.misfit(points) * ellipse.minor)
+
+
 def _polish(image: GrayImage, candidate: _Candidate) -> _Candidate:
     """Measure again at full resolution, from the strongest dark-to-bright step across each supported point."""
     rough = candidate.ellipse
     if candidate.supported.sum() < MIN_POLISH_POINTS:
         return candidate
     points = _strongest_steps(image, rough, candidate.supported)
-    for _ in range(2):  # Once to drop outliers, once more without them.
-        fine = _Ellipse.fit(points) if len(points) >= MIN_POLISH_POINTS else None
-        if fine is None:
-            return candidate
-        off = fine.misfit(points) * fine.minor
-        points = points[off <= ON_OUTLINE_PX]
+    fit = _close_fit(points)
+    if fit is not None:  # Once more without the outliers.
+        fit = _close_fit(points[fit[1] <= ON_OUTLINE_PX])
+    if fit is None:
+        return candidate
+    fine, off = fit
     smallest, largest = POLISH_SIZE_CHANGE
     if (math.hypot(fine.cx - rough.cx, fine.cy - rough.cy) > MAX_POLISH_SHIFT * rough.minor or
             not smallest <= fine.major / rough.major <= largest or
@@ -421,7 +428,7 @@ def _polish(image: GrayImage, candidate: _Candidate) -> _Candidate:
     return replace(candidate, ellipse=fine, residual=float(np.mean(off)))
 
 
-def _strongest_steps(image: GrayImage, rough: _Ellipse, supported: NDArray) -> NDArray:
+def _strongest_steps(image: GrayImage, rough: _Ellipse, supported: NDArray[Any]) -> NDArray[Any]:
     x, y = (values[supported] for values in rough.outline())
     length = np.hypot(x - rough.cx, y - rough.cy)
     outward_x, outward_y = (x - rough.cx) / length, (y - rough.cy) / length
@@ -484,19 +491,19 @@ class PureDetector:
                 x0 + roi_width > width or y0 + roi_height > height):
             raise ValueError("Pupil region must lie inside the image and be at least 16x16")
         largest = MAX_RADIUS_SHARE * min(width, height)
-        known = prior is not None and prior.valid
-        if known:
-            radii = (max(MIN_RADIUS, SEARCH_SIZE_CHANGE[0] * prior.radius_y),
-                     min(largest, SEARCH_SIZE_CHANGE[1] * prior.radius_x))
+        known = prior if prior is not None and prior.valid else None
+        if known is not None:
+            radii = (max(MIN_RADIUS, SEARCH_SIZE_CHANGE[0] * known.radius_y),
+                     min(largest, SEARCH_SIZE_CHANGE[1] * known.radius_x))
             threshold = self.track_threshold
-            scale = min(1.0, max(MIN_SCALE, ENOUGH_RADIUS / prior.radius_y))
+            scale = min(1.0, max(MIN_SCALE, ENOUGH_RADIUS / known.radius_y))
         else:
             radii, threshold, scale = (MIN_RADIUS, largest), self.threshold, 1.0
         best = _search(gray[y0:y0 + roi_height, x0:x0 + roi_width], radii, scale, self.track_threshold)
         if best is None:
             return _rejected(0.0)
         found = replace(best.ellipse, cx=best.ellipse.cx + x0, cy=best.ellipse.cy + y0)
-        if best.confidence < threshold or known and not _follows(found, prior):
+        if best.confidence < threshold or (known is not None and not _follows(found, known)):
             return _rejected(best.confidence)
         return EyeFeature(True, found.cx, found.cy, found.major, found.minor, best.confidence,
                           found.angle, best.support_share, best.residual, ALGORITHM_VERSION)

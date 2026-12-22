@@ -39,7 +39,7 @@ def dark_taskbar() -> bool:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                             r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
-            return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 0
+            return bool(winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 0)
     except OSError:
         return True
 

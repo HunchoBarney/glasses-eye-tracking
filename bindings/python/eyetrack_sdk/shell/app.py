@@ -8,16 +8,16 @@ there is one, and opens setup only when nothing is set up yet.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import getpass
 import json
 import linecache
 import logging
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 PROCESS_START_NS = time.monotonic_ns()
@@ -41,11 +41,13 @@ from .setup_host import SetupHost
 from .situation import SituationReader
 from .wearers import Wearers
 
+# isort: split
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
+# isort: split
 from .flyout import Flyout, FlyoutModel, Toast
 from .head_movement import HeadMovement
 from .notices import Notices
@@ -63,7 +65,7 @@ if TYPE_CHECKING:
     from PySide6.QtWidgets import QWidget
 
     from ..camera_settings import CameraSettings
-    from ..onboarding import Mode
+    from ..onboarding import Mode, SetupFlow
     from ..sim import SimPointer, SimWorld
     from ..status import Status
     from .overlay import ScreenFitStage
@@ -123,7 +125,7 @@ class TrayApp(QObject):
         self.setup_window: SetupWindow | None = None
         self.settings_window: SettingsWindow | None = None
         self.first_dot_ns: int | None = None
-        self._prompted: tuple | None = None
+        self._prompted: tuple[object, ...] | None = None
         self.toast, self.flyout = Toast(), Flyout()
         for popup in self.toast, self.flyout:
             popup.action.connect(self.do)
@@ -207,7 +209,8 @@ class TrayApp(QObject):
         run opens setup."""
         if not self.setup_needed:
             self.start_cameras()
-            if not self.wearers.current().has_mapping:
+            wearer = self.wearers.current()
+            if wearer is not None and not wearer.has_mapping:
                 flow = self.open_setup().flow
                 flow.auto_start = False
                 flow.proceed_from_profile()
@@ -338,13 +341,13 @@ class TrayApp(QObject):
     def open_setup(self, mode: Mode = "setup", *, new_wearer: bool = False, automatic: bool = False) -> SetupWindow:
         self.pointer_actions.close_target()
         self.head_movement.stop()
-        if self.stage.active:
+        if self.setup_window is not None and self.stage.active:
             self.stage.focus()
             return self.setup_window
         if self.setup_needed:
             mode = "setup"
         if self.setup_window is not None:
-            if not new_wearer and self._setup_covers(mode):
+            if not new_wearer and self._setup_covers(self.setup_window.flow, mode):
                 _bring_forward(self.setup_window)
                 return self.setup_window
             self.setup_window.close()
@@ -358,9 +361,8 @@ class TrayApp(QObject):
         _bring_forward(window)
         return window
 
-    def _setup_covers(self, mode: Mode) -> bool:
+    def _setup_covers(self, flow: SetupFlow, mode: Mode) -> bool:
         """Whether the open setup window already leads where this mode goes."""
-        flow = self.setup_window.flow
         if mode == "match" and flow.step in ("fit", "screen") and not self.setup.assignment_confirmed():
             flow.recover_identity()
         return flow.mode in (mode, "setup") or flow.step == mode
@@ -403,7 +405,7 @@ class TrayApp(QObject):
             self.stage.focus()
         elif self.setup_window is not None:
             self.open_setup(self.setup_window.flow.mode)
-        elif self.setup_needed or action in ("match", "fit_screen"):
+        elif action and (self.setup_needed or action in ("match", "fit_screen")):
             self.do(action)
         else:
             self.open_flyout()
@@ -450,10 +452,11 @@ class TrayApp(QObject):
         if not self.setup.assignment_confirmed():
             self.open_setup("match", automatic=True)
         elif not controller.has_mapping:
-            if self.camera_mode.offered() is None:
+            other_mode = self.camera_mode.offered()
+            if other_mode is None:
                 self.open_setup("screen", automatic=True)
             elif self.settings_window is None:
-                self.notices.other_mode(self.camera_mode.offered())
+                self.notices.other_mode(other_mode)
 
     def refresh_status(self, now_ns: int) -> None:
         now = self.situation.read(now_ns)

@@ -15,16 +15,25 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .errors import Fault
-from .live_gaze import EyeObservation
 from .pupil_detector import DEFAULT_DETECTOR
 from .samples import SourceKind, Timestamp
-from .tracking import CalibrationSession, FitProgress
+from .tracking import CalibrationSession, FitProgress, Targets, TargetToken
 
 if TYPE_CHECKING:
+    from .app_state import StreamRow
     from .camera_profile import CameraConfig
+    from .capture import CapturedFrame
+    from .errors import Fault
+    from .experimental import EyeFeature
     from .gaze_dot import GazeDotModel
     from .head_motion import HeadMotion
+    from .live_gaze import EyeObservation, EyePair
+    from .native import Orientation
+    from .pupil_tracking import Roi
+    from .sim import SimWorld
+
+    # One eye's last image: the pupil in it, how to turn it upright, the region searched, and the tracker's state.
+    Preview = tuple[CapturedFrame, EyeFeature, Orientation, Roi, str, str | None]
 
 
 class FitView(NamedTuple):
@@ -55,6 +64,8 @@ class SharedTracking:
     detector = DEFAULT_DETECTOR
     camera_connections: dict[str, str | None] | None
     """When each eye camera was plugged in, as the wearer confirmed it."""
+    world: SimWorld
+    """The simulated wearer. Only simulated runtimes have one."""
 
     def __init__(self, session: CalibrationSession, capture_api: Any, dot: GazeDotModel, *,
                  assignment_confirmed: bool = True):
@@ -65,7 +76,7 @@ class SharedTracking:
         self.ready = False
         self.fault: Fault | None = None
         self.generation = 0  # Changes when nothing seen before may be used any more.
-        self.previews: dict[str, tuple] = {}
+        self.previews: dict[str, Preview] = {}
         self.observations: dict[str, EyeObservation] = {}
         self.selected_regions: set[str] = set()
         self.scene_worker: HeadMotion | None = None
@@ -96,16 +107,22 @@ class SharedTracking:
         with self.lock:
             return self.session.motion
 
+    def gaze_pair(self) -> EyePair:
+        """(right, left) observations; a missing eye is None so the session
+        can still map the other eye on its own."""
+        with self.lock:
+            return self.observations.get("right_eye"), self.observations.get("left_eye")
+
     def fit_progress(self, now: Timestamp) -> FitProgress:
         with self.lock:
             return self.session.progress(now.value_ns)
 
-    def export_calibration(self) -> dict | None:
+    def export_calibration(self) -> dict[str, Any] | None:
         """The checked mapping as plain numbers, or None. Never imagery."""
         with self.lock:
             return self.session.export()
 
-    def read_fit(self, mapping: dict) -> CalibrationSession | None:
+    def read_fit(self, mapping: dict[str, Any]) -> CalibrationSession | None:
         """A session that runs a saved fit, apart from the one in use. None when the fit is not good enough."""
         session = CalibrationSession(self.session.api, source_kind=self.session.source_kind,
                                      space_id=self.session.space_id)
@@ -137,7 +154,7 @@ class SharedTracking:
             self.dot.clear()
             return True
 
-    def restore_calibration(self, mapping: dict) -> bool:
+    def restore_calibration(self, mapping: dict[str, Any]) -> bool:
         """Install a saved mapping once the eye sides are confirmed."""
         with self.lock:
             if (not self.ready or not self.assignment_confirmed or self.session.stage != "align" or
@@ -157,7 +174,7 @@ class SharedTracking:
         """Forget the fit, and in a real runtime everything seen so far."""
         self.cancel_calibration(message)
 
-    def present_target(self, token: tuple) -> None:
+    def present_target(self, token: TargetToken) -> None:
         """The fit dot is on the screen now."""
         with self.lock:
             self.session.present_target(token, self.capture_api.now().value_ns)
@@ -194,7 +211,7 @@ class SharedTracking:
         raise NotImplementedError
 
     def calibrate(self, width: int, height: int, *, mode: str = "quick", require_presentation: bool = False,
-                  targets: tuple | None = None) -> bool:
+                  targets: Targets | None = None) -> bool:
         """Start a screen fit. False while both pupils are not freshly tracked."""
         raise NotImplementedError
 
@@ -221,6 +238,6 @@ class SharedTracking:
         """Both cameras work, and neither has seen an eye for a while."""
         raise NotImplementedError
 
-    def performance_snapshot(self) -> dict[str, dict]:
+    def performance_snapshot(self) -> dict[str, StreamRow]:
         """Each camera's rates and tracking state."""
         raise NotImplementedError

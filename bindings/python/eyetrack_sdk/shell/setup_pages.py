@@ -4,23 +4,24 @@ A page is built once and updated in place, so nothing flickers.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
-from ..camera_settings import EYE_ROLES
+from ..camera_profile import EYE_ROLES
 from ..onboarding import TOO_MANY_PAIRS
 from . import theme
 from .eye_view import EyeViewWidget
 from .instrument import Illustration
-from .widgets import Icon, Label, button, card
+from .widgets import Card, Icon, Label, button
 
 if TYPE_CHECKING:
     from ..eye_views import EyeView
-    from ..onboarding import CameraPlan, EyeStatus, SetupFlow
+    from ..onboarding import CameraPlan, EyeStatus, FitStatus, SetupFlow
     from .fit_options import FitOptions
     from .setup_host import SetupHost
 
@@ -61,17 +62,20 @@ class Page(QWidget):
         self.heading = Label("", size=32, display=True, wrap=True)
         self.lead = Label("", size=16, role="muted", wrap=True)
 
-    def _add_words(self, picture: str | None = None) -> Illustration | None:
-        """The heading and one sentence, centred under a picture when there is one."""
-        shown = Illustration(picture) if picture else None
-        if shown:
-            self.body.addWidget(shown, 1)
-            self.body.addSpacing(4)
+    def _add_words(self) -> None:
+        """The heading and one sentence."""
+        self.body.addWidget(self.heading)
+        self.body.addWidget(self.lead)
+
+    def _add_picture(self, subject: str) -> Illustration:
+        """A picture, with the heading and one sentence centred below it."""
+        picture = Illustration(subject)
+        self.body.addWidget(picture, 1)
+        self.body.addSpacing(4)
         for label in self.heading, self.lead:
-            if shown:
-                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.body.addWidget(label)
-        return shown
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._add_words()
+        return picture
 
     def _write(self, heading: str, lead: str) -> None:
         self.heading.setText(heading)
@@ -135,15 +139,15 @@ class ConnectPage(Page):
         return line
 
     @staticmethod
-    def _tile(title: Label, detail: Label) -> QFrame:
-        tile = card()
+    def _tile(title: Label, detail: Label) -> Card:
+        tile = Card()
         tile.setProperty("role", "tile")
-        tile.layout().setSpacing(6)
-        tile.layout().setContentsMargins(14, 16, 14, 16)
+        tile.body.setSpacing(6)
+        tile.body.setContentsMargins(14, 16, 14, 16)
         for label in title, detail:
             label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            tile.layout().addWidget(label)
-        tile.layout().addStretch()
+            tile.body.addWidget(label)
+        tile.body.addStretch()
         return tile
 
     def _name_field(self) -> QLineEdit:
@@ -159,7 +163,7 @@ class ConnectPage(Page):
 
     def set_compact(self, compact: bool) -> None:
         for tile in self.tiles:
-            tile.layout().setContentsMargins(14, 7 if compact else 16, 14, 7 if compact else 16)
+            tile.body.setContentsMargins(14, 7 if compact else 16, 14, 7 if compact else 16)
         self.body.setSpacing(4 if compact else 8)
 
     @property
@@ -298,7 +302,7 @@ class GuideCard(EyeCard):
         self.guide.setText(guide)
 
 
-def _add_eye_pair(body: QVBoxLayout, cards: dict[str, EyeCard]) -> None:
+def _add_eye_pair(body: QVBoxLayout, cards: Mapping[str, EyeCard]) -> None:
     row = QHBoxLayout()
     row.setSpacing(4)
     for eye_card in cards.values():
@@ -362,14 +366,16 @@ class MatchPage(Page):
     def choose(self, role: str) -> None:
         """Accept a picture only when it is live and its eye looks closed."""
         choice = self.cards[role]
-        if not choice.choose.isVisible() or not choice.choose.isEnabled() or choice.view.view is None:
+        shown = choice.view.view
+        if not choice.choose.isVisible() or not choice.choose.isEnabled() or shown is None:
             return
         now = time.monotonic_ns()
         views = {side: self.env.view(side) for side in EYE_ROLES}
         closed = self.flow.matcher.closed_eye(now)
-        if not all(views.values()) or views[role].generation != choice.view.view.generation:
+        view = views[role]
+        if view is None or not all(views.values()) or view.generation != shown.generation:
             self.flow.error = "Wait for two live pictures, then choose again."
-        elif views[role].pupil or closed not in (None, role):
+        elif view.pupil or closed not in (None, role):
             self.flow.error = ("That eye still looks open. Keep your left eye closed or its camera covered "
                                "as you choose.")
         else:
@@ -398,16 +404,16 @@ class FitPage(Page):
         """The wearer is pointing at a pupil with the arrow keys."""
         return any(guide_card.view.hasFocus() for guide_card in self.cards.values())
 
-    def _show_eyes(self) -> None:
+    def _show_eyes(self, status: FitStatus) -> None:
         for role, guide_card in self.cards.items():
-            guide_card.show_eye(self.env.view(role), self.flow.fit_status["eyes"][role])
+            guide_card.show_eye(self.env.view(role), status["eyes"][role])
 
     def refresh(self, now_ns: int) -> Footer | None:
         flow, status = self.flow, self.flow.fit_status
         if status is None:
             return None
         self._write(status["heading"], status["lead"])
-        self._show_eyes()
+        self._show_eyes(status)
         if self.aiming:
             flow.stop_countdown()
             self.lead.setText("Use the arrow keys to aim at the dark center of your eye. Press Enter to select it.")
@@ -442,9 +448,10 @@ class FitPage(Page):
 
     def review(self, *, ready: bool, dots_lead: str) -> None:
         """The same eye views, opened from the screen step."""
-        if self.flow.fit_status is None:
+        status = self.flow.fit_status
+        if status is None:
             return
-        self._show_eyes()
+        self._show_eyes(status)
         if self.aiming:
             lead = "Aim with the arrow keys. Press Enter to select the pupil."
         elif ready:
@@ -496,7 +503,7 @@ class ScreenPage(ResultPage):
     def __init__(self, flow: SetupFlow, env: SetupHost, options: FitOptions) -> None:
         super().__init__(flow, env)
         self.options = options
-        self.picture = self._add_words("screen")
+        self.picture = self._add_picture("screen")
         self.message = _centred(size=15, role="warning")
         self.body.addWidget(self.message)
 
@@ -576,7 +583,7 @@ class ScreenPage(ResultPage):
 class DonePage(ResultPage):
     def __init__(self, flow: SetupFlow, env: SetupHost) -> None:
         super().__init__(flow, env)
-        self._add_words("done")
+        self._add_picture("done")
         self.body.addWidget(_centred("Click the eye near the clock for controls.", size=15, role="muted"))
 
     def refresh(self, now_ns: int) -> Footer:

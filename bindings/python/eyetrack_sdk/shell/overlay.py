@@ -8,13 +8,13 @@ with the dot; it is excluded from screen capture with WDA_EXCLUDEFROMCAPTURE.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
 import ctypes as ct
 import math
 import sys
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout, QWidget
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from PySide6.QtGui import QCloseEvent, QKeyEvent, QPaintEvent, QScreen
 
     from ..head_motion import HeadMotion
-    from ..runtime import TrackingRuntime
+    from ..shared_tracking import SharedTracking
 
 Rect = tuple[int, int, int, int]
 """Left, top, width and height in physical pixels."""
@@ -307,7 +307,7 @@ class DotOverlay:
         self._present_again = lambda: self.present(point, state=state, halo_px=halo_px, opacity=opacity, edge=edge,
                                                    test=test)
         screen = screen_at(point) if point is not None else None
-        if screen is None or opacity <= 0 or self.hidden_by_user:
+        if point is None or screen is None or opacity <= 0 or self.hidden_by_user:
             self.hide()
             return
         window = self._window(screen)
@@ -396,7 +396,7 @@ class OffsetTarget(QDialog):
 class AlignScreen(QWidget):
     """An intentional, temporary screen identity and saved-fit check."""
 
-    def __init__(self, runtime: TrackingRuntime, motion: HeadMotion, cancel: Callable[[], None] | None) -> None:
+    def __init__(self, runtime: SharedTracking, motion: HeadMotion, cancel: Callable[[], None] | None) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool)
         self.runtime, self.motion, self.cancel = runtime, motion, cancel
@@ -406,7 +406,7 @@ class AlignScreen(QWidget):
         self.setScreen(screen)
         self.setGeometry(screen.geometry())
         self.setCursor(Qt.CursorShape.BlankCursor)
-        self.last = None
+        self.last: tuple[int, str, bool] | None = None
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
@@ -488,15 +488,16 @@ class StageWindow(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         stage, target = self.stage, self.stage.target
-        here = target is not None and target.screen == self.screen_rect
-        local = target.centre - QPointF(self.geometry().topLeft()) if here else None
+        here = target if target is not None and target.screen == self.screen_rect else None
+        local = here.centre - QPointF(self.geometry().topLeft()) if here is not None else None
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(0, 0, 0, 228))
-        if local is not None and target.kind == "confirmed":
-            self._paint_captured(painter, local)
-        elif local is not None:
-            self._paint_target(painter, local, target.radius, target.progress)
+        if here is not None and local is not None:
+            if here.kind == "confirmed":
+                self._paint_captured(painter, local)
+            else:
+                self._paint_target(painter, local, here.radius, here.progress)
         if stage.paused:
             self._paint_paused(painter)
         elif local is not None or (target is None and self.primary):
@@ -588,7 +589,7 @@ class ScreenFitStage:
         self.caption, self.detail, self.progress = self.CAPTION, "Esc stops", 0.0
         self.done = self.total = 0
         self.paused, self.reason = False, ""
-        self._progress_state = None
+        self._progress_state: tuple[object, ...] | None = None
 
     @property
     def active(self) -> bool:

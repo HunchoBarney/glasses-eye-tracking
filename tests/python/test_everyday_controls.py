@@ -1,12 +1,13 @@
 """Everyday shell interactions, using only a temporary simulated glasses rig."""
-from dataclasses import replace
-from pathlib import Path
 import tempfile
 import time
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_tray_app as rig
+
 from eyetrack_sdk.status import Situation, tray_status
 from eyetrack_sdk.wearers import AppSettings, WearerDraft, WearerStore
 
@@ -77,6 +78,7 @@ class EverydayTests(unittest.TestCase):
     def test_flyout_and_context_menu_never_apply_the_release_position(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMenu
+
         from eyetrack_sdk.shell.tray import fill_menu
         shell = self.everyday()
         self.pointer.get = Mock(side_effect=AssertionError("menu coordinates read"))
@@ -137,7 +139,8 @@ class EverydayTests(unittest.TestCase):
 
     def test_a_failed_delete_leaves_the_active_wearer_as_it_was(self):
         shell = self.everyday()
-        broken = {"the settings cannot be saved": patch("eyetrack_sdk.wearers.write_json", side_effect=OSError("disk full")),
+        broken = {"the settings cannot be saved": patch("eyetrack_sdk.wearers.write_json",
+                                                          side_effect=OSError("disk full")),
                   "the file cannot be removed": patch("eyetrack_sdk.calibration_store.CalibrationStore.delete",
                                                            side_effect=PermissionError("in use"))}
         for reason, fault in broken.items():
@@ -185,6 +188,7 @@ class EverydayTests(unittest.TestCase):
 
     def test_start_with_windows_shows_off_once_its_folder_is_gone(self):
         from test_tray_logic import FakeRegistry
+
         from eyetrack_sdk.hotkeys import StartWithWindows
         from eyetrack_sdk.shell.app import TrayApp
         from eyetrack_sdk.shell.preferences import Preferences, start_command
@@ -316,6 +320,7 @@ class EverydayTests(unittest.TestCase):
 
     def test_a_silent_scene_camera_is_still_named_when_the_screen_check_times_out(self):
         from PySide6.QtWidgets import QLabel
+
         from eyetrack_sdk.head_motion import CAMERA_PROBLEM
         self.world.scene = Mock()
         self.world.scene.read.side_effect = lambda timeout_ms: time.sleep(.01)
@@ -353,6 +358,7 @@ class EverydayTests(unittest.TestCase):
 
     def test_keyboard_navigation_no_duplicate_switch_and_scrolling_survives_refresh(self):
         from PySide6.QtTest import QTest
+
         from eyetrack_sdk.shell.widgets import Segmented
         shell = self.everyday()
         shell.open_flyout()
@@ -367,11 +373,11 @@ class EverydayTests(unittest.TestCase):
         self.assertEqual(ui.page, "dot")
         rig.APP.processEvents()
         self.assertTrue(all(w.accessibleName() for w in ui.findChildren(Segmented)))
-        bar = ui.scroll.verticalScrollBar()
+        bar = ui.scroll_area.verticalScrollBar()
         bar.setValue(80)
         position = bar.value()
         ui.show_page("wearers")
         ui.show_page("dot")
         rig.APP.processEvents()
         self.assertEqual(bar.value(), position)
-        self.assertEqual(ui.scroll.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(ui.scroll_area.horizontalScrollBar().maximum(), 0)

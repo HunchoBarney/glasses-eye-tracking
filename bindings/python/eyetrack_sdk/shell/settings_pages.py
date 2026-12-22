@@ -1,7 +1,7 @@
 """The pages of Settings. Only what works today; every change applies at once."""
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt
@@ -12,7 +12,7 @@ from ..hotkeys import DEFAULT_SHORTCUTS
 from . import theme
 from .instrument import Illustration
 from .overlay import OPACITIES, SIZES, paint_dot
-from .widgets import Badge, Icon, Kbd, Label, Segmented, Switch, button, card, section, setting_row
+from .widgets import Badge, Card, Icon, Kbd, Label, Segmented, Switch, button, section, setting_row
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QPaintEvent
@@ -48,12 +48,12 @@ class DotPreview(QWidget):
         width = self.width() / 3
         for index, (state, halo, label) in enumerate((("tracking", 22, "Both eyes"), ("one_eye", 29, "One eye"),
                                                       ("lost", 34, "On hold"))):
-            x = (index + .5) * width
+            centre = (index + .5) * width
             painter.setOpacity(1)
             painter.setPen(QColor("#e7e8ea"))
             painter.drawText(QRectF(index * width, 77, width, 20), Qt.AlignmentFlag.AlignCenter, label)
             painter.setOpacity(OPACITIES[self.settings["dot_opacity"]])
-            paint_dot(painter, QPointF(x, 42), state, halo, scale=scale, style=self.settings["dot_style"])
+            paint_dot(painter, QPointF(centre, 42), state, halo, scale=scale, style=self.settings["dot_style"])
         painter.end()
 
 
@@ -69,7 +69,7 @@ class DotOptions(Segmented):
         width = max(self.fontMetrics().horizontalAdvance(text) for _, text in self.options)
         self.setMinimumWidth(len(self.options) * max(60, width + 4))
 
-    def _positions(self) -> Iterable[tuple[str, str, QRectF]]:
+    def _positions(self) -> Iterator[tuple[str, str, QRectF]]:
         width = self.width() / len(self.options)
         for i, (key, label) in enumerate(self.options):
             yield key, label, QRectF(i * width, 0, width, self.height())
@@ -253,11 +253,11 @@ class DotPage(SettingsPage):
                                      role="warning", wrap=True)
         self.body.addWidget(self.capture_warning)
         self.body.addLayout(self._build_look())
-        controls = card()
-        controls.layout().addWidget(setting_row(
+        controls = Card()
+        controls.body.addWidget(setting_row(
             "Style", "A larger halo means less certainty.",
             self._choice("dot_style", "Style", (("ring", "Ring"), ("solid", "Solid"))), first=True))
-        controls.layout().addWidget(setting_row(
+        controls.body.addWidget(setting_row(
             "Smoothing", "Steady for reading. Responsive for quick glances.",
             self._choice("motion", "Smoothing", (("steady", "Steady"), ("balanced", "Balanced"),
                                                  ("responsive", "Responsive")))))
@@ -278,12 +278,12 @@ class DotPage(SettingsPage):
         return row
 
     def _tile(self, key: str, text: str, values: Sequence[str]) -> QFrame:
-        tile = card()
+        tile = Card()
         tile.setProperty("role", "tile")
-        tile.layout().setContentsMargins(10, 10, 10, 6)
-        tile.layout().addWidget(Label(text, size=15))
+        tile.body.setContentsMargins(10, 10, 10, 6)
+        tile.body.addWidget(Label(text, size=15))
         options = DotOptions(key, [(value, value.title()) for value in values], self.app.settings[key])
-        tile.layout().addWidget(self._connect(options, key, text))
+        tile.body.addWidget(self._connect(options, key, text))
         return tile
 
     def refresh(self) -> None:
@@ -348,18 +348,19 @@ class WearersPage(SettingsPage):
                                 wrap=True), 1)
         heading.addWidget(add)
         self.body.addLayout(heading)
-        frame = card()
+        frame = Card()
         self.body.addWidget(frame)
         saved, selected = app.wearers.saved.list(), app.wearers.current()
         selected_id = selected.id if selected else None
         if not saved:
-            frame.layout().addLayout(self._nobody())
+            frame.body.addLayout(self._nobody())
         for index, wearer in enumerate(sorted(saved, key=lambda item: item.id != selected_id)):
-            frame.layout().addWidget(self._row(wearer, selected=wearer.id == selected_id, first=index == 0))
+            frame.body.addWidget(self._row(wearer, selected=wearer.id == selected_id, first=index == 0))
         problem = self._problem()
-        if selected and problem:
+        if selected and problem and problem.action:
+            command = problem.action
             fix = button(problem.action_label)
-            fix.clicked.connect(lambda: app.do(problem.action))
+            fix.clicked.connect(lambda: app.do(command))
             self.body.addWidget(setting_row(problem.title, problem.detail, fix))
 
     @staticmethod
@@ -421,12 +422,12 @@ class CamerasPage(SettingsPage):
     def _build(self) -> None:
         app = self.app
         self.body.addWidget(self._build_preview())
-        table = card()
+        table = Card()
         self.badges: dict[str, tuple[Label, Badge]] = {}
         for index, (role, name) in enumerate(self.ROLES):
             device, badge = Label("", size=13, role="muted", wrap=True), Badge("", "neutral")
             self.badges[role] = device, badge
-            table.layout().addWidget(setting_row(name, None, [device, badge], first=index == 0))
+            table.body.addWidget(setting_row(name, None, [device, badge], first=index == 0))
         self.body.addWidget(table)
         self.check, self.match = button("Check eye views"), button("Match eyes")
         self.check.clicked.connect(lambda: app.open_setup("fit"))
@@ -437,8 +438,8 @@ class CamerasPage(SettingsPage):
         self.mode.addItem("Wide · 640 × 480 · 30 Hz", "detail")
         self.mode.addItem("Fast · 320 × 240 · up to 120 Hz", "fast")
         self.mode.activated.connect(self._select_mode)
-        table.layout().addWidget(setting_row("Eye cameras", None, [self.check, self.match]))
-        table.layout().addWidget(setting_row("Camera mode", "Changing mode restarts the cameras. Fast crops "
+        table.body.addWidget(setting_row("Eye cameras", None, [self.check, self.match]))
+        table.body.addWidget(setting_row("Camera mode", "Changing mode restarts the cameras. Fast crops "
                                              "the image and may need a new screen fit.", self.mode))
         self.refit = button("Set up this mode")
         self.refit.clicked.connect(lambda: app.open_setup("screen"))
@@ -450,7 +451,8 @@ class CamerasPage(SettingsPage):
         self.motion.clicked.connect(self._toggle_preview)
         self.realign = button("Try again", "accent")
         self.realign.clicked.connect(app.head_movement.realign)
-        self._command: str | None = None
+        self._command = ""
+        """What the button that helps does. Empty when there is nothing to press."""
         self.recover = button("", "accent")
         self.recover.clicked.connect(lambda: app.do(self._command))
         layout = QVBoxLayout()
@@ -468,8 +470,8 @@ class CamerasPage(SettingsPage):
             actions.addWidget(item)
         actions.addStretch(1)
         layout.addLayout(actions)
-        panel = card()
-        panel.layout().addLayout(layout)
+        panel = Card()
+        panel.body.addLayout(layout)
         return panel
 
     def _toggle_preview(self) -> None:
@@ -510,12 +512,12 @@ class CamerasPage(SettingsPage):
         motion, problem = movement.current(), movement.problem()
         hint, self._command, label = self._running_advice(problem) if motion else self._advice(status)
         self.hint.setText(hint)
-        self.recover.setVisible(self._command is not None)
+        self.recover.setVisible(bool(self._command))
         self.recover.setText(label)
         self.realign.setVisible(motion is not None and movement.alignment is None)
-        self.realign.setEnabled(not (motion and motion.error and motion.thread.is_alive()))
+        self.realign.setEnabled(not (motion and motion.error and motion.thread and motion.thread.is_alive()))
         self.realign.setText("Try again" if problem else "Check again")
-        self.motion.setVisible(self._command is None)
+        self.motion.setVisible(not self._command)
         self.motion.setEnabled(motion is not None or (free and self.app.controller.has_mapping))
         self.motion.setText("Use eyes only" if motion else "Start preview")
         kind = "normal" if motion else "accent"
@@ -524,13 +526,13 @@ class CamerasPage(SettingsPage):
             self.motion.style().unpolish(self.motion)
             self.motion.style().polish(self.motion)
 
-    def _running_advice(self, problem: str | None) -> tuple[str, str | None, str]:
+    def _running_advice(self, problem: str | None) -> tuple[str, str, str]:
         """What to say about the preview, and the command and label of the button that helps."""
         checking = self.app.head_movement.alignment is not None
         return problem or ("Checking the main screen…" if checking else
-                           "Main screen only. Pointer actions are off. Keep all four edges in view."), None, ""
+                           "Main screen only. Pointer actions are off. Keep all four edges in view."), "", ""
 
-    def _advice(self, status: Status) -> tuple[str, str | None, str]:
+    def _advice(self, status: Status) -> tuple[str, str, str]:
         """The same before the preview starts."""
         app = self.app
         if status.action:
@@ -541,9 +543,9 @@ class CamerasPage(SettingsPage):
         if not app.settings["show_dot"]:
             return "Show the gaze dot before starting a preview.", "toggle_dot", "Show gaze dot"
         if app.setup_window:
-            return "Finish setup before starting a preview.", None, ""
+            return "Finish setup before starting a preview.", "", ""
         return ("Opens the front camera for this session. Face the whole main screen and follow the dot. "
-                "Pointer actions stay off."), None, ""
+                "Pointer actions stay off."), "", ""
 
 
 class DiagnosticsPage(SettingsPage):
@@ -586,8 +588,8 @@ class DiagnosticsPage(SettingsPage):
             for column, label in enumerate(row):
                 grid.addWidget(label, index, column)
             self.cells.append(row)
-        table = card()
-        table.layout().addLayout(grid)
+        table = Card()
+        table.body.addLayout(grid)
         return table
 
     def refresh(self) -> None:

@@ -3,18 +3,27 @@ import random
 import statistics
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 
 from eyetrack_sdk import Sdk
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.experimental import ExperimentalApi
 from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import (
-    ClockDomain, EstimateKind, InvalidReason, SampleApi, SourceKind, Timestamp,
+    ClockDomain,
+    EstimateKind,
+    InvalidReason,
+    SampleApi,
+    SourceKind,
+    Timestamp,
 )
 from eyetrack_sdk.screen_map import AffineMap
 from eyetrack_sdk.tracking import (
-    CalibrationSession, TRAIN_TARGETS, VALIDATION_TARGETS,
-    QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
+    QUICK_TRAIN_TARGETS,
+    QUICK_VALIDATION_TARGETS,
+    TRAIN_TARGETS,
+    VALIDATION_TARGETS,
+    CalibrationSession,
 )
 
 
@@ -191,7 +200,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         sides = [point[0] < 0 for point in points]
         self.assertEqual(len(sides), 21)
         self.assertEqual(sum(sides), 10)
-        self.assertLessEqual(sum(a != b for a, b in zip(sides, sides[1:])), 3)
+        self.assertLessEqual(sum(a != b for a, b in pairwise(sides)), 3)
         for _ in points:
             self.collect_target()
         self.assertEqual(self.session.stage, "live")
@@ -242,8 +251,8 @@ class CalibrationWorkflowTests(unittest.TestCase):
         self.assertIn("Too few", self.session.message)
 
     def test_no_calibration_live_event_is_valid_contract_but_has_no_point(self):
-        from eyetrack_sdk.samples import InvalidReason
         from eyetrack_sdk.capture import CaptureApi
+        from eyetrack_sdk.samples import InvalidReason
         session = CalibrationSession(self.api)
         sample = session.estimate(None, CaptureApi(self.sdk).now())
         SampleApi(self.sdk).validate_sample(sample)
@@ -547,7 +556,7 @@ class CalibrationPacingTests(unittest.TestCase):
         return self.time, token, target
 
     def capture_current(self):
-        started, token, target = self.start_capture()
+        started, _, target = self.start_capture()
         for index in range(1, 31):
             self.feed(started + index * 40_000_000, target)
         self.assertEqual(self.session.collection(self.time)["phase"], "captured")
@@ -720,7 +729,7 @@ class CalibrationPacingTests(unittest.TestCase):
             self.tick(ns, (change(pair[0], ns), pair[1]))
             self.assertEqual(len(self.session.hold.frames), 1)
             self.assertEqual(self.session.hold.sequence, first)
-        for index, eye_index in enumerate((0, 1, 0, 1), 1):
+        for eye_index in (0, 1, 0, 1):
             ns = self.time + 2_000_000
             pair = list(self.pair(ns, target))
             pair[eye_index] = replace(pair[eye_index], sequence=first[eye_index])
@@ -741,7 +750,7 @@ class CalibrationPacingTests(unittest.TestCase):
         started, _, target = self.start_capture()
         self.tick(started + 1_100_000_000)
         self.assertLess(self.session.collection(self.time)["progress"], 0.1)
-        for i in range(10):
+        for _ in range(10):
             self.feed(self.time + 8_000_000, target)
         end = started + self.session.COLLECT_NS
         right, left = self.pair(end + 5_000_000, target)

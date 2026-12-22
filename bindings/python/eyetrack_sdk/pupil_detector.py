@@ -7,10 +7,11 @@ but no geometry.
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from . import Orientation, PixelFormat
-from .experimental import ExperimentalApi, EyeFeature
+if TYPE_CHECKING:
+    from . import Orientation, PixelFormat
+    from .experimental import ExperimentalApi, EyeFeature
 
 DETECTORS = ("pure", "v9")
 DEFAULT_DETECTOR = "v9"

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from . import Orientation, PixelFormat
-from .camera_settings import EYE_ROLES
+from .camera_profile import EYE_ROLES
 from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
@@ -27,8 +27,10 @@ from .shared_tracking import SharedTracking
 from .tracking import CalibrationSession
 
 if TYPE_CHECKING:
+    from .app_state import StreamRow
     from .camera_profile import CameraConfig
     from .onboarding import SetupFlow
+    from .tracking import Targets
 
 Shift = tuple[int, int]  # How far an arm has moved an eye camera, in pixels.
 
@@ -44,7 +46,7 @@ def now_ts() -> Timestamp:
 
 
 def _opening(t: float) -> float:
-    return max(0.0, math.sin(math.pi * t)) ** 0.85
+    return math.pow(max(0.0, math.sin(math.pi * t)), 0.85)
 
 
 class _EyeArt:
@@ -52,7 +54,7 @@ class _EyeArt:
 
     def __init__(self, side: str):
         self.side = side
-        self._bases = {}
+        self._bases: dict[tuple[Shift, bool], tuple[bytes, list[tuple[int, int] | None]]] = {}
 
     def base(self, shift: Shift, closed: bool) -> tuple[bytes, list[tuple[int, int] | None]]:
         key = (shift, closed)
@@ -72,9 +74,7 @@ class _EyeArt:
                 value -= 60 * brow
                 line.append(int(max(0, min(255, value))))
             rows.append(line)
-        spans = []
-        for y in range(H):
-            spans.append(None)
+        spans: list[tuple[int, int] | None] = [None] * H
         if not closed:
             left, right = 40 + ox, 280 + ox
             for x in range(max(0, left), min(W, right)):
@@ -136,26 +136,30 @@ class _EyeArt:
     def pupil_visible(self, shift: Shift, pupil: Point) -> bool:
         _, spans = self.base(shift, False)
         x, y = int(pupil[0]), int(pupil[1] + 6)
-        return 0 <= y < H and spans[y] is not None and spans[y][0] <= x < spans[y][1]
+        span = spans[y] if 0 <= y < H else None
+        return span is not None and span[0] <= x < span[1]
 
 
 class SimPointer:
     """A position private to one simulated session, never the OS cursor."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.position = (0, 0)
 
     def get(self) -> tuple[int, int]:
         return self.position
 
     def set(self, point: tuple[int, int]) -> bool:
-        self.position = tuple(point)
+        x, y = point
+        self.position = x, y
         return True
 
 
 class SimWorld:
     """The simulated wearer and glasses. Fields are plain so a script or the
     autopilot can change them while the runtime runs."""
+    scene: Any
+    """A stand-in scene camera, for tests and benches that need one."""
 
     def __init__(self, *, seed: int = 7, left_device: int = 0, displays: int = 1):
         self.random = random.Random(seed)
@@ -164,15 +168,15 @@ class SimWorld:
         self.art = {"left": _EyeArt("left"), "right": _EyeArt("right")}
         self.arm = {"left": (0, 0), "right": (0, 0)}
         self.detection = {"left": 0.96, "right": 0.97}
-        self.closed = set()
+        self.closed: set[str] = set()
         self.glasses_on = True
-        self.unplugged = set()
+        self.unplugged: set[str] = set()
         self.plugged = True
-        self.gaze_override = None
-        self.look_around_since = None
+        self.gaze_override: Point | None = None
+        self.look_around_since: float | None = None
         self.started = time.monotonic()
         self.displays = displays
-        self.events = []
+        self.events: list[Any] = []
 
     def cameras(self) -> tuple[CameraInfo, ...]:
         if not self.plugged:
@@ -221,7 +225,7 @@ class SimWorld:
                 self.arm["left"] = (0, 0)
             if now - self._fit_since >= 4.5 and self.look_around_since is None:
                 self.look_around_since = now
-        elif self.look_around_since is not None and flow.step != "fit":
+        elif self.look_around_since is not None:
             self.look_around_since = None
 
 
@@ -234,17 +238,18 @@ class SimRuntime(SharedTracking):
     def __init__(self, world: SimWorld, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
                  assignment_confirmed: bool = True, camera_connections: dict[str, str | None] | None = None,
                  fit_api: Any = None):
+        dot: Any = SimpleNamespace(clear=lambda: None)
         super().__init__(CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED),
-                         SimpleNamespace(now=now_ts, cameras=world.cameras), SimpleNamespace(clear=lambda: None),
+                         SimpleNamespace(now=now_ts, cameras=world.cameras), dot,
                          assignment_confirmed=assignment_confirmed)
         self.world, self.profile, self.eye_mode = world, profile, eye_mode
         self.camera_connections = camera_connections or {}
-        self.thread = None
+        self.thread: threading.Thread | None = None
         self._sequence = 0
-        self._marks = {role: [] for role in EYE_ROLES}
-        self._last_image = {}
-        self._last_eye = {}
-        self._started_ns = None
+        self._marks: dict[str, list[tuple[float, bool]]] = {role: [] for role in EYE_ROLES}
+        self._last_image: dict[str, int] = {}
+        self._last_eye: dict[str, int] = {}
+        self._started_ns: int | None = None
         self.configs = {config.role: config for config in profile}
 
     def physical(self, role: str) -> str | None:
@@ -298,7 +303,7 @@ class SimRuntime(SharedTracking):
             feature = (EyeFeature(True, x, y, 17.0, 14.0, 0.8, 0.0, 0.9, 0.3) if found else
                        EyeFeature.missing())
             state = ("tracking" if found else "unselected" if role not in self.selected_regions else "searching")
-            frame = SimpleNamespace(data=raw, row_stride=W * 3, metadata=SimpleNamespace(
+            frame: Any = SimpleNamespace(data=raw, row_stride=W * 3, metadata=SimpleNamespace(
                 sequence=self._sequence, width=W, height=H, received_time=now,
                 pixel_format=PixelFormat.BGR24, source_kind=SourceKind.SIMULATED))
             roi = (max(0, int(x) - 60), max(0, int(y) - 45), 120, 90)
@@ -313,7 +318,7 @@ class SimRuntime(SharedTracking):
                 if found or (self.world.glasses_on and side not in self.world.unplugged):
                     self._last_eye[role] = now.value_ns
         with self.lock:
-            pair = tuple(self.observations.get(role) for role in EYE_ROLES)
+            pair = self.gaze_pair()
             self.session.tick(pair, now_ts())
             self.session.estimate(pair, now_ts())
         self.input_event.set()
@@ -365,11 +370,11 @@ class SimRuntime(SharedTracking):
                 self.session.reset("Pupil lock updated.")
 
     def calibrate(self, width: int, height: int, *, mode: str = "quick", require_presentation: bool = False,
-                  targets: tuple | None = None) -> bool:
+                  targets: Targets | None = None) -> bool:
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
-            pair = tuple(self.observations[role] for role in EYE_ROLES if role in self.observations)
+            pair = self.gaze_pair()
             if self.selected_regions != set(EYE_ROLES) or not self.session.usable(pair, now_ts()):
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
@@ -377,21 +382,22 @@ class SimRuntime(SharedTracking):
                 self.session.start(width, height, mode="quick",
                                    require_presentation=require_presentation, targets=targets)
                 self.session.mode = "full"
-                self.session.api = SimpleNamespace(fit=AffineMap)
+                straight_only: Any = SimpleNamespace(fit=AffineMap)
+                self.session.api = straight_only
             else:
                 self.session.start(width, height, mode=mode,
                                    require_presentation=require_presentation, targets=targets)
             return True
 
-    def export_calibration(self) -> dict | None:
+    def export_calibration(self) -> dict[str, Any] | None:
         with self.lock:
             mapping = super().export_calibration()
             if mapping is not None and self.session.api is not None and not hasattr(self.session.api, "detect"):
                 mapping["mode"] = "quick"
             return mapping
 
-    def performance_snapshot(self) -> dict[str, dict]:
-        result = {}
+    def performance_snapshot(self) -> dict[str, StreamRow]:
+        result: dict[str, StreamRow] = {}
         with self.lock:
             for role in EYE_ROLES:
                 marks = self._marks[role]

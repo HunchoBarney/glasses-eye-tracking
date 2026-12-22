@@ -17,13 +17,16 @@ degree moves it 8 px.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from . import Orientation, PixelFormat
-from .capture import CapturedFrame
 from .vision import opencv
+
+if TYPE_CHECKING:
+    from .capture import CapturedFrame
 
 cv2 = opencv()
 
@@ -31,7 +34,7 @@ Quad = NDArray[np.float32]
 GrayImage = NDArray[np.uint8]
 
 SIZE = (960, 540)
-UNIT: Quad = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
+UNIT: Quad = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32)
 SIDE_DIRECTIONS = np.roll(UNIT, -1, axis=0) - UNIT
 CORNERS = np.arange(4)
 
@@ -126,12 +129,12 @@ def scene_image(frame: CapturedFrame, orientation: Orientation) -> GrayImage:
     return gray
 
 
-def project(matrix: NDArray, points: Quad | list[tuple[float, float]]) -> Quad:
-    return cv2.perspectiveTransform(np.float32([points]), matrix)[0]
+def project(matrix: NDArray[Any], points: Quad | list[tuple[float, float]]) -> Quad:
+    return cv2.perspectiveTransform(np.array([points], np.float32), matrix)[0]
 
 
-def homography(src: Quad, dst: Quad) -> NDArray:
-    return cv2.getPerspectiveTransform(np.float32(src), np.float32(dst))
+def homography(src: Quad, dst: Quad) -> NDArray[Any]:
+    return cv2.getPerspectiveTransform(np.asarray(src, np.float32), np.asarray(dst, np.float32))
 
 
 def plausible(quad: Quad) -> bool:
@@ -150,10 +153,10 @@ def plausible(quad: Quad) -> bool:
     return bool(upright.min() > MIN_UPRIGHT_COS and np.abs(corners).max() < MAX_CORNER_COS)
 
 
-def saved_quad(corners: list | None) -> Quad | None:
+def saved_quad(corners: list[Any] | None) -> Quad | None:
     """A reference read back from the wearer's file, if it still describes a display."""
     try:
-        quad = np.float32(corners)
+        quad: Quad = np.array(corners, np.float32)
     except (ValueError, TypeError, OverflowError):
         return None
     return quad if quad.shape == (4, 2) and plausible(quad) else None
@@ -162,19 +165,19 @@ def saved_quad(corners: list | None) -> Quad | None:
 @dataclass(frozen=True)
 class _RimFit:
     """One line (a, b, c) per side, and which sides the image really showed."""
-    lines: NDArray
+    lines: NDArray[Any]
     measured: NDArray[np.bool_]
 
     def quad(self) -> Quad | None:
         return _quad(self.lines) if self.measured.all() else None
 
 
-def outer_edges(gray: GrayImage, guess: Quad, offsets: NDArray) -> Quad | None:
+def outer_edges(gray: GrayImage, guess: Quad, offsets: NDArray[Any]) -> Quad | None:
     """The rim near a guess, only if this image alone shows all four sides."""
     return _fit_rim(gray, guess, offsets).quad()
 
 
-def _fit_rim(gray: GrayImage, guess: Quad, offsets: NDArray) -> _RimFit:
+def _fit_rim(gray: GrayImage, guess: Quad, offsets: NDArray[Any]) -> _RimFit:
     side = np.roll(guess, -1, axis=0) - guess
     outward = np.column_stack((side[:, 1], -side[:, 0])) / np.linalg.norm(side, axis=1)[:, None]
     points = (guess[:, None, None] + side[:, None, None] * ALONG[None, :, None, None] +
@@ -185,7 +188,7 @@ def _fit_rim(gray: GrayImage, guess: Quad, offsets: NDArray) -> _RimFit:
     return _RimFit(_line(guess + outward * intercept, side + outward * slope), measured)
 
 
-def _bezel_edges(levels: NDArray, offsets: NDArray) -> tuple[NDArray, NDArray]:
+def _bezel_edges(levels: NDArray[Any], offsets: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any]]:
     """How far outward the dark bezel ends at each sampled point, and where such an edge exists."""
     inner = levels[:, :, :-EDGE_STEP_PX]
     contrast = levels[:, :, EDGE_STEP_PX:] - inner
@@ -199,7 +202,7 @@ def _bezel_edges(levels: NDArray, offsets: NDArray) -> tuple[NDArray, NDArray]:
     return edge, is_edge.any(axis=2)
 
 
-def _fit_lines(edge: NDArray, found: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+def _fit_lines(edge: NDArray[Any], found: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
     """A straight line through each side's edge points, ignoring outliers: intercept, slope, trusted."""
     trusted = found.sum(axis=1) >= MIN_EDGE_POINTS
     kept = found & (np.abs(edge - _median(edge, found)) < MEDIAN_TOLERANCE_PX)
@@ -209,17 +212,17 @@ def _fit_lines(edge: NDArray, found: NDArray) -> tuple[NDArray, NDArray, NDArray
         kept = found & (np.abs(edge - (intercept + slope * ALONG)) < tolerance)
     trusted &= ((kept.sum(axis=1) >= MIN_LINE_POINTS) &
                 kept[:, NEAR_START].any(axis=1) & kept[:, NEAR_END].any(axis=1))
-    return intercept, slope, trusted
+    return intercept, slope, trusted  # type: ignore[possibly-undefined]  # There are two tolerances to try.
 
 
-def _median(values: NDArray, kept: NDArray) -> NDArray:
+def _median(values: NDArray[Any], kept: NDArray[Any]) -> NDArray[Any]:
     """Row medians of the kept values. np.nanmedian is far slower and warns on empty rows."""
     ordered = np.sort(np.where(kept, values, np.inf))
     middle = np.maximum(0, kept.sum(axis=1, keepdims=True) - [1, 0]) // 2
     return np.take_along_axis(ordered, middle, axis=1).mean(axis=1, keepdims=True)
 
 
-def _least_squares(edge: NDArray, kept: NDArray) -> tuple[NDArray, NDArray]:
+def _least_squares(edge: NDArray[Any], kept: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any]]:
     count = np.maximum(1, kept.sum(axis=1, keepdims=True))
     mean_x = (kept * ALONG).sum(axis=1, keepdims=True) / count
     mean_y = (kept * edge).sum(axis=1, keepdims=True) / count
@@ -229,28 +232,28 @@ def _least_squares(edge: NDArray, kept: NDArray) -> tuple[NDArray, NDArray]:
     return mean_y - slope * mean_x, slope
 
 
-def _line(point: NDArray, direction: NDArray) -> NDArray:
+def _line(point: NDArray[Any], direction: NDArray[Any]) -> NDArray[Any]:
     """(a, b, c) with ax + by + c = 0, so that the cross product of two lines is where they meet."""
     x, y, dx, dy = point[..., 0], point[..., 1], direction[..., 0], direction[..., 1]
     return np.stack((-dy, dx, dy * x - dx * y), axis=-1)
 
 
-def _crossings(lines: NDArray, corners: NDArray = CORNERS) -> NDArray | None:
+def _crossings(lines: NDArray[Any], corners: NDArray[Any] = CORNERS) -> NDArray[Any] | None:
     crossing = np.cross(lines[corners - 1], lines[corners])
     if np.abs(crossing[:, 2]).min() < MIN_CROSSING:
         return None
     return crossing[:, :2] / crossing[:, 2:]
 
 
-def _quad(lines: NDArray) -> Quad | None:
+def _quad(lines: NDArray[Any]) -> Quad | None:
     corners = _crossings(lines)
     if corners is None:
         return None
-    quad = np.float32(corners)
+    quad = corners.astype(np.float32)
     return quad if plausible(quad) else None
 
 
-def _ends(side: int) -> NDArray:
+def _ends(side: int) -> NDArray[Any]:
     """The two corners of a side, counting on past the last one."""
     return np.array((side, side + 1)) % 4
 
@@ -267,7 +270,7 @@ def _guess_hidden_side(fit: _RimFit, hidden: int, rim: Quad) -> Quad | None:
     return _quad(lines)
 
 
-def _width_change(change: NDArray) -> float:
+def _width_change(change: NDArray[Any]) -> float:
     return abs(change[[0, 3], 0].mean() - change[[1, 2], 0].mean())
 
 
@@ -291,11 +294,11 @@ def _on_this_screen(gray: GrayImage, before: Quad, rim: Quad, limit: float) -> Q
     return match
 
 
-def _same_shape(change: NDArray, seconds: float) -> bool:
+def _same_shape(change: NDArray[Any], seconds: float) -> bool:
     return np.abs(change - change.mean(axis=0)).max() <= SHAPE_CHANGE.after(seconds)
 
 
-def _continuous(change: NDArray, seconds: float) -> bool:
+def _continuous(change: NDArray[Any], seconds: float) -> bool:
     return np.abs(change).max() <= MOVEMENT.after(seconds) and _same_shape(change, seconds)
 
 
@@ -304,20 +307,20 @@ class _Sighting:
     """Where the rim was at one moment. A hidden side is a guess, and makes the sighting a search hint only."""
     rim: Quad
     ns: int
-    velocity: NDArray  # px/s, per corner or shared by all four.
+    velocity: NDArray[Any]  # px/s, per corner or shared by all four.
     hidden: int | None = None
 
 
-def _velocity(change: NDArray, seconds: float) -> NDArray:
+def _velocity(change: NDArray[Any], seconds: float) -> NDArray[Any]:
     return np.clip(change / seconds, -MAX_SPEED, MAX_SPEED)
 
 
 def _same_rim_moved(gray: GrayImage, last: _Sighting, rim: Quad, ns: int) -> _Sighting | None:
     seconds = (ns - last.ns) / NS_PER_S
-    rim = _on_this_screen(gray, last.rim, rim, WIDTH_CHANGE.after(seconds))
-    if rim is None or not _continuous(rim - last.rim, seconds):
+    ours = _on_this_screen(gray, last.rim, rim, WIDTH_CHANGE.after(seconds))
+    if ours is None or not _continuous(ours - last.rim, seconds):
         return None
-    return _Sighting(rim, ns, _velocity(rim - last.rim, seconds))
+    return _Sighting(ours, ns, _velocity(ours - last.rim, seconds))
 
 
 class ScreenTracker:
@@ -349,7 +352,7 @@ class ScreenTracker:
         ids = ids.ravel().tolist()
         if any(ids.count(code) != 1 for code in CODE_IDS):
             return None
-        codes = np.float32([found[ids.index(code)][0] for code in CODE_IDS])
+        codes = np.array([found[ids.index(code)][0] for code in CODE_IDS], np.float32)
         tops = codes[:, 1] - codes[:, 0]
         if np.linalg.norm(tops, axis=1).min() < MIN_CODE_PX:
             return None
@@ -387,9 +390,9 @@ class ScreenTracker:
         if sighting is None:
             self.missed = True
             return None
-        needs_confirming = self.missed or ns - self.seen.ns > MAX_STEP_NS
+        needs_confirming = self.missed or self.seen is None or ns - self.seen.ns > MAX_STEP_NS
         self._remember(sighting)
-        if needs_confirming:
+        if needs_confirming or self.inset is None:
             return None
         self.problem = ""
         return project(homography(UNIT, sighting.rim), self.inset)
@@ -420,19 +423,20 @@ class ScreenTracker:
             return None
         if last.hidden is None:
             return _same_rim_moved(gray, last, rim, ns)
-        return self._hidden_side_returned(last, rim, ns)
+        return self._hidden_side_returned(last, last.hidden, rim, ns)
 
     def _search_from(self, ns: int) -> _Sighting | None:
         """The newest sighting, unless it is too old to be sure it is still this display."""
         partial, self.partial = self.partial, None
         last = partial if partial and 0 < ns - partial.ns <= MAX_STEP_NS else self.seen
-        if last is None or not 0 < ns - last.ns <= MAX_GAP_NS or ns - self.seen.ns > MAX_PARTIAL_NS:
+        if (last is None or self.seen is None or not 0 < ns - last.ns <= MAX_GAP_NS or
+                ns - self.seen.ns > MAX_PARTIAL_NS):
             return None
         return last
 
     def _three_sided_hint(self, fit: _RimFit, last: _Sighting, ns: int) -> _Sighting | None:
         """Where to look next while one side stays hidden."""
-        if fit.measured.sum() != 3:
+        if fit.measured.sum() != 3 or self.seen is None:
             return None
         hidden = int(np.argmin(fit.measured))
         if last.hidden not in (None, hidden):
@@ -443,13 +447,13 @@ class ScreenTracker:
             return None
         return _Sighting(rim, ns, _velocity(rim - last.rim, seconds), hidden)
 
-    def _hidden_side_returned(self, last: _Sighting, rim: Quad, ns: int) -> _Sighting | None:
+    def _hidden_side_returned(self, last: _Sighting, hidden: int, rim: Quad, ns: int) -> _Sighting | None:
         """All four sides again. The one that was hidden must have moved with the side opposite."""
         seconds = (ns - last.ns) / NS_PER_S
         change = rim - last.rim
-        watched, returned = change[_ends(last.hidden + 2)], change[_ends(last.hidden)]
+        watched, returned = change[_ends(hidden + 2)], change[_ends(hidden)]
         shift = watched.mean(axis=0)
-        if (not _continuous(watched, seconds)
+        if (self.seen is None or not _continuous(watched, seconds)
                 or np.abs(returned.mean(axis=0) - shift).max() > MAX_RETURN_MISMATCH_PX
                 or not _same_shape(rim - self.seen.rim, (ns - self.seen.ns) / NS_PER_S)):
             return None

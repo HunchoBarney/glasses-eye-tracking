@@ -7,13 +7,14 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from .desktop_dot import DesktopDot
+from .desktop_dot import DesktopDot, DotMarker
 from .dot_presenter import DotPresenter, DotView
 from .errors import Fault, FaultCode
 from .samples import SourceKind, Timestamp
 
 if TYPE_CHECKING:
     from .camera_session import CameraSession
+    from .fit_screens import FitSurface
     from .head_motion import HeadMotion
     from .presentation import ReferencePresenter
     from .screen_fit import ScreenFit
@@ -31,7 +32,7 @@ class DesktopOutput:
     POINTER_LOOKS = ("tracking", "one_eye")
     POINTER_MAX_AGE_NS = DotPresenter.HOLD_NS
 
-    def __init__(self, reference: ReferencePresenter | None, marker: object | None):
+    def __init__(self, reference: ReferencePresenter | None, marker: DotMarker | None):
         self.reference, self.dot = reference, DesktopDot(marker)
         self.presenter = DotPresenter()
         self.enabled = False
@@ -115,16 +116,17 @@ class DesktopOutput:
         if self._undrawn_since is None:
             self._undrawn_since = now
         dot = self.dot
-        if dot.drawn_at is None or now - self._undrawn_since < DotPresenter.BLINK_NS / 1e9:
+        drawn_at = dot.drawn_at
+        if drawn_at is None or now - self._undrawn_since < DotPresenter.BLINK_NS / 1e9:
             return
-        if self._draw(lambda: dot.show_error(dot.drawn_at, fault.message)):
+        if self._draw(lambda: dot.show_error(drawn_at, fault.message)):
             dot.forget()
             self._draw(dot.hide)
 
     def _present_reference(self, cameras: CameraSession, fit: ScreenFit) -> None:
         if self.reference is None or not cameras.tracking:
             return
-        runtime = cameras.runtime
+        runtime = cameras.open_runtime
         progress = runtime.fit_progress(runtime.capture_api.now())
         collection = {**progress.collection, "simulated": True} if runtime.simulated else progress.collection
         self.reference.show(progress.target, collection, fit.surface, time.monotonic(), runtime.present_target)
@@ -146,9 +148,9 @@ class DesktopOutput:
         elif fit.running or not self.enabled:
             self._hide_gaze()
         elif fit.suspect and fit.screens.displays:
-            self._present_suspect(cameras.runtime, fit)
+            self._present_suspect(cameras.open_runtime, fit)
         else:
-            self._present_gaze(cameras.runtime, fit)
+            self._present_gaze(cameras.open_runtime, fit)
 
     def _hide_gaze(self) -> None:
         self.presenter.reset()
@@ -156,11 +158,12 @@ class DesktopOutput:
 
     def _present_disconnected(self, cameras: CameraSession, fit: ScreenFit) -> None:
         """A failed camera keeps the dot where it was, in the error look."""
-        keep = (cameras.state == "error" and self.enabled and self.dot.marker is not None and self.presenter.has_point)
-        self.hide(dot=not keep)
-        if keep:
-            self._show_dot(self.presenter.render(None, fault=cameras.fault.message), fit)
+        fault = cameras.fault if cameras.state == "error" else None
+        if fault is not None and self.enabled and self.dot.marker is not None and self.presenter.has_point:
+            self.hide(dot=False)
+            self._show_dot(self.presenter.render(None, fault=fault.message), fit)
         else:
+            self.hide()
             self.presenter.reset()
 
     def _present_suspect(self, runtime: SharedTracking, fit: ScreenFit) -> None:
@@ -180,9 +183,9 @@ class DesktopOutput:
     def _present_gaze(self, runtime: SharedTracking, fit: ScreenFit) -> None:
         with runtime.lock:
             session = runtime.session
-            live = session.stage == "live" and fit.surface is not None and fit.screens.displays
-            if live:
-                self.presenter.surface_px = fit.surface.size
+            surface = fit.surface if session.stage == "live" and fit.screens.displays else None
+            if surface is not None:
+                self.presenter.surface_px = surface.size
             now = runtime.capture_api.now()
             hold = ""
             if session.motion and not session.motion.current(now):
@@ -192,7 +195,7 @@ class DesktopOutput:
             generation = runtime.generation
             glasses_off = runtime.glasses_off(now.value_ns)
             fault = runtime.stream_fault(now.value_ns)
-        if not live:
+        if surface is None:
             self._hide_gaze()
             return
         self.dot.simulated = runtime.simulated
@@ -204,9 +207,9 @@ class DesktopOutput:
         """Give the presenter each new pair of eye estimates once. Call with the runtime lock held."""
         presenter = self.presenter
         rms = session.metrics.get("normalized_rms") if isinstance(session.metrics, dict) else None
-        measured = isinstance(rms, (int, float)) and math.isfinite(rms) and rms > 0
-        presenter.base_error_px = (rms * math.hypot(*presenter.surface_px) / math.sqrt(2) if measured else
-                                   presenter.DEFAULT_ERROR_PX)
+        presenter.base_error_px = (rms * math.hypot(*presenter.surface_px) / math.sqrt(2)
+                                   if isinstance(rms, (int, float)) and math.isfinite(rms) and rms > 0
+                                   else presenter.DEFAULT_ERROR_PX)
         if self._fit_frame is not None and session.gaze.sequence != self._fit_frame and session.gaze.eyes:
             presenter.reset()
             self._fit_frame = None
@@ -217,9 +220,10 @@ class DesktopOutput:
             presenter.reset()
             self._motion = session.motion
         dx, dy = (0, 0) if session.motion else offset  # The preview has already moved the gaze.
-        presenter.update(session.gaze.eyes_ns, {
-            eye: ((point[0] + dx, point[1] + dy), *rest)
-            for eye, (point, *rest) in session.gaze.eyes.items() if not hold})
+        if session.gaze.eyes_ns is not None:
+            presenter.update(session.gaze.eyes_ns, {
+                eye: ((x + dx, y + dy), quality, seen_ns)
+                for eye, ((x, y), quality, seen_ns) in session.gaze.eyes.items() if not hold})
 
     def _shown_sample_ns(self, runtime: SharedTracking) -> int | None:
         """When the gaze being drawn was seen. None for the frame that ended the
@@ -241,7 +245,8 @@ class DesktopOutput:
             self.dot.hide()
 
     def _show_retry_dot(self) -> None:
-        self.dot.show_error(self.retry_point, "Reconnecting the eye cameras.")
+        if self.retry_point is not None:
+            self.dot.show_error(self.retry_point, "Reconnecting the eye cameras.")
 
     # Pointer actions.
 
@@ -253,18 +258,18 @@ class DesktopOutput:
                 shown.view.state not in self.POINTER_LOOKS or self.presenter.confirming_move or
                 not self.enabled or not cameras.tracking):
             return None
-        runtime = cameras.runtime
+        runtime, surface, point = cameras.open_runtime, fit.surface, shown.view.point
         with runtime.lock:
             now = runtime.capture_api.now()
-            if (not fit.usable or not runtime.trusted or runtime.motion is not None or
-                    shown.generation != runtime.generation or
-                    not now.valid or not 0 <= now.value_ns - shown.sample_ns <= self.POINTER_MAX_AGE_NS):
+            if (surface is None or point is None or not fit.usable or not runtime.trusted or
+                    runtime.motion is not None or shown.generation != runtime.generation or not now.valid or
+                    not 0 <= now.value_ns - shown.sample_ns <= self.POINTER_MAX_AGE_NS):
                 return None
-            pixel = fit.surface.point(shown.view.point)
+            pixel = surface.point(point)
             estimates = self._estimates_now(runtime, now)
             drawn_now = runtime.session.gaze.sequence == self._sequence
             if pixel is None or not estimates or not all(
-                    self._agrees(fit, point, pixel, drawn_now) for point in estimates):
+                    self._agrees(fit, surface, estimate, pixel, drawn_now) for estimate in estimates):
                 return None
             return pixel
 
@@ -285,11 +290,11 @@ class DesktopOutput:
         return [session.gaze.unfiltered_point, point]
 
     @staticmethod
-    def _agrees(fit: ScreenFit, estimate: Point, shown_pixel: Pixel, drawn_now: bool) -> bool:
+    def _agrees(fit: ScreenFit, surface: FitSurface, estimate: Point, shown_pixel: Pixel, drawn_now: bool) -> bool:
         """The estimate lands on the screen the dot is on, and has not jumped since it was drawn."""
-        if len(fit.displays) < len(fit.screens.displays) and fit.surface.point(estimate) is None:
+        if len(fit.displays) < len(fit.screens.displays) and surface.point(estimate) is None:
             return False
-        current = fit.surface.point(tuple(value + delta for value, delta in zip(estimate, fit.offset)))
+        current = surface.point((estimate[0] + fit.offset[0], estimate[1] + fit.offset[1]))
         if current is None or not any(d.contains(current) and d.contains(shown_pixel) for d in fit.displays):
             return False
         jump = DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE

@@ -7,8 +7,19 @@ from pathlib import Path
 
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import FaultCode
-from eyetrack_sdk.hotkeys import (DEFAULT_SHORTCUTS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RUN_KEY, RUN_VALUE,
-                                  WM_HOTKEY, GlobalHotkeys, StartWithWindows, command_works, parse_shortcut)
+from eyetrack_sdk.hotkeys import (
+    DEFAULT_SHORTCUTS,
+    MOD_ALT,
+    MOD_CONTROL,
+    MOD_NOREPEAT,
+    RUN_KEY,
+    RUN_VALUE,
+    WM_HOTKEY,
+    GlobalHotkeys,
+    StartWithWindows,
+    command_works,
+    parse_shortcut,
+)
 from eyetrack_sdk.status import LOST_AMBER_S, Situation, tray_status
 from eyetrack_sdk.wearers import DEFAULT_SETTINGS, AppSettings, WearerStore
 

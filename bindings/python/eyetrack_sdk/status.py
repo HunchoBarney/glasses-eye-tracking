@@ -54,7 +54,7 @@ class Status:
     detail: str
     action: str | None = None
     """The command that fixes it, for TrayApp.do."""
-    action_label: str | None = None
+    action_label: str = ""
     tracking: bool = False
     """The dot follows the eyes, or did a moment ago."""
 
@@ -64,7 +64,7 @@ CHECK_VIEWS = "check_fit", "Check eye views"
 DISCONNECTED = Status("Eye cameras disconnected", "danger", "Reconnecting on its own", *RECONNECT)
 # Camera faults with a known fix. Windows also reports a camera as busy when its USB
 # port has no bandwidth left, so "another app" is only likely.
-CAMERA_FAULTS = {
+CAMERA_FAULTS: dict[FaultCode | None, Status] = {
     FaultCode.CAMERA_MISSING: Status("Glasses not connected", "neutral",
                                      "Plug in the glasses. EyeTrack connects by itself", *RECONNECT),
     FaultCode.CAMERA_BUSY: Status("Eye camera in use", "warning",
@@ -141,8 +141,8 @@ def _gaze(now: Situation) -> Status:
     if now.dot_state == "lost":
         if now.lost_for_s >= LOST_AMBER_S:
             return Status("Can't see your eyes", "warning", "The dot is holding its last position", *CHECK_VIEWS)
-        detail = "No current gaze · holding the last position"
-        return _tracking(now, "warning", detail) if now.can_point else Status("Gaze on hold", "warning", detail)
+        held = "No current gaze · holding the last position"
+        return _tracking(now, "warning", held) if now.can_point else Status("Gaze on hold", "warning", held)
     if now.dot_state == "blink":
         return Status("Blink", "success" if now.can_point else "neutral", "Holding the last position")
     if now.dot_state == "uncertain":

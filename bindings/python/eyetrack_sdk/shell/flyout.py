@@ -5,7 +5,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
@@ -16,8 +16,18 @@ from .widgets import Icon, Label, Switch, Wordmark, button
 if TYPE_CHECKING:
     from PySide6.QtCore import QEvent, QRect
     from PySide6.QtGui import QEnterEvent, QKeyEvent, QPaintEvent, QScreen
+    from PySide6.QtWidgets import QLayout
 
     from ..status import Status
+
+
+def _empty(layout: QLayout) -> None:
+    """Take every widget out of a layout and off the screen."""
+    while (item := layout.takeAt(0)) is not None:
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.deleteLater()
 
 
 class _Surface(QWidget):
@@ -56,13 +66,13 @@ class MenuRow(QAbstractButton):
         layout = QVBoxLayout(self) if tile else QHBoxLayout(self)
         layout.setContentsMargins(10, 18 if tile else 0, 10, 10 if tile else 0)
         layout.setSpacing(14 if tile else 8)
-        self.icon = Icon(icon_name, 19, "bg" if accent else "text")
+        self.symbol = Icon(icon_name, 19, "bg" if accent else "text")
         self.label = Label(text, size=14, role="inverse" if accent else None)
         if tile:
-            layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignHCenter)
+            layout.addWidget(self.symbol, 0, Qt.AlignmentFlag.AlignHCenter)
             layout.addWidget(self.label, 0, Qt.AlignmentFlag.AlignHCenter)
         else:
-            layout.addWidget(self.icon)
+            layout.addWidget(self.symbol)
             layout.addWidget(self.label, 1)
         if shortcut:
             layout.addWidget(Label(shortcut, size=13, role="faint"))
@@ -98,7 +108,7 @@ class MenuRow(QAbstractButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(p.border if self.isDown() else p.raised))
             radius = 17 if self.isDown() else 19
-            painter.drawEllipse(self.icon.geometry().center(), radius, radius)
+            painter.drawEllipse(self.symbol.geometry().center(), radius, radius)
 
 
 @dataclass(frozen=True)
@@ -131,16 +141,16 @@ class Flyout(_Surface):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("EyeTrack")
         self.setFixedWidth(self.WIDTH + 2 * self.MARGIN)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(self.MARGIN + 8, self.MARGIN + 10, self.MARGIN + 8, self.MARGIN + 8)
-        self.scroll = QScrollArea()
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setWidgetResizable(True)
-        outer.addWidget(self.scroll)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(self.MARGIN + 8, self.MARGIN + 10, self.MARGIN + 8, self.MARGIN + 8)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll_area.setWidgetResizable(True)
+        frame.addWidget(self.scroll_area)
         self.content = QWidget()
-        self.scroll.setWidget(self.content)
-        outer = QVBoxLayout(self.content)
+        self.scroll_area.setWidget(self.content)
+        outer = self.outer = QVBoxLayout(self.content)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         head = self.header = QVBoxLayout()
@@ -164,7 +174,7 @@ class Flyout(_Surface):
         for column in range(2):
             self.menu.setColumnStretch(column, 1)
         outer.addLayout(self.menu)
-        self._signature: tuple | None = None
+        self._signature: tuple[object, ...] | None = None
         self._line = 0
         self.dot_switch: Switch | None = None
         self.dot_row: MenuRow | None = None
@@ -197,30 +207,27 @@ class Flyout(_Surface):
             self._rebuild(model)
             if command:
                 self._focus(command)
-        if self.dot_switch is not None:
+        if self.dot_switch is not None and self.dot_row is not None:
             self.dot_switch.setChecked(model.show_dot)
             self.dot_row.setAccessibleDescription("On" if model.show_dot else "Off")
         if self.fix is not None:
             self.fix.setEnabled(model.can_point)
         if self.isVisible() and self.area:
-            self._resize()
+            self._resize(self.area)
 
     def _focus(self, command: str | None = None) -> None:
-        rows = [self.menu.itemAt(i).widget() for i in range(self.menu.count())]
+        rows = [item.widget() for i in range(self.menu.count()) if (item := self.menu.itemAt(i)) is not None]
         enabled = [row for row in rows if isinstance(row, MenuRow) and row.isEnabled()]
         if enabled:
             next((row for row in enabled if row.command == command), enabled[0]).setFocus()
 
-    def _resize(self) -> None:
-        height = self.content.layout().totalHeightForWidth(self.WIDTH - 26)
-        self.setFixedHeight(min(self.area.height() - 4, height + self.MARGIN * 2 + 22))
-        self.move(self.x(), self.area.bottom() - self.height() - 1)
+    def _resize(self, area: QRect) -> None:
+        height = self.outer.totalHeightForWidth(self.WIDTH - 26)
+        self.setFixedHeight(min(area.height() - 4, height + self.MARGIN * 2 + 22))
+        self.move(self.x(), area.bottom() - self.height() - 1)
 
     def _rebuild(self, model: FlyoutModel) -> None:
-        while self.menu.count():
-            row = self.menu.takeAt(0).widget()
-            row.hide()
-            row.deleteLater()
+        _empty(self.menu)
         self._line = 0
         self.dot_switch = self.dot_row = self.fix = None
         status = model.status
@@ -268,7 +275,7 @@ class Flyout(_Surface):
         compact = area.height() < 490
         self.header.setDirection(QVBoxLayout.Direction.LeftToRight if compact else QVBoxLayout.Direction.TopToBottom)
         self.mark.setFixedWidth(112 if compact else self.WIDTH - 46)
-        self._resize()
+        self._resize(area)
         x = min(area.right() - self.width() + self.MARGIN - 8,
                 max(area.left(), anchor.center().x() - self.width() // 2)) if anchor.isValid() else \
             area.right() - self.width() + self.MARGIN - 8
@@ -276,9 +283,9 @@ class Flyout(_Surface):
         self.show()
         self.raise_()
         self.activateWindow()
-        self._resize()
+        self._resize(area)
         self._focus()
-        self.scroll.verticalScrollBar().setValue(0)
+        self.scroll_area.verticalScrollBar().setValue(0)
 
 
 class Toast(_Surface):
@@ -295,7 +302,7 @@ class Toast(_Surface):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setWindowTitle("EyeTrack notification")
         self.setFixedWidth(self.WIDTH + 2 * self.MARGIN)
-        layout = QHBoxLayout(self)
+        layout = self.outer = QHBoxLayout(self)
         layout.setContentsMargins(self.MARGIN + 19, self.MARGIN + 17, self.MARGIN + 19, self.MARGIN + 17)
         layout.setSpacing(12)
         self.icon = Icon("info", 24)
@@ -323,23 +330,23 @@ class Toast(_Surface):
         self.title.setText(title)
         self.text.setText(text)
         self.text.setVisible(bool(text))
-        while self.buttons.count():
-            item = self.buttons.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
+        _empty(self.buttons)
         for key, label in actions:
             widget = button(label, "ghost" if self.buttons.count() else "accent")
-            widget.clicked.connect(lambda _=False, key=key: (self.hide(), self.action.emit(key)))
+            widget.clicked.connect(lambda _=False, key=key: self._press(key))
             self.buttons.addWidget(widget)
             widget.show()  # A hidden button takes no room, and Qt would show this one only later.
         if actions:
             self.buttons.addStretch(1)
         # adjustSize() measures the text at the layout's own width, not at this fixed one.
-        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
+        self.resize(self.width(), self.outer.totalHeightForWidth(self.width()))
         if screen is not None:
             area = screen.availableGeometry()
             self.move(area.right() - self.width() + self.MARGIN - 8, area.bottom() - self.height() + self.MARGIN - 8)
         self.show()
         self.raise_()
         self.timer.start(int(seconds * 1000))
+
+    def _press(self, key: str) -> None:
+        self.hide()
+        self.action.emit(key)

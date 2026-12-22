@@ -5,9 +5,9 @@ window turns the pages, runs the footer and helps when the cameras fail.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 NO_PICTURES_NS = 4_000_000_000
 TITLES: dict[Mode, str] = {"setup": "EyeTrack setup", "fit": "EyeTrack · Check fit",
                            "match": "EyeTrack · Match eyes", "screen": "EyeTrack · Fit to screen"}
-CAMERA_PROBLEMS = {
+CAMERA_PROBLEMS: dict[FaultCode | None, str] = {
     FaultCode.CAMERA_BUSY: "Another app may be using a camera. Close it, or try another USB port.",
     FaultCode.CAMERA_DENIED: "Windows is blocking the cameras. Turn on camera access for desktop apps in "
                              "Windows settings.",
@@ -43,10 +43,12 @@ CAMERA_PROBLEMS = {
 
 class Pages(QStackedWidget):
     def minimumSizeHint(self) -> QSize:
-        return self.currentWidget().minimumSizeHint() if self.currentWidget() else super().minimumSizeHint()
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page else super().minimumSizeHint()
 
     def heightForWidth(self, width: int) -> int:
-        return self.currentWidget().heightForWidth(width) if self.currentWidget() else -1
+        page = self.currentWidget()
+        return page.heightForWidth(width) if page else -1
 
 
 class Countdown(QWidget):
@@ -103,7 +105,8 @@ class SetupWindow(QWidget):
         self._session: str | None = None
         self._recovery: Recovery | None = None
         self._waiting_since: int | None = None
-        self._shown_step: str | None = None
+        self._shown_step = ""
+        """The page in view. Empty before the first one."""
         self.pages: dict[str, Page] = self._build_pages(after_reconnect=automatic and saved_fit)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -115,11 +118,12 @@ class SetupWindow(QWidget):
 
     def _build_pages(self, *, after_reconnect: bool) -> dict[str, Page]:
         flow, env, options, shell = self.flow, self.env, self.options, self.shell
-        connect = ConnectPage(flow, env, options, opens_at_login=shell.preferences.starts_with_windows())
+        connect = self.connect_page = ConnectPage(flow, env, options,
+                                                  opens_at_login=shell.preferences.starts_with_windows())
         connect.retry.clicked.connect(self._rescan)
-        match = MatchPage(flow, env, after_reconnect=after_reconnect)
+        match = self.match_page = MatchPage(flow, env, after_reconnect=after_reconnect)
         match.chosen.connect(self._choose)
-        fit = FitPage(flow, env, options)
+        fit = self.fit_page = FitPage(flow, env, options)
         fit.pupil_chosen.connect(self._select_pupil)
         return {"connect": connect, "match": match, "fit": fit, "screen": ScreenPage(flow, env, options),
                 "done": DonePage(flow, env)}
@@ -144,12 +148,12 @@ class SetupWindow(QWidget):
         self.stack = Pages()
         for page in self.pages.values():
             self.stack.addWidget(page)
-        self.scroll = QScrollArea()
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setWidget(self.stack)
-        return self.scroll
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setWidget(self.stack)
+        return self.scroll_area
 
     def _build_footer(self) -> QVBoxLayout:
         self.footer = QVBoxLayout()
@@ -268,8 +272,8 @@ class SetupWindow(QWidget):
         step, footer = flow.step, self.pages[flow.step].refresh(now_ns)
         if flow.step != step:  # The countdown ran out and the dots began.
             footer = self.pages[flow.step].refresh(now_ns)
-        if flow.reviewing:
-            self.pages["fit"].review(ready=footer.enabled, dots_lead=self.pages["screen"].lead.text())
+        if flow.reviewing and footer:
+            self.fit_page.review(ready=footer.enabled, dots_lead=self.pages["screen"].lead.text())
         self._recovery = self._find_recovery(now_ns)
         if self._recovery:
             self.pages[self._shown_step].heading.setText(self._recovery.heading)
@@ -285,7 +289,7 @@ class SetupWindow(QWidget):
             self.pages[self._shown_step].release_views()
         self._shown_step = step
         self.stack.setCurrentWidget(self.pages[step])
-        self.scroll.verticalScrollBar().setValue(0)
+        self.scroll_area.verticalScrollBar().setValue(0)
         self.stack.updateGeometry()
         self.stack.setFocus()
 
@@ -301,7 +305,7 @@ class SetupWindow(QWidget):
     def _show_top(self) -> None:
         flow = self.flow
         self.rename.setVisible(flow.step == "connect")
-        caption = self.pages["connect"].name_caption
+        caption = self.connect_page.name_caption
         self.rename.setText(caption)
         self.rename.setAccessibleName(caption)
         self.review.setVisible(flow.can_start_dots and self.env.assignment_confirmed() and not self.options.using_saved)
@@ -369,7 +373,7 @@ class SetupWindow(QWidget):
         self.tick(time.monotonic_ns())
 
     def _edit_name(self) -> None:
-        if not self.pages["connect"].toggle_name():
+        if not self.connect_page.toggle_name():
             self.next.setFocus()
         self.tick(time.monotonic_ns())
 
@@ -402,7 +406,7 @@ class SetupWindow(QWidget):
         if self._session != self.env.controller.runtime_id:
             return
         try:
-            self.pages["match"].choose(role)
+            self.match_page.choose(role)
         except (ValueError, RuntimeError, OSError) as error:
             self.flow.error = str(error)
         self.tick(time.monotonic_ns())

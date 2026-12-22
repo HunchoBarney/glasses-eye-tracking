@@ -7,20 +7,21 @@ else looks at it.
 """
 from __future__ import annotations
 
+import math
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
-import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypedDict
 
 from . import CameraConfig, CameraIntrinsics, Orientation
-from .camera_settings import EYE_ROLES, excluded, write_json
-from .capture import CameraInfo
+from .camera_profile import EYE_ROLES
+from .camera_settings import excluded, write_json
 from .steady import Steady
 
 if TYPE_CHECKING:
     from .app_controller import AppController
+    from .capture import CameraInfo
 
 Point = tuple[float, float]
 SIDES = {"right_eye": "right", "left_eye": "left"}
@@ -82,7 +83,7 @@ def plan_cameras(cameras: Iterable[CameraInfo], saved: Iterable[CameraConfig] | 
     in_place = {role: by_id.get(_key(config.device_instance_id)) for role, config in configs.items()}
     scene, world = configs.get("world"), in_place.get("world")
 
-    eyes = tuple(in_place[role] for role in EYE_ROLES if in_place.get(role))
+    eyes = tuple(camera for role in EYE_ROLES if (camera := in_place.get(role)) is not None)
     from_profile = len(eyes) == 2
     if not from_profile:
         if configs:
@@ -106,7 +107,7 @@ def _matching_pair(cameras: list[CameraInfo], eye_cameras: list[CameraInfo]
                    ) -> tuple[tuple[CameraInfo, ...], str | None]:
     """The only pair of eye cameras, or the reason there is none. Another pair
     with one shared name could be the glasses too, so it makes the choice unclear."""
-    families = {}
+    families: dict[tuple[str, ...], list[CameraInfo]] = {}
     for camera in cameras:
         families.setdefault(camera_family(camera), []).append(camera)
     pairs = [family for family in families.values() if len(family) == 2 and
@@ -153,8 +154,9 @@ def write_profile(path: str | Path, plan: CameraPlan, platform: str = "windows",
     write_json(path, {"schema_version": 3, "platform": platform, "cameras": cameras})
 
 
-def _profile_entry(role: str, device_id: str, orientation: Orientation, intrinsics: CameraIntrinsics | None) -> dict:
-    entry = {"role": role, "device_instance_id": device_id, "orientation": orientation.name.lower()}
+def _profile_entry(role: str, device_id: str, orientation: Orientation,
+                   intrinsics: CameraIntrinsics | None) -> dict[str, Any]:
+    entry: dict[str, Any] = {"role": role, "device_instance_id": device_id, "orientation": orientation.name.lower()}
     if intrinsics is not None:
         entry["intrinsics"] = asdict(intrinsics)
     return entry
@@ -320,7 +322,8 @@ class EyeFit:
 
     def status(self, now_ns: int) -> EyeStatus:
         place, point = self._where(now_ns)
-        good = self.good.value and place == "in" and now_ns - self.last_point_ns <= 250_000_000
+        good = (self.good.value and place == "in" and self.last_point_ns is not None and
+                now_ns - self.last_point_ns <= 250_000_000)
         view = self._steady_view("clear" if good else VIEW_AT[place], now_ns)
         label, color = VIEW_LABELS[view]
         return {"view": view, "label": label, "color": color,
@@ -406,6 +409,12 @@ MODE_STEPS: dict[Mode, tuple[Step, ...]] = {"setup": STEPS, "fit": ("fit",), "ma
                                             "screen": ("screen",)}
 
 
+class Swap(NamedTuple):
+    """The sides after a swap, and the plugs they were seen on. A replug in between makes it worthless."""
+    profile: tuple[CameraConfig, ...]
+    connections: dict[str, str | None]
+
+
 class SetupEnv(Protocol):
     """Everything the flow asks of the app, so it runs in tests without cameras or widgets."""
     controller: AppController
@@ -420,8 +429,8 @@ class SetupEnv(Protocol):
     def assignment_confirmed(self) -> bool: ...
     def views_ready(self) -> bool: ...
     def observations(self) -> dict[str, tuple[int, Point | None]]: ...
-    def swap_eyes(self) -> object: ...
-    def swap_matches(self, pending: object) -> bool: ...
+    def swap_eyes(self) -> Swap: ...
+    def swap_matches(self, pending: Swap) -> bool: ...
     def confirm_eyes(self) -> None: ...
     def start_screen_fit(self, scope: str, check: bool) -> None: ...
     def screen_fit_state(self) -> tuple[ScreenPhase, str | None]: ...
@@ -463,7 +472,7 @@ class SetupFlow:
         self.finished = False
         self._force_match = False
         self.match_skipped = False
-        self.pending_swap: object | None = None
+        self.pending_swap: Swap | None = None
         """What the app needs to check the swap, once the cameras are back."""
         self.return_to: Step | None = None
         self.auto_start = mode == "setup"
@@ -572,7 +581,7 @@ class SetupFlow:
             self.match_phase, self.match_skipped = "matched", True
             self._advance()
         elif self.match_phase == "matched":
-            if now_ns - self._phase_ns >= self.MATCHED_NS:
+            if self._phase_ns is None or now_ns - self._phase_ns >= self.MATCHED_NS:
                 self.proceed()
         elif not self.env.views_ready():
             if self.match_phase == "waiting":
@@ -693,7 +702,7 @@ class SetupFlow:
         self.ready_since = None
 
     def countdown_left_ns(self, now_ns: int) -> int:
-        return self.COUNTDOWN_NS - (now_ns - self.ready_since)
+        return self.COUNTDOWN_NS if self.ready_since is None else self.COUNTDOWN_NS - (now_ns - self.ready_since)
 
     def continue_to_dots(self, scope: str) -> None:
         """From a steady fit check straight to the dots."""

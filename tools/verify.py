@@ -68,15 +68,15 @@ def discover_cmake(system: str) -> Path:
 def check_dependencies(system: str) -> None:
     # Without Qt the interface tests skip themselves, so Windows would pass unchecked.
     modules = ("numpy", "cv2", "PySide6.QtWidgets") if system == "Windows" else ("numpy", "cv2")
-    try:
-        for module in modules:
+    for module in modules:
+        try:
             importlib.import_module(module)
-    except (ImportError, OSError) as error:
-        command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"
-                   else ".venv/bin/python -m pip install -r requirements.txt")
-        raise RuntimeError(f"{sys.executable} could not import {module}: {error}. "
-                           f"Create a Python 3.13 project venv, run {command}, "
-                           "then run verification with that venv's Python.") from error
+        except (ImportError, OSError) as error:
+            command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"
+                       else ".venv/bin/python -m pip install -r requirements.txt")
+            raise RuntimeError(f"{sys.executable} could not import {module}: {error}. "
+                               f"Create a Python 3.13 project venv, run {command}, "
+                               "then run verification with that venv's Python.") from error
 
 
 def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:

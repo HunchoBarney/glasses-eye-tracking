@@ -128,10 +128,12 @@ def stylesheet() -> str:
     QMenu::item:disabled {{ color: {p.faint}; }}
     QMenu::separator {{ height: 2px; background: {p.bg}; margin: 4px; }}
     QLineEdit {{ background: {p.surface}; border: 1px solid {p.border}; border-bottom: 1px solid {p.faint};
-                 border-radius: 6px; padding: 6px 10px; selection-background-color: {p.accent}; selection-color: {p.on_accent}; }}
+                 border-radius: 6px; padding: 6px 10px; selection-background-color: {p.accent};
+                 selection-color: {p.on_accent}; }}
     QLineEdit:focus {{ border-bottom: 2px solid {p.accent}; }}
     QComboBox {{ background: {p.raised}; border: 1px solid transparent; border-radius: 14px; padding: 6px 10px; }}
-    QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.border}; selection-background-color: {p.hover}; selection-color: {p.text}; }}
+    QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.border};
+                                   selection-background-color: {p.hover}; selection-color: {p.text}; }}
     QScrollArea {{ background: transparent; border: none; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}

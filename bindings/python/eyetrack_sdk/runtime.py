@@ -1,18 +1,18 @@
 """Eye-only capture and tracking. No windows, HTTP, or control widgets."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack
 import logging
 import math
 import secrets
 import threading
 import time
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 from . import Orientation, Sdk, SdkError
-from .camera_settings import EYE_ROLES
-from .capture import CameraCapture, CapturedFrame, CaptureApi
+from .camera_profile import EYE_ROLES
+from .capture import CameraCapture, CaptureApi, CapturedFrame
 from .dot_presenter import PARK_NS, EyePresence
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
@@ -26,8 +26,10 @@ from .shared_tracking import SharedTracking
 from .tracking import CalibrationSession
 
 if TYPE_CHECKING:
+    from .app_state import StreamRow
     from .camera_profile import CameraConfig
     from .feature_log import FeatureRecorder
+    from .tracking import Targets
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +91,7 @@ class TrackingRuntime(SharedTracking):
                     workers.append(threading.Thread(target=self._eye_loop, name=f"eyetrack-{role}", daemon=True,
                                                     args=(role, capture, configs[role].orientation)))
                 self._track(workers)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - The last stop for this thread. _fail logs and shows it.
             self._fail(error)
         finally:
             with self.lock:
@@ -138,7 +140,8 @@ class TrackingRuntime(SharedTracking):
                     worker.join()
 
     def _follow_eyes(self) -> None:
-        signature, next_seed, next_check = None, 0, time.monotonic() + CHECK_CONNECTIONS_SECONDS
+        signature: tuple[object, ...] | None = None
+        next_seed, next_check = 0.0, time.monotonic() + CHECK_CONNECTIONS_SECONDS
         while not self.stop_event.is_set():
             self.input_event.wait(0.05)
             if self.stop_event.is_set():
@@ -174,7 +177,8 @@ class TrackingRuntime(SharedTracking):
             raise FaultError(FaultCode.CAMERA_DISCONNECTED,
                              f"{EYE_LABELS[role]} camera was unplugged. Check the cable.") from error
 
-    def _submit_gaze(self, pair: EyePair, now: Timestamp, last_signature: tuple | None) -> tuple:
+    def _submit_gaze(self, pair: EyePair, now: Timestamp,
+                     last_signature: tuple[object, ...] | None) -> tuple[object, ...]:
         motion = self.session.motion
         signature = (self.generation, self.session.stage, id(motion),
                      tuple(None if eye is None else eye.sequence for eye in pair))
@@ -192,7 +196,8 @@ class TrackingRuntime(SharedTracking):
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=CAMERA_ROLES[role],
                                    detector=make_detector(self.detector, self.experimental))
             presence, presence_failed = EyePresence(), False
-            tracker_generation, next_stats = None, time.monotonic() + STATS_SECONDS
+            tracker_generation: int | None = None
+            next_stats = time.monotonic() + STATS_SECONDS
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -236,7 +241,7 @@ class TrackingRuntime(SharedTracking):
                         stream.count(stats, at)
                     self._publish_eye(role, frame, orientation, result, selected)
                 self.input_event.set()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - The last stop for this thread. _fail logs and shows it.
             self._fail(error)
 
     def _find_pupil(self, tracker: PupilTracker, frame: CapturedFrame) -> PupilTrackingResult:
@@ -268,16 +273,17 @@ class TrackingRuntime(SharedTracking):
 
     def _streams_stalled(self, now_ns: int | None, timeout_ns: int) -> bool:
         with self.lock:
-            if not self.ready or self._streams_since_ns is None:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
                 return False
             if now_ns is None:
                 now_ns = self.capture_api.now().value_ns
-            return not any(0 <= now_ns - self._last_input_ns(role) < timeout_ns for role in EYE_ROLES)
+            return not any(0 <= now_ns - self._last_input_ns(role, since_ns) < timeout_ns for role in EYE_ROLES)
 
-    def _last_input_ns(self, role: str) -> int:
+    def _last_input_ns(self, role: str, since_ns: int) -> int:
         """When this camera last sent an image, or when the cameras started if it never has."""
         stamp = self.streams[role].last_input if role in self.streams else None
-        return stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
+        return stamp.value_ns if stamp is not None and stamp.valid else since_ns
 
     def stream_fault(self, now_ns: int) -> Fault | None:
         """The fault once neither eye camera has delivered an image for
@@ -291,22 +297,17 @@ class TrackingRuntime(SharedTracking):
         """True once neither eye camera has shown an eye for PARK_NS while
         both still stream: the only state in which the dot may hide."""
         with self.lock:
-            if not self.ready or self._streams_since_ns is None:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
                 return False
-            return all(self._sees_no_eye(role, now_ns) for role in EYE_ROLES)
+            return all(self._sees_no_eye(role, now_ns, since_ns) for role in EYE_ROLES)
 
-    def _sees_no_eye(self, role: str, now_ns: int) -> bool:
+    def _sees_no_eye(self, role: str, now_ns: int, since_ns: int) -> bool:
         stream = self.streams.get(role)
         if stream is None or stream.last_input is None or not stream.last_input.valid:
             return False
         return (0 <= now_ns - stream.last_input.value_ns < STALE_STREAM_NS and
-                now_ns - (stream.eye_seen_ns or self._streams_since_ns) >= PARK_NS)
-
-    def gaze_pair(self) -> EyePair:
-        """(right, left) observations; a missing eye is None so the session
-        can still map the other eye on its own."""
-        with self.lock:
-            return tuple(self.observations.get(role) for role in EYE_ROLES)
+                now_ns - (stream.eye_seen_ns or since_ns) >= PARK_NS)
 
     def _fail(self, error: Exception) -> None:
         fault = fault_from(error)
@@ -399,7 +400,7 @@ class TrackingRuntime(SharedTracking):
         return feature if plausible else None, width, height
 
     def calibrate(self, width: int, height: int, *, mode: str = "quick", require_presentation: bool = False,
-                  targets: tuple | None = None) -> bool:
+                  targets: Targets | None = None) -> bool:
         self.check_camera_connections()
         with self.lock:
             if not self.assignment_confirmed:
@@ -450,7 +451,7 @@ class TrackingRuntime(SharedTracking):
             self.session.message = "Eye sides confirmed. Check the pupil outlines, then set up screen gaze."
         self.input_event.set()
 
-    def performance_snapshot(self) -> dict[str, dict]:
+    def performance_snapshot(self) -> dict[str, StreamRow]:
         with self.lock:
             now = self.capture_api.now()
             timed_out = (self._streams_since_ns is not None and

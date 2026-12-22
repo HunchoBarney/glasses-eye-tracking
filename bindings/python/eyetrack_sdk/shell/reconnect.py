@@ -57,11 +57,11 @@ class Reconnect:
     def _look_for_pair(self, now: float) -> None:
         """Retry at once when the saved pair is back. Offer setup when another pair is plugged in."""
         shell = self.shell
-        cameras = shell.cameras.scan()
-        if cameras is None:
+        cameras, settings = shell.cameras.scan(), shell.camera_settings
+        if cameras is None or settings is None:
             return
         self._next_scan = now + SCAN_EVERY_S
-        plan = plan_cameras(cameras, shell.camera_settings.profile)
+        plan = plan_cameras(cameras, settings.profile)
         if self._pair_missing and plan.from_profile:
             self._start_backoff(first_at=now)
         self._pair_missing = not plan.from_profile

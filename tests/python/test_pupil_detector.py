@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+from orientation import turned_point
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
 from eyetrack_sdk.capture import CapturedFrame
@@ -15,11 +16,10 @@ from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, NativeDetec
 from eyetrack_sdk.pupil_tracking import PupilTracker
 from eyetrack_sdk.pure_detector import PureDetector, oriented_gray
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
-from orientation import turned_point
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pupil_bench"))
-import rig_scene  # noqa: E402
-import sequence  # noqa: E402
+import rig_scene
+import sequence
 
 
 def eye(center=(320.0, 240.0), axes=(30.0, 24.0), angle=20.0, size=(640, 480), noise=3.0, seed=0,
@@ -230,10 +230,10 @@ class PureTrackerTests(unittest.TestCase):
         first = self.process(tracker, 1, eye((300.0, 240.0)))
         self.assertFalse(first.feature.valid)
         self.assertGreater(first.confidence, 0.72)
-        for sequence in range(2, 12):
-            center = (300.0 + 6 * sequence, 240.0 - 2 * sequence)
-            result = self.process(tracker, sequence, eye(center, seed=sequence))
-            self.assertTrue(result.feature.valid, sequence)
+        for number in range(2, 12):
+            center = (300.0 + 6 * number, 240.0 - 2 * number)
+            result = self.process(tracker, number, eye(center, seed=number))
+            self.assertTrue(result.feature.valid, number)
             self.assertAlmostEqual(result.feature.x, center[0], delta=1.5)
             self.assertAlmostEqual(result.feature.y, center[1], delta=1.5)
             self.assertEqual(result.confidence, result.feature.quality)

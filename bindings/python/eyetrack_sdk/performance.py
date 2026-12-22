@@ -7,8 +7,9 @@ from . import Orientation, PixelFormat
 
 
 class RateMeter:
-    def __init__(self):
-        self.times, self.total = deque(maxlen=1024), 0
+    def __init__(self) -> None:
+        self.times: deque[float] = deque(maxlen=1024)
+        self.total = 0
 
     def mark(self, now: float) -> None:
         if not math.isfinite(now) or (self.times and now < self.times[-1]):
@@ -49,9 +50,8 @@ def preview_rgb(data: bytes, width: int, height: int, row_stride: int, pixel_for
     step, advance = (dy, dx) if quarter_turn else (dx, dy)
     for output in range(0, len(rgb), row_bytes):
         end = output + row_bytes
-        stop = first + (output_width - 1) * step + (3 if step > 0 else -1)
-        if stop < 0:
-            stop = None
+        last = first + (output_width - 1) * step + (3 if step > 0 else -1)
+        stop = last if last >= 0 else None
         rgb[output:end:3] = data[first + 2:stop:step]
         rgb[output + 1:end:3] = data[first + 1:stop:step]
         rgb[output + 2:end:3] = data[first:stop:step]

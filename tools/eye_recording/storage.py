@@ -9,8 +9,9 @@ import json
 import os
 import stat
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from eyetrack_sdk import Orientation
 from eyetrack_sdk.samples import CameraRole, FrameMetadata
@@ -30,7 +31,7 @@ WINDOWS_REMOTE_DRIVE = 4
 
 def default_folder() -> Path:
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    return base / "EyeTrack" / "recordings" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    return base / "EyeTrack" / "recordings" / datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
 
 
 def _refuse_network_drive(path: Path) -> None:
@@ -81,7 +82,7 @@ def is_link(path: Path) -> bool:
                                  bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
-def write_json(path: Path, document: dict) -> None:
+def write_json(path: Path, document: dict[str, Any]) -> None:
     """Replace the file in one step, so a failed save keeps the old one."""
     temporary = path.with_name(path.name + ".tmp")
     temporary.unlink(missing_ok=True)
@@ -104,8 +105,8 @@ class RecordingFolder:
     def __init__(self, path: str | Path, *, detector: str, every: int, seconds: float):
         self.path = check_output_folder(path)
         self.path.mkdir(parents=True, exist_ok=True)
-        self.manifest = {
-            "kind": KIND, "version": VERSION, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        self.manifest: dict[str, Any] = {
+            "kind": KIND, "version": VERSION, "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "detector": detector, "every": every, "seconds": seconds, "features": FEATURES,
             "complete": False, "eyes": {}, "frames": [], "stats": {}}
         write_json(self.path / MANIFEST, self.manifest)
@@ -134,7 +135,7 @@ class RecordingFolder:
                 "file": name, "role": role, "sequence": metadata.sequence, "t_ns": received.value_ns,
                 "clock_id": received.clock_id, "domain": received.domain.name})
 
-    def finish(self, stats: dict, *, complete: bool) -> None:
+    def finish(self, stats: dict[str, Any], *, complete: bool) -> None:
         self._in_progress.close()
         self.manifest["frames"].sort(key=lambda entry: (entry["t_ns"], entry["role"]))
         self.manifest.update(stats=stats, complete=complete)
@@ -150,7 +151,7 @@ def _valid_entry(folder: Path, entry: object) -> bool:
             and not is_link(folder / entry["file"]))
 
 
-def load_manifest(folder: str | Path) -> dict:
+def load_manifest(folder: str | Path) -> dict[str, Any]:
     folder = Path(folder)
     path = folder / MANIFEST
     if any(is_link(item) for item in (folder, *(folder / name for name in (MANIFEST, "frames", LABELS, IN_PROGRESS)))):

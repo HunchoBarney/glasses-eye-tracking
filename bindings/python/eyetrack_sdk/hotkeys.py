@@ -6,9 +6,9 @@ bookkeeping and registry logic run in tests on any platform.
 from __future__ import annotations
 
 import ctypes as ct
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 from typing import Any
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
@@ -93,7 +93,7 @@ class GlobalHotkeys:
 
     def unregister_all(self) -> None:
         for identifier in list(self.registered):
-            if self.user32 is not None:
+            if self.user32 is not None and self.hwnd is not None:
                 self.user32.unregister(self.hwnd, identifier)
         self.registered.clear()
         self.failed.clear()
@@ -109,8 +109,9 @@ RUN_VALUE = "EyeTrack"
 def command_works(command: str | None) -> bool:
     """Whether the files a saved start command names are still there, so Windows can run it.
     Only quoted full paths are checked, which is how EyeTrack writes them."""
-    return bool(command) and all(path.exists() for path in map(Path, re.findall(r'"([^"]+)"', command))
-                                 if path.is_absolute())
+    if not command:
+        return False
+    return all(path.exists() for path in map(Path, re.findall(r'"([^"]+)"', command)) if path.is_absolute())
 
 
 class StartWithWindows:

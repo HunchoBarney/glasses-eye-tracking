@@ -5,6 +5,7 @@ import ctypes as ct
 from collections.abc import Collection, Mapping
 from enum import IntEnum, IntFlag
 from pathlib import Path
+from typing import Any
 
 
 class Status(IntEnum):
@@ -98,19 +99,20 @@ class _AbiInfo(ct.Structure):
     _fields_ = [("struct_size", ct.c_uint32), ("abi_version", ct.c_uint32), ("sizes", ct.c_uint32 * 6)]
 
 
-_IMAGE_FIELDS = [
-    ("struct_size", ct.c_uint32),
-    ("data", ct.POINTER(ct.c_uint8)),
-    ("data_size", ct.c_uint64),
-    ("width", ct.c_uint32),
-    ("height", ct.c_uint32),
-    ("row_stride", ct.c_uint32),
-    ("pixel_format", ct.c_uint32),
-]
+class ImageBuffer(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("data", ct.POINTER(ct.c_uint8)),
+        ("data_size", ct.c_uint64),
+        ("width", ct.c_uint32),
+        ("height", ct.c_uint32),
+        ("row_stride", ct.c_uint32),
+        ("pixel_format", ct.c_uint32),
+    ]
 
 
-class ImageView(ct.Structure):
-    _fields_ = _IMAGE_FIELDS
+class ImageView(ImageBuffer):
+    """The same fields, for an image the library only reads."""
 
     @classmethod
     def from_pixels(cls, data: bytes | bytearray | memoryview, width: int, height: int,
@@ -121,14 +123,10 @@ class ImageView(ct.Structure):
             if not view.c_contiguous:
                 raise ValueError("Input image buffer must be contiguous")
             data = view.tobytes()
-        result = cls(ct.sizeof(cls), ct.cast(data, ct.POINTER(ct.c_uint8)), len(data),
-                     width, height, row_stride, pixel_format)
+        pixels = ct.cast(data, ct.POINTER(ct.c_uint8))  # type: ignore[arg-type]  # ctypes also takes bytes.
+        result = cls(ct.sizeof(cls), pixels, len(data), width, height, row_stride, pixel_format)
         result._pixels = data  # Keeps the borrowed memory alive.
         return result
-
-
-class ImageBuffer(ct.Structure):
-    _fields_ = _IMAGE_FIELDS
 
 
 class Sdk:
@@ -146,7 +144,7 @@ class Sdk:
         size, out = ct.c_uint32, ct.POINTER(ct.c_uint32)
         self.declare({"et_oriented_dimensions": [size, size, size, out, out]})
 
-    def declare(self, functions: Mapping[str, list[type]], result: type = ct.c_uint32) -> None:
+    def declare(self, functions: Mapping[str, list[type[Any]]], result: type[Any] = ct.c_uint32) -> None:
         """Gives functions their argument types. Most return a status."""
         for name, arguments in functions.items():
             try:
@@ -166,14 +164,15 @@ class Sdk:
 
     def call(self, name: str, *arguments: object, expected: Collection[Status] = ()) -> int:
         """Calls a function and returns its status, which is OK or one of `expected`."""
-        status = getattr(self._native, name)(*arguments)
+        status: int = getattr(self._native, name)(*arguments)
         if status != Status.OK and status not in expected:
             raise SdkError(status, self._native.et_status_message(status).decode("utf-8"))
         return status
 
     @property
     def version(self) -> str:
-        return self._native.et_version().decode("utf-8")
+        version: bytes = self._native.et_version()
+        return version.decode("utf-8")
 
     @property
     def features(self) -> Feature:

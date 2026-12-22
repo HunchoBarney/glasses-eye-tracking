@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ class AffineMap:
     # How far past the fitted range, in half-ranges, a pupil may be before the map is a guess.
     MAX_REACH = 1.5
 
-    def __init__(self, points: Sequence[tuple[float, float, float, float]]):
+    def __init__(self, points: Sequence[Sequence[float]]):
         """points: rows of pupil x, pupil y, screen x, screen y, all from 0 to 1."""
         if len(points) < self.MIN_POINTS or any(
             len(row) != 4 or not all(math.isfinite(v) and 0 <= v <= 1 for v in row)
@@ -40,10 +40,14 @@ class AffineMap:
         self.scale = tuple((high[axis] - low[axis]) / 2 for axis in range(2))
         self.coefficients = _least_squares([[*self._terms(x, y), tx, ty] for x, y, tx, ty in points])
         self.training_rms = math.sqrt(sum(
-            math.dist(self.predict(x, y), (tx, ty)) ** 2 for x, y, tx, ty in points) / len(points))
+            math.dist(self._at(self._terms(x, y)), (tx, ty)) ** 2 for x, y, tx, ty in points) / len(points))
 
     def _terms(self, x: float, y: float) -> tuple[float, float, float]:
         return 1.0, (x - self.center[0]) / self.scale[0], (y - self.center[1]) / self.scale[1]
+
+    def _at(self, terms: tuple[float, float, float]) -> Point:
+        x, y = (sum(a * b for a, b in zip(row, terms)) for row in self.coefficients)
+        return x, y
 
     def predict(self, x: float, y: float) -> Point | None:
         if not all(math.isfinite(value) for value in (x, y)):
@@ -51,7 +55,7 @@ class AffineMap:
         terms = self._terms(x, y)
         if max(abs(value) for value in terms[1:]) > self.MAX_REACH:
             return None
-        point = tuple(sum(a * b for a, b in zip(row, terms)) for row in self.coefficients)
+        point = self._at(terms)
         return point if all(math.isfinite(value) for value in point) else None
 
 
@@ -84,9 +88,17 @@ def _least_squares(rows: list[list[float]]) -> list[tuple[float, ...]]:
 
 
 def fit_eye_maps(api: ExperimentalApi | None, mode: str,
-                 training: Sequence[tuple[tuple[float, ...], Point]]) -> tuple[AffineMap | CalibrationModel, ...]:
+                 training: Sequence[tuple[tuple[float, float, float, float], Point]]
+                 ) -> tuple[AffineMap | CalibrationModel, AffineMap | CalibrationModel]:
     """The right eye's map and the left eye's. Each training row pairs
     (right x, right y, left x, left y) with the dot the eyes were on.
     Raises ValueError or SdkError when the rows cannot support a map."""
-    fit = AffineMap if mode == "quick" else api.fit
-    return tuple(fit([(*eyes[axis:axis + 2], *dot) for eyes, dot in training]) for axis in (0, 2))
+    fit: Callable[[list[tuple[float, float, float, float]]], AffineMap | CalibrationModel]
+    if mode == "quick":
+        fit = AffineMap
+    elif api is None:
+        raise ValueError("A full fit needs the SDK library")
+    else:
+        fit = api.fit
+    return (fit([(right_x, right_y, *dot) for (right_x, right_y, _, _), dot in training]),
+            fit([(left_x, left_y, *dot) for (_, _, left_x, left_y), dot in training]))

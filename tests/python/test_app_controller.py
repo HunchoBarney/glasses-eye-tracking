@@ -4,6 +4,7 @@ import random
 import threading
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -14,10 +15,10 @@ from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_views import EyeViews
 from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.gaze_dot import DotState
+from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.performance import preview_rgb
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
 from eyetrack_sdk.shared_tracking import SharedTracking
-from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.tracking import CalibrationSession
 
 
@@ -296,7 +297,7 @@ class ControllerBoundaryTests(unittest.TestCase):
 
     def test_camera_mode_change_invalidates_mapping_and_waits_for_old_handles(self):
         runtime = self.start()
-        settings = SimpleNamespace(eye_mode="detail", choices=lambda: {}, set_mode=Mock())
+        settings = SimpleNamespace(eye_mode="detail", choices=dict, set_mode=Mock())
         self.controller.camera_settings = settings
         runtime.camera_views_ready = Mock(return_value=True)
         runtime.close_gate.clear()
@@ -332,7 +333,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         runtime.camera_views_ready = Mock(return_value=False)
         runtime.confirm_camera_assignment = Mock(
             side_effect=lambda: setattr(runtime, "assignment_confirmed", True))
-        settings = SimpleNamespace(eye_mode="detail", choices=lambda: {}, confirm=Mock())
+        settings = SimpleNamespace(eye_mode="detail", choices=dict, confirm=Mock())
         self.controller.camera_settings = settings
         self.assertFalse(self.state()["readiness"]["can_calibrate"])
         with self.assertRaises(CommandError):
@@ -453,7 +454,7 @@ class ControllerBoundaryTests(unittest.TestCase):
                 state = self.state()
                 ready.append(state["readiness"]["can_calibrate"])
                 badges.append(state["cameras"]["left_eye"]["status_state"])
-        toggles = lambda values: sum(a != b for a, b in zip(values[15:], values[16:]))
+        toggles = lambda values: sum(a != b for a, b in pairwise(values[15:]))
         self.assertGreater(toggles(raw_ready), 20)
         self.assertLessEqual(toggles(ready), 1)
         self.assertLessEqual(toggles(badges), 1)

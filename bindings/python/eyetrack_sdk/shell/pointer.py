@@ -1,10 +1,10 @@
 """Actions that tie the gaze dot to the mouse pointer: adjust the dot, undo, jump."""
 from __future__ import annotations
 
-from collections.abc import Sequence
 import ctypes as ct
 import logging
 import sys
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 from PySide6.QtCore import Qt
@@ -43,14 +43,14 @@ class PhysicalPointer:
 
     def set(self, point: tuple[float, float]) -> bool:
         if self.user32 is not None:
-            return bool(self.user32.SetCursorPos(int(round(point[0])), int(round(point[1]))))
-        QCursor.setPos(int(round(point[0])), int(round(point[1])))
+            return bool(self.user32.SetCursorPos(round(point[0]), round(point[1])))
+        QCursor.setPos(round(point[0]), round(point[1]))
         return True
 
 
 class Adjustment(NamedTuple):
     """The last dot adjustment. It can be undone only on the fit it was made for."""
-    fit: tuple
+    fit: tuple[object, ...] | None
     before: tuple[float, float]
     after: tuple[float, float]
 
@@ -101,7 +101,7 @@ class PointerActions:
         if not shell.can_point():
             shell.notices.notify("Dot unchanged", self.problem(), kind="warning")
             return None
-        before = tuple(shell.controller.gaze_offset)
+        before = shell.controller.gaze_offset
         try:
             after = shell.controller.fix_offset(self.pointer.get() if target is None else target)
         except (CommandError, OSError) as error:
@@ -117,13 +117,13 @@ class PointerActions:
                     and not shell.head_movement.current() and shell.controller.has_mapping)
 
     def undo(self) -> None:
-        shell = self.shell
-        if not self.can_undo():
+        shell, last = self.shell, self.last
+        if last is None or not self.can_undo():
             shell.notices.notify("Cannot undo", "Your setup changed.", kind="warning")
             return
-        before, self.last = self.last.before, None
-        shell.controller.set_gaze_offset(before)
-        self._save(before, "Adjustment undone")
+        self.last = None
+        shell.controller.set_gaze_offset(last.before)
+        self._save(last.before, "Adjustment undone")
 
     def jump(self) -> tuple[float, float] | None:
         """Move the mouse pointer to the gaze. Returns where it went."""
@@ -143,7 +143,7 @@ class PointerActions:
     def _target_closed(self, _result: int) -> None:
         self.target = None
 
-    def _fit(self) -> tuple | None:
+    def _fit(self) -> tuple[object, ...] | None:
         """Which fit is showing the dot. Any change makes an open target or an undo out of date."""
         controller = self.shell.controller
         runtime = controller.runtime
@@ -154,9 +154,9 @@ class PointerActions:
 
     def _save(self, offset: tuple[float, float], title: str, actions: Sequence[tuple[str, str]] = ()) -> None:
         store = self.shell.controller.calibration_store
-        saved = store.load() if store else None
+        saved, fit = store.load() if store else None, self._fit()
         try:
-            if not saved or saved[1].get("calibration_id") != self._fit()[2]:
+            if not store or not saved or not fit or saved[1].get("calibration_id") != fit[2]:
                 raise OSError("No matching saved fit")
             store.save_offset(offset)
         except OSError:

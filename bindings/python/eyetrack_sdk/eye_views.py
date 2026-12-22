@@ -8,18 +8,19 @@ wearer saw can still be mapped back to that frame.
 """
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
 import math
 import threading
-from typing import TYPE_CHECKING
+from collections import deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from .camera_settings import EYE_ROLES
+from .camera_profile import EYE_ROLES
 from .eye_stream import MAX_INPUT_AGE_MS, is_fresh
 from .performance import preview_rgb
-from .samples import Timestamp
 
 if TYPE_CHECKING:
+    from .pupil_tracking import Roi
+    from .samples import Timestamp
     from .shared_tracking import SharedTracking
 
 
@@ -34,8 +35,8 @@ class EyeView:
     view_width: int
     view_height: int
     factor: int
-    pupil: dict | None
-    roi: tuple
+    pupil: dict[str, Any] | None
+    roi: Roi
     state: str
     reason: str | None
     received_time: Timestamp
@@ -53,8 +54,9 @@ class EyeViews:
     def __init__(self, runtime: SharedTracking):
         self.runtime = runtime
         self._locks = {role: threading.Lock() for role in EYE_ROLES}
-        self._latest = {}
-        self._geometry = {role: deque(maxlen=4) for role in EYE_ROLES}
+        self._latest: dict[str, tuple[tuple[int, int], EyeView]] = {}
+        self._geometry: dict[str, deque[tuple[tuple[int, int], int, int, Timestamp]]] = {
+            role: deque(maxlen=4) for role in EYE_ROLES}
 
     def get(self, role: str) -> EyeView | None:
         if role not in EYE_ROLES:
@@ -80,7 +82,7 @@ class EyeViews:
             if feature.valid and all(math.isfinite(value) for value in values):
                 pupil = dict(zip(("x", "y", "radius_x", "radius_y", "angle"), values))
             view = EyeView(role, generation, meta.sequence, rgb, width, height,
-                           view_width, view_height, factor, pupil, tuple(roi), state, reason,
+                           view_width, view_height, factor, pupil, roi, state, reason,
                            meta.received_time)
             with self.runtime.lock:
                 if generation != self.runtime.generation or self.runtime.stop_event.is_set():

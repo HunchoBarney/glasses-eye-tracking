@@ -1,15 +1,17 @@
 """The numbers and badges in Settings, and the report to copy. No images, names or whole device IDs."""
 from __future__ import annotations
 
-from collections.abc import Callable
 import math
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from ..app_state import CameraRow
     from .app import TrayApp
 
-MEASURES: tuple[tuple[str, str, Callable[[float], str]], ...] = (
+Measure = Literal["capture_hz", "processing_hz", "recent_pupil_support", "current_input_age_ms", "sdk_skipped_frames",
+                  "losses"]
+MEASURES: tuple[tuple[str, Measure, Callable[[float], str]], ...] = (
     ("Capture rate", "capture_hz", lambda value: f"{value:.1f} Hz"),
     ("Processing rate", "processing_hz", lambda value: f"{value:.1f} Hz"),
     ("Detection, last 2 s", "recent_pupil_support", lambda value: f"{value * 100:.0f}%"),
@@ -83,7 +85,7 @@ class Readings:
         return [*rows, ("Loss reasons", self._reasons(left), self._reasons(right))]
 
     @staticmethod
-    def _value(row: CameraRow | None, key: str, show: Callable[[float], str]) -> str:
+    def _value(row: CameraRow | None, key: Measure, show: Callable[[float], str]) -> str:
         value = row[key] if row else None
         return "—" if value is None else show(value)
 

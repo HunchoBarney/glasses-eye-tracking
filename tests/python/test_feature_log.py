@@ -15,8 +15,7 @@ from unittest.mock import Mock, patch
 from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_stream import EyeStream
-from eyetrack_sdk.feature_log import (
-    FeatureRecorder, SCHEMA_VERSION, read_feature_log, replay_observations, summarize)
+from eyetrack_sdk.feature_log import SCHEMA_VERSION, FeatureRecorder, read_feature_log, replay_observations, summarize
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp

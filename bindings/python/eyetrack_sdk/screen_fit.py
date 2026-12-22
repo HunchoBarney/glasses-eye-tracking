@@ -4,14 +4,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from .calibration_store import CalibrationStore, Quarantines, SavedFit
-from .camera_session import CameraSession
 from .desktop import Display, display_pixel, virtual_normalized
-from .desktop_output import DesktopOutput
 from .errors import CommandError
 from .fit_screens import FitPlan, FitScreens, FitSurface, fit_seconds
-from .tracking import CalibrationSession
+
+if TYPE_CHECKING:
+    from .camera_session import CameraSession
+    from .desktop_output import DesktopOutput
+    from .tracking import CalibrationSession
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +58,8 @@ class ScreenFit:
         self._scope = "main"
         self._short_check = False
         self._saved_id: int | None = None
-        self._looked_for: tuple | None = None  # The session and screens whose saved fit was already looked for.
+        # The session and screens whose saved fit was already looked for.
+        self._looked_for: tuple[object, ...] | None = None
         self.offset: Point = (0.0, 0.0)
         self._trust()
 
@@ -90,7 +94,9 @@ class ScreenFit:
     def waiting_point(self) -> tuple[int, int]:
         """Where the dot waits while the fit is in doubt: where it was, else low on the main screen."""
         main = next((d for d in self.screens.displays if d.primary), self.screens.displays[0])
-        return self._suspect_point or main.point((0.5, 0.95))
+        point = self._suspect_point or main.point((0.5, 0.95))
+        assert point is not None  # Every fraction from 0 to 1 is on the screen.
+        return point
 
     def plan(self, scope: str, *, check: bool = False) -> FitPlan:
         surface = self.screens.surface(scope)
@@ -100,7 +106,7 @@ class ScreenFit:
         count = len(train) + short
         eligible = self.suspect and self._short_check
         if check and self.usable:
-            runtime = self._cameras.runtime
+            runtime = self._cameras.open_runtime
             with runtime.lock:
                 eligible = (self.displays == surface.displays and runtime.fit.size == surface.size and
                             runtime.session.can_recheck())
@@ -119,10 +125,11 @@ class ScreenFit:
             self._previous = previous
 
     def _show_dots(self, scope: str, previous: _PreviousFit | None, check: bool) -> None:
-        runtime, surface = self._cameras.runtime, self.screens.surface(scope)
+        runtime, surface = self._cameras.open_runtime, self.screens.surface(scope)
         if check and self.plan(scope, check=True).check_targets is None:
             raise CommandError("No matching saved fit to check. Choose a new screen fit.")
-        prior = prior_target = None
+        prior: tuple[dict[str, Any], Point] | None = None
+        prior_target: Point | None = None
         if previous:
             prior = previous.fit.mapping, previous.fit.offset
             if not check:
@@ -137,7 +144,7 @@ class ScreenFit:
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
         self._scope, self.surface = scope, surface
         with runtime.lock:
-            short = prior and runtime.session.compare_previous(
+            short = prior is not None and runtime.session.compare_previous(
                 *prior, recheck=check or self.suspect, prior_target=prior_target, check_only=check)
         if check and not short:
             runtime.cancel_calibration()
@@ -149,13 +156,13 @@ class ScreenFit:
         """Stop the dots and go back to the fit before."""
         self.take_warning()
         if self.running:
-            self._cameras.runtime.cancel_calibration()
+            self._cameras.open_runtime.cancel_calibration()
             self._leave_dots("Screen fit cancelled.")
 
     def abandon(self, reason: str) -> None:
         """The same when the dots cannot be shown."""
         self.take_warning()
-        self._cameras.runtime.cancel_calibration(reason)
+        self._cameras.open_runtime.cancel_calibration(reason)
         self._leave_dots(reason)
 
     def _leave_dots(self, reason: str) -> None:
@@ -176,7 +183,7 @@ class ScreenFit:
         """Keep the wearer's saved fit in step with the session. True when there is news to publish."""
         self.take_warning()
         runtime = self._cameras.runtime
-        if not self._cameras.connected:
+        if runtime is None or not self._cameras.connected:
             return False
         with runtime.lock:
             fit, confirmed = runtime.fit, runtime.assignment_confirmed
@@ -203,28 +210,28 @@ class ScreenFit:
         self._output.start_fit(last_frame)
         self.offset = (0.0, 0.0)
         self._trust()
-        self._generation = self._cameras.runtime.generation
+        self._generation = self._cameras.open_runtime.generation
         if self.store is not None:
             mapping = self._export()
             if mapping is None:
                 return
-            self.saved = self._save(mapping)
+            self.saved = self._save(self.store, mapping)
         self._saved_id = calibration_id
 
-    def _save(self, mapping: dict) -> bool:
-        fingerprint = self.screens.fingerprint(self._cameras.runtime, self._scope)
+    def _save(self, store: CalibrationStore, mapping: dict[str, Any]) -> bool:
+        fingerprint = self.screens.fingerprint(self._cameras.open_runtime, self._scope)
         try:
-            if not self._quarantines.settled(self.store, fingerprint["eyes"]):
+            if not self._quarantines.settled(store, fingerprint["eyes"]):
                 raise OSError("Could not mark the old screen fits for checking.")
-            self.store.save(fingerprint, mapping)
+            store.save(fingerprint, mapping)
         except OSError as error:
             self._say(f"The screen mapping works but could not be saved: {error}")
             return False
         return True
 
-    def _export(self) -> dict | None:
+    def _export(self) -> dict[str, Any] | None:
         """The active fit as it is saved, with the monitors it was made on."""
-        mapping, monitors = self._cameras.runtime.export_calibration(), self.screens.monitors_for(self._scope)
+        mapping, monitors = self._cameras.open_runtime.export_calibration(), self.screens.monitors_for(self._scope)
         return {**mapping, "monitors": monitors} if mapping and monitors else mapping
 
     # Doubting it.
@@ -242,19 +249,19 @@ class ScreenFit:
         self._say(MOVED)
         if self.store is not None:
             self._quarantines.add(self.store, self.screens.fingerprint(runtime, "all")["eyes"])
-            self._look_for_short_check()
+            self._look_for_short_check(self.store)
 
     def retry_quarantines(self) -> None:
         """Try again, now and then, to save the marks of doubt that the disk has refused."""
         self._quarantines.retry_when_due()
 
-    def _look_for_short_check(self) -> None:
+    def _look_for_short_check(self, store: CalibrationStore) -> None:
         """Whether the saved main-screen fit can prove itself with a few dots."""
         self._short_check = False
         if not self.screens.main_is_known:
             return
-        runtime = self._cameras.runtime
-        found = self.store.find(self.screens.fingerprints_for(runtime, "main"), self.screens.monitors)
+        runtime = self._cameras.open_runtime
+        found = store.find(self.screens.fingerprints_for(runtime, "main"), self.screens.monitors)
         prior = runtime.read_fit(found.mapping) if found else None
         self._short_check = (prior is not None and prior.can_recheck() and
                              (prior.width, prior.height) == self.screens.surface("main").size)
@@ -271,7 +278,7 @@ class ScreenFit:
         had_screens = bool(self.screens.displays)
         if had_screens and self.usable:
             self._previous = self._remember()
-            self._generation = self._cameras.runtime.generation
+            self._generation = self._cameras.open_runtime.generation
         if self.running:
             self.failure = "The display layout changed during the fit. The new fit was stopped."
         self.screens = FitScreens(displays)
@@ -281,7 +288,8 @@ class ScreenFit:
         if not displays or previous is None:
             return
         if previous.store and previous.fit.scope == "main" and len(displays) > 1:
-            preferred = previous.store.find(self.screens.fingerprints(self._cameras.runtime), self.screens.monitors)
+            preferred = previous.store.find(self.screens.fingerprints(self._cameras.open_runtime),
+                                            self.screens.monitors)
             if preferred and preferred.scope == "all":
                 self._previous = None
         self._restore_previous()
@@ -302,7 +310,7 @@ class ScreenFit:
 
     def _remember(self) -> _PreviousFit | None:
         runtime = self._cameras.runtime
-        if not self.usable:
+        if runtime is None or not self.usable:
             return None
         with runtime.lock:
             mapping = self._export()
@@ -329,7 +337,7 @@ class ScreenFit:
                 return
             self._previous = None
             if fit.stage == "failed":
-                runtime.cancel_calibration(self.failure)
+                runtime.cancel_calibration(self.failure or fit.message)
             if not runtime.restore_calibration(previous.fit.mapping):
                 return
         self._use(previous.fit)
@@ -338,7 +346,7 @@ class ScreenFit:
 
     def _restore_saved(self) -> bool:
         """Bring back the wearer's fit, once for each session and screen layout. True when one was found."""
-        runtime, key = self._cameras.runtime, (self._cameras.runtime_id, self.screens.displays)
+        runtime, key = self._cameras.open_runtime, (self._cameras.runtime_id, self.screens.displays)
         if (key == self._looked_for or not self.screens.displays or self.store is None or
                 self._generation not in (None, runtime.generation) or self._saved_id is not None):
             return False
@@ -362,7 +370,7 @@ class ScreenFit:
             return False
         if found.suspect:
             self._scope = found.scope
-            self._look_for_short_check()
+            self._look_for_short_check(self.store)
             self.suspect = True
             self._say(MOVED)
         elif runtime.restore_calibration(found.mapping):
@@ -379,26 +387,26 @@ class ScreenFit:
         self._scope = fit.scope
         self.surface = self.screens.surface(self._scope)
         self._saved_id = fit.mapping["calibration_id"]
-        self._generation = self._cameras.runtime.generation
+        self._generation = self._cameras.open_runtime.generation
         self._trust()
         self.offset = fit.offset
         self._output.start_fit()
         self._output.restart()
         if self.store is not None:
             self.store.bind(fit.fingerprint, fit.mapping)
-            self._note_screens()
+            self._note_screens(self.store)
 
-    def _note_screens(self) -> None:
+    def _note_screens(self, store: CalibrationStore) -> None:
         """The fit in use may be saved under older screen names, or without its monitors."""
         try:
-            self.store.note_screens(self.screens.fingerprint(self._cameras.runtime, self._scope),
-                                    self.screens.monitors_for(self._scope))
+            store.note_screens(self.screens.fingerprint(self._cameras.open_runtime, self._scope),
+                               self.screens.monitors_for(self._scope))
         except OSError:
             logger.warning("Could not update the screen names of the saved fit", exc_info=True)
 
     def _connections_unchanged(self) -> bool:
         try:
-            self._cameras.runtime.check_camera_connections()
+            self._cameras.open_runtime.check_camera_connections()
         except (OSError, RuntimeError) as error:
             self._say(str(error))
             return False
@@ -412,17 +420,17 @@ class ScreenFit:
     def use_saved(self, scope: str) -> None:
         """Switch between the main screen and all screens without new dots."""
         self.take_warning()
-        runtime = self._cameras.runtime
+        runtime, store = self._cameras.runtime, self.store
         if runtime is None or not self._connections_unchanged():
             raise CommandError("Confirm the eye cameras before changing screens.")
         with runtime.lock:
             current, generation = runtime.fit, runtime.generation
         found = self._saved_for(scope)
-        if found is None:
+        if store is None or found is None:
             raise CommandError("No matching saved fit for those screens.")
         saved, session = found
         try:
-            self.store.prefer(saved)
+            store.prefer(saved)
         except OSError as error:
             raise CommandError(f"Could not switch screen fits: {error}") from error
         # The eyes were followed while the file was written, and may have cast doubt on every fit.
@@ -436,9 +444,10 @@ class ScreenFit:
     def _saved_for(self, scope: str) -> tuple[SavedFit, CalibrationSession] | None:
         """The trusted fit saved for the other choice of screens, already running in a session of its own."""
         runtime = self._cameras.runtime
-        if (scope not in ("main", "all") or scope == self.scope or len(self.screens.displays) < 2 or
-                not self._cameras.connected or not self.usable or not self.store or
-                self._quarantines.waiting_for(self.store) or not runtime.trusted or runtime.motion is not None):
+        if (runtime is None or scope not in ("main", "all") or scope == self.scope or
+                len(self.screens.displays) < 2 or not self._cameras.connected or not self.usable or
+                not self.store or self._quarantines.waiting_for(self.store) or not runtime.trusted or
+                runtime.motion is not None):
             return None
         found = self.store.find([fingerprint for fingerprint in self.screens.fingerprints(runtime)
                                  if fingerprint.get("scope", "all") == scope], self.screens.monitors)
@@ -453,7 +462,7 @@ class ScreenFit:
         """The other camera mode ("fast" or "detail"), when this same setup has
         a trusted fit saved for it."""
         runtime = self._cameras.runtime
-        if not self._cameras.tracking or self.store is None or self.suspect:
+        if runtime is None or not self._cameras.tracking or self.store is None or self.suspect:
             return None
         if runtime.fit.stage != "align" or runtime.fit.suspect:
             return None

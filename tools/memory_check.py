@@ -24,13 +24,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 # The app is imported inside functions, so that the first line of the report is Python alone.
 if TYPE_CHECKING:
     import numpy as np
+
     from eyetrack_sdk.capture import CapturedFrame
-    from eyetrack_sdk.sim import SimWorld
+    from eyetrack_sdk.shell.setup_pages import EyeCard
+    from eyetrack_sdk.shell.setup_window import SetupWindow
 
 MIB = 2**20
 STEP_SECONDS = 8
@@ -76,14 +78,16 @@ class SimulatedApp:
     """The tray app without a tray, on a simulated wearer, with its event loop driven from here."""
 
     def __init__(self, data: Path, meter: Meter, *, first_run: bool) -> None:
+        from PySide6.QtWidgets import QApplication
+
         from eyetrack_sdk import capture, sim
         from eyetrack_sdk.shell import app, cameras
         from eyetrack_sdk.vision import configure_workers
-        from PySide6.QtWidgets import QApplication
 
         configure_workers()
-        capture.CameraCapture.__init__ = capture.CaptureApi.cameras = refuse
-        cameras.connection_stamp = app.win32_displays = refuse
+        real: Any = SimpleNamespace(capture=capture, cameras=cameras, app=app)
+        real.capture.CameraCapture.__init__ = real.capture.CaptureApi.cameras = refuse
+        real.cameras.connection_stamp = real.app.win32_displays = refuse
         library = cameras.find_library()
         if not library:
             raise RuntimeError("Set EYETRACK_LIBRARY to the Release SDK DLL")
@@ -95,19 +99,27 @@ class SimulatedApp:
         if self.qt.platformName() != "offscreen" or size != (SCREEN["width"], SCREEN["height"]):
             raise RuntimeError("Expected offscreen 1080p")
         self.world = self._wearer(sim.SimWorld(left_device=1), first_run)
+        hotkeys: Any = SimpleNamespace(failed={}, unregister_all=lambda: None)
+        login: Any = SimpleNamespace(available=False, command=refuse, set=refuse)
         self.shell = app.TrayApp(
             self.qt, data_dir=data, library=library, simulate=self.world, tray=False, pointer=sim.SimPointer(),
-            hotkeys=SimpleNamespace(failed={}, unregister_all=lambda: None),
-            login=SimpleNamespace(available=False, command=refuse, set=refuse))
+            hotkeys=hotkeys, login=login)
 
     @staticmethod
-    def _wearer(world: SimWorld, first_run: bool) -> SimWorld:
+    def _wearer(world: Any, first_run: bool) -> Any:
         world.detection = {"left": 1.0, "right": 1.0}
         world.autopilot = lambda *_: None  # The steps below play the wearer instead.
         if first_run:
             follow = world.gaze
             world.gaze = lambda now, target=None: (0.5, 0.5) if target is None else follow(now, target)
         return world
+
+    @property
+    def setup(self) -> SetupWindow:
+        window = self.shell.setup_window
+        if window is None:
+            raise RuntimeError("Setup is not open")
+        return window
 
     def until(self, condition: Callable[[], bool], timeout: float = STEP_SECONDS) -> None:
         from PySide6.QtCore import QEvent
@@ -132,27 +144,32 @@ class SimulatedApp:
         return self.shell.overlay.visible and self.shell.controller.has_mapping and self.shell.can_point()
 
 
+def sees_pupil(card: EyeCard) -> bool:
+    view = card.view.view
+    return view is not None and view.pupil is not None
+
+
 def match_eyes(app: SimulatedApp) -> None:
     """Close the left eye and choose its picture."""
-    window = app.shell.setup_window
+    window = app.setup
     app.until(window.next.isEnabled)
     app.wait(1)
     app.meter.report("first run idle")
     window.next.click()
-    cards = window.pages["match"].cards
+    cards = window.match_page.cards
     left, right = cards["left_eye"], cards["right_eye"]
-    app.until(lambda: all(card.view.view and card.view.view.pupil for card in cards.values()))
+    app.until(lambda: all(map(sees_pupil, cards.values())))
     app.meter.report("match")
     app.wait(0.4)
     app.world.closed = {"left"}
-    app.until(lambda: left.choose.isEnabled() and not left.view.view.pupil and right.view.view.pupil)
+    app.until(lambda: left.choose.isEnabled() and not sees_pupil(left) and sees_pupil(right))
     left.choose.click()
     app.until(app.shell.setup.assignment_confirmed)
     app.world.closed.clear()
 
 
 def fit_screen(app: SimulatedApp) -> None:
-    shell, window = app.shell, app.shell.setup_window
+    shell, window = app.shell, app.setup
     app.until(lambda: window.flow.step == "fit" and window.next.isVisible() and window.next.isEnabled())
     if window.flow.ready_since is not None:
         window.next.click()
@@ -174,7 +191,10 @@ def fit_screen(app: SimulatedApp) -> None:
         return app.tracking()
 
     app.until(finished, FIT_SECONDS)
-    fit = shell.controller.runtime.export_calibration()
+    runtime = shell.controller.runtime
+    fit = runtime.export_calibration() if runtime else None
+    if fit is None:
+        raise RuntimeError("The dot is on without a fit")
     app.meter.report("eligible", mapping_bytes=len(json.dumps(fit).encode()),
                      held_out=fit["metrics"]["held_out_targets"], rms_px=fit["metrics"]["logical_pixel_rms"])
     app.until(lambda: shell.setup_window is None)
@@ -192,10 +212,10 @@ def track_with_saved_fit(app: SimulatedApp, seconds: float) -> None:
 
 
 def visit_settings(app: SimulatedApp) -> None:
-    app.shell.open_settings("general")
+    window = app.shell.open_settings("general")
     app.wait(0.5)
     app.meter.report("settings")
-    app.shell.settings_window.close()
+    window.close()
     app.until(lambda: app.shell.settings_window is None)
 
 
@@ -210,16 +230,19 @@ def replug_glasses(app: SimulatedApp) -> None:
     app.meter.report("reconnected")
 
 
+def show_eye_views(app: SimulatedApp) -> None:
+    app.shell.open_setup("fit")
+    cards = app.setup.fit_page.cards
+    app.until(lambda: all(card.view.view for card in cards.values()))
+    app.setup.close()
+
+
 def reopen_eye_views(app: SimulatedApp) -> None:
     """Closed windows must give their eye pictures back, so the first and last reports should match."""
     from eyetrack_sdk.shell.eye_view import EyeViewWidget
 
     for cycle in range(1, REOPENED_WINDOWS + 1):
-        app.shell.open_setup("fit")
-        cards = app.shell.setup_window.pages["fit"].cards
-        app.until(lambda: all(card.view.view for card in cards.values()))
-        del cards
-        app.shell.setup_window.close()
+        show_eye_views(app)
         app.until(lambda: app.shell.setup_window is None)
         if cycle in (1, REOPENED_WINDOWS):
             gc.collect()
@@ -273,17 +296,18 @@ def preview_head_movement(app: SimulatedApp) -> None:
     app.wait(0.6)
     app.until(app.shell.can_point)
     head_movement.start()
-    motion = head_movement.current()
-    if not motion:
+    motion, panel = head_movement.current(), head_movement.alignment
+    if not motion or not panel:
         raise RuntimeError("Preview did not start")
     app.until(lambda: motion.tags is not None)
     app.meter.report("scene imported")
     import numpy as np
 
     width, height = 960, 540
-    head_movement.alignment.resize(width, height)
+    panel.resize(width, height)
     image = QImage(width, height, QImage.Format.Format_Grayscale8)
-    head_movement.alignment.render(image)
+    panel.render(image)
+    del panel
     camera.show(np.frombuffer(image.bits(), np.uint8).reshape(height, width))
 
     def aligned() -> bool:
@@ -301,7 +325,7 @@ def preview_head_movement(app: SimulatedApp) -> None:
         raise RuntimeError("Unexpected preview output")
     app.meter.report("scene tracking", frames=camera.sequence)
     head_movement.stop()
-    app.until(lambda: not motion.thread.is_alive() and app.shell.can_point())
+    app.until(lambda: not (motion.thread and motion.thread.is_alive()) and app.shell.can_point())
 
 
 def run(data: Path, first_run: bool, options: argparse.Namespace) -> None:

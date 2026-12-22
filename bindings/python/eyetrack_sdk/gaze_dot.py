@@ -8,11 +8,21 @@ import os
 import threading
 import time
 from dataclasses import dataclass, replace
+from typing import Any
 
 from . import Sdk, SdkError
 from .samples import (
-    MAX_INPUT_AGE_NS, ClockDomain, CoordinateSpace, GazeSample, GazeState, InvalidReason,
-    ReplayEvent, SampleApi, SourceKind, Timestamp, VirtualSource,
+    MAX_INPUT_AGE_NS,
+    ClockDomain,
+    CoordinateSpace,
+    GazeSample,
+    GazeState,
+    InvalidReason,
+    ReplayEvent,
+    SampleApi,
+    SourceKind,
+    Timestamp,
+    VirtualSource,
 )
 
 
@@ -33,7 +43,8 @@ class GazeDotModel:
             raise ValueError("Maximum sample age must fit uint64 nanoseconds")
         self.space_id, self.max_age_ns = space_id, max_age_ns
         self._lock = threading.Lock()
-        self._latest = self._last_valid = None
+        self._latest: GazeSample | None = None
+        self._last_valid: GazeSample | None = None
         self._error = False
 
     @property
@@ -69,7 +80,7 @@ class GazeDotModel:
             result = self.api.evaluate(sample, now, self.max_age_ns)
         except (TypeError, ValueError, SdkError):
             return DotState("CONTRACT_ERROR")
-        if result.state != GazeState.VALID:
+        if sample is None or result.state != GazeState.VALID:
             status = result.state.name
             if result.state == GazeState.INVALID and sample is not None:
                 status += f": {sample.invalid_reason.name}"
@@ -106,10 +117,10 @@ def demo_events() -> list[ReplayEvent]:
     return events
 
 
-def headless_check(api: SampleApi, simulate: bool) -> dict:
+def headless_check(api: SampleApi, simulate: bool) -> dict[str, Any]:
     mode = SourceKind.SIMULATED if simulate else SourceKind.LIVE
     model = GazeDotModel(api, source_kind=mode)
-    counts = {}
+    counts: dict[str, int] = {}
     if simulate:
         with VirtualSource(api, demo_events(), source_kind=mode) as source:
             for position in range(0, 6_500_000_000, 20_000_000):

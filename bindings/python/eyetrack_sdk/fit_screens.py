@@ -3,16 +3,25 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from .calibration_store import SavedFit, same_setup
-from .camera_settings import EYE_ROLES, device_key
+from .camera_profile import EYE_ROLES
+from .camera_settings import device_key
 from .desktop import Display, Pixel, Point, desktop_frame, desktop_targets
 from .errors import CommandError
 from .presentation import ReferencePresenter
 from .pupil_detector import DEFAULT_DETECTOR
-from .shared_tracking import SharedTracking
-from .tracking import (CalibrationSession, QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
-                       TRAIN_TARGETS, VALIDATION_TARGETS)
+from .tracking import (
+    QUICK_TRAIN_TARGETS,
+    QUICK_VALIDATION_TARGETS,
+    TRAIN_TARGETS,
+    VALIDATION_TARGETS,
+    CalibrationSession,
+)
+
+if TYPE_CHECKING:
+    from .shared_tracking import SharedTracking
 
 # Dots on each screen when a fit covers several. Three are the least that can
 # fix one screen's position, scale and slant.
@@ -85,7 +94,7 @@ class FitScreens:
         if scope == "main" and len(screens) > 1:
             if not self.main_is_known:
                 raise CommandError("Choose a main screen in Windows display settings first.")
-            screens = [d for d in screens if d.primary]
+            screens = tuple(d for d in screens if d.primary)
         if not screens:
             raise CommandError("Connect a screen first.")
         return FitSurface(sorted(screens, key=lambda d: not d.primary))
@@ -99,23 +108,23 @@ class FitScreens:
         """The same for the screens one fit covers, to save with it."""
         return _known_monitors(self.surface(scope).displays)
 
-    def fingerprint(self, runtime: SharedTracking, scope: str) -> dict:
+    def fingerprint(self, runtime: SharedTracking, scope: str) -> dict[str, Any]:
         """What a saved fit depends on: which camera is each eye and how it is
         mounted, the capture mode, and the screens it covers."""
         eyes = {config.role: [device_key(config.device_instance_id, config.platform), int(config.orientation)]
                 for config in runtime.profile if config.role in EYE_ROLES}
-        screen = {"displays": [_saved_screen(display) for display in self.displays]}
+        screen: dict[str, Any] = {"displays": [_saved_screen(display) for display in self.displays]}
         if scope == "main":
             screen = {"scope": "main", "displays": [_saved_screen(self.surface(scope).displays[0])]}
         if runtime.detector != DEFAULT_DETECTOR:
             screen["detector"] = runtime.detector
         return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": False, **screen}
 
-    def fingerprints(self, runtime: SharedTracking) -> list[dict]:
+    def fingerprints(self, runtime: SharedTracking) -> list[dict[str, Any]]:
         """Every saved fit that could be used here, the widest first."""
         return [self.fingerprint(runtime, scope) for scope in (("all", "main") if self.main_is_known else ("all",))]
 
-    def fingerprints_for(self, runtime: SharedTracking, scope: str) -> list[dict]:
+    def fingerprints_for(self, runtime: SharedTracking, scope: str) -> list[dict[str, Any]]:
         """The saved fits for one choice of screens. With one screen, "main" and "all" are the same."""
         return self.fingerprints(runtime) if len(self.displays) == 1 else [self.fingerprint(runtime, scope)]
 
@@ -132,6 +141,6 @@ def _known_monitors(displays: tuple[Display, ...]) -> dict[str, str]:
     return {display.identity: display.monitor for display in displays if display.monitor}
 
 
-def _saved_screen(display: Display) -> dict:
+def _saved_screen(display: Display) -> dict[str, Any]:
     """The fields every version saves. The monitor is saved beside them, where older versions ignore it."""
     return {name: getattr(display, name) for name in ("identity", "left", "top", "width", "height", "primary")}

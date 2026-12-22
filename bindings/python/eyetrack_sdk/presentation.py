@@ -8,11 +8,23 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 if TYPE_CHECKING:
     from .desktop import Pixel, Point
     from .fit_screens import FitSurface
+    from .tracking import TargetToken
+
+
+class FitMarker(Protocol):
+    """The window that paints the dots of a screen fit."""
+
+    def show(self, point: Point, *, kind: str, radius: float, progress: float, label: str) -> bool | None: ...
+    def hide(self) -> None: ...
+
+
+class IdleLoop(Protocol):
+    def after_idle(self, callback: Callable[[], None]) -> object: ...
 
 
 class ReferencePresenter:
@@ -20,14 +32,14 @@ class ReferencePresenter:
     # A marker that Windows has not painted for this long will not appear by itself.
     UNPAINTED_SECONDS = 3
     RADIUS, WIDE_RADIUS = 14, 26
-    LABELS = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
+    LABELS: ClassVar[dict[str, str]] = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
 
-    def __init__(self, root: object, marker: object):
+    def __init__(self, root: IdleLoop, marker: FitMarker):
         self.root, self.marker = root, marker
-        self.presented_token = None
-        self.animation = None
-        self.position = None
-        self._unpainted_since = None
+        self.presented_token: TargetToken | None = None
+        self.animation: tuple[Pixel, Pixel, float] | None = None
+        self.position: Pixel | None = None
+        self._unpainted_since: float | None = None
         self._owner = threading.get_ident()
 
     def _check_owner(self) -> None:
@@ -40,8 +52,8 @@ class ReferencePresenter:
         self.presented_token = self.animation = self.position = None
         self._unpainted_since = None
 
-    def show(self, target: Point | None, collection: dict, display: FitSurface | None, wall_now: float,
-             acknowledge: Callable[[tuple], None]) -> None:
+    def show(self, target: Point | None, collection: dict[str, Any], display: FitSurface | None, wall_now: float,
+             acknowledge: Callable[[TargetToken], None]) -> None:
         self._check_owner()
         if target is None or display is None or collection["phase"] == "paused":
             self.marker.hide()
@@ -78,9 +90,9 @@ class ReferencePresenter:
             self.animation = None
             return destination, False
         eased = fraction * fraction * (3 - 2 * fraction)
-        return tuple(a + (b - a) * eased for a, b in zip(start, destination)), True
+        return (start[0] + (destination[0] - start[0]) * eased, start[1] + (destination[1] - start[1]) * eased), True
 
-    def _radius(self, collection: dict, arriving: bool) -> float:
+    def _radius(self, collection: dict[str, Any], arriving: bool) -> float:
         """The ring closes in on the dot while the eyes settle."""
         phase = collection["phase"]
         if phase == "settle":
@@ -89,7 +101,7 @@ class ReferencePresenter:
         wide = arriving or phase in ("presenting", "countdown", "validation_intro")
         return self.WIDE_RADIUS if wide else self.RADIUS
 
-    def _label(self, collection: dict, arriving: bool) -> str:
+    def _label(self, collection: dict[str, Any], arriving: bool) -> str:
         phase = collection["phase"]
         if arriving:
             label = "Follow"
@@ -100,7 +112,8 @@ class ReferencePresenter:
             label = self.LABELS.get(phase, "Look here")
         return "Test · " + label if collection.get("simulated") else label
 
-    def _arrived(self, token: tuple, painted: bool, wall_now: float, acknowledge: Callable[[tuple], None]) -> None:
+    def _arrived(self, token: TargetToken, painted: bool, wall_now: float,
+                 acknowledge: Callable[[TargetToken], None]) -> None:
         """Start the timers for this dot once it is really on the screen."""
         if not painted:
             if self._unpainted_since is None:

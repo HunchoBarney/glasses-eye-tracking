@@ -9,7 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from eyetrack_sdk import (
-    CameraIntrinsics, Feature, Orientation, PixelFormat, Sdk, Status,
+    CameraIntrinsics,
+    Feature,
+    Orientation,
+    PixelFormat,
+    Sdk,
+    Status,
     load_camera_profile,
 )
 from eyetrack_sdk.camera_settings import CameraSettings

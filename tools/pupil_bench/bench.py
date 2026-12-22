@@ -30,12 +30,12 @@ from numpy.typing import NDArray
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-import legacy_scene  # noqa: E402
-import rig_scene  # noqa: E402
-from eyetrack_sdk import PixelFormat, Sdk  # noqa: E402
-from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
-from eyetrack_sdk.pupil_detector import PupilDetector, make_detector  # noqa: E402
-from eyetrack_sdk.pure_detector import PureDetector  # noqa: E402
+import legacy_scene
+import rig_scene
+from eyetrack_sdk import PixelFormat, Sdk
+from eyetrack_sdk.experimental import ExperimentalApi
+from eyetrack_sdk.pupil_detector import PupilDetector, make_detector
+from eyetrack_sdk.pure_detector import PureDetector
 
 Image = NDArray[np.uint8]
 Record = dict[str, Any]  # One detector's answer to one frame, as stored in the results file.
@@ -95,8 +95,9 @@ def rig_frames(name: str, count: int, seed: int) -> Iterator[tuple[Image, rig_sc
     for _ in range(count):
         changes = case(rng) if callable(case) else case
         scene = _ordinary_scene(rng)
-        scene = replace(scene, **{field: rng.uniform(*value) if isinstance(value, Between) else value
-                                  for field, value in changes.items()})
+        drawn: dict[str, Any] = {field: rng.uniform(*value) if isinstance(value, Between) else value
+                                 for field, value in changes.items()}
+        scene = replace(scene, **drawn)
         yield rig_scene.render(scene, rng), rig_scene.truth(scene)
 
 
@@ -137,7 +138,7 @@ def close_enough(error: float, radius: float) -> bool:
 
 
 def classify(record: Record, threshold: float | None = None) -> str:
-    if not record["valid"] or threshold is not None and record["confidence"] < threshold:
+    if not record["valid"] or (threshold is not None and record["confidence"] < threshold):
         return "missed" if record["present"] else "rejected"
     return "correct" if record["present"] and close_enough(record["error"], record["radius"]) else "wrong"
 
@@ -177,7 +178,7 @@ def summarize(records: Iterable[Record], thresholds: dict[str, float]) -> Summar
 def table(rows: Summary, detectors: Sequence[str]) -> str:
     lines = ["| Case | " + " | ".join(f"{name} correct / wrong / missed" for name in detectors) + " |",
              "|---|" + "---|" * len(detectors)]
-    totals = {name: Counter() for name in detectors}
+    totals: dict[str, Counter[str]] = {name: Counter() for name in detectors}
     for family, case in dict.fromkeys((family, case) for family, case, _ in rows):
         counts = [{key: rows[family, case, name][key] for key in ("correct", "wrong", "missed")} for name in detectors]
         for name, count in zip(detectors, counts):

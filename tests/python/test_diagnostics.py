@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 
 from eyetrack_sdk.samples import Timestamp
 
-
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 
 
@@ -47,7 +46,7 @@ class DiagnosticTests(unittest.TestCase):
         for tool in tools:
             with self.subTest(tool=tool.name):
                 result = subprocess.run([sys.executable, str(tool), "--help"], cwd=TOOLS.parent.parent,
-                                        env=env, text=True, capture_output=True)
+                                        env=env, text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("usage:", result.stdout)
 
@@ -64,7 +63,8 @@ class DiagnosticTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.multiple(
                 tool, sys=SimpleNamespace(platform="win32"), Sdk=Mock(), CaptureApi=Mock(), SampleApi=Mock(),
-                load_camera_profile=Mock(return_value=profile), CameraCapture=Mock(return_value=contextlib.nullcontext(capture)),
+                load_camera_profile=Mock(return_value=profile),
+                CameraCapture=Mock(return_value=contextlib.nullcontext(capture)),
                 time=Mock(monotonic=Mock(side_effect=[0, 0, 0.5, 1]))), contextlib.redirect_stdout(output):
             self.assertEqual(tool.main(), 0)
         report = json.loads(output.getvalue().split("\n", 1)[1])["cameras"]["right_eye"]

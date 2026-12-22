@@ -1,14 +1,12 @@
 """The plain-data snapshot AppController publishes for the windows, as types."""
 from __future__ import annotations
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 
-class CameraRow(TypedDict):
+class StreamRow(TypedDict):
     """One eye camera's rates. None means not measured yet."""
     tracking_state: str
-    status_state: str
-    """tracking_state without the blinking, for badges."""
     capture_hz: float | None
     processing_hz: float | None
     recent_pupil_support: float | None
@@ -17,6 +15,11 @@ class CameraRow(TypedDict):
     sdk_skipped_frames: int
     losses: int
     reasons: dict[str, int]
+
+
+class CameraRow(StreamRow):
+    status_state: str
+    """tracking_state without the blinking, for badges."""
 
 
 class Readiness(TypedDict):
@@ -45,7 +48,7 @@ class Collection(TypedDict):
 class CalibrationState(TypedDict):
     stage: str
     message: str
-    metrics: dict | None
+    metrics: dict[str, Any] | None
     collection: Collection
     fit_suspect: bool
 
@@ -60,8 +63,11 @@ class DotStatus(TypedDict):
     """Parked at the screen edge, because the wearer looks past it."""
 
 
+ConnectionName = Literal["stopped", "starting", "connected", "stopping", "error"]
+
+
 class ConnectionState(TypedDict):
-    state: Literal["stopped", "starting", "connected", "stopping", "error"]
+    state: ConnectionName
 
 
 class FaultState(TypedDict):

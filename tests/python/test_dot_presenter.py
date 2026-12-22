@@ -1,11 +1,12 @@
 import math
 import unittest
+from itertools import pairwise
 
 from eyetrack_sdk import PixelFormat
 from eyetrack_sdk.desktop import Display, clamp_to_displays, display_pixel, virtual_pixel
 from eyetrack_sdk.dot_presenter import DotPresenter, EyePresence, correlation, thumbnail
-from eyetrack_sdk.samples import ClockDomain, InvalidReason, SourceKind, Timestamp
 from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.samples import ClockDomain, InvalidReason, SourceKind, Timestamp
 from eyetrack_sdk.tracking import CalibrationSession
 
 MS = 1_000_000
@@ -77,7 +78,7 @@ class PresenterStateTests(unittest.TestCase):
     def test_saccade_snaps_within_two_frames(self):
         self.feed(0, 1000 * MS, (0.2, 0.5))
         frames = []
-        for number, now in enumerate(range(1000 * MS, 1200 * MS, 33 * MS)):
+        for now in range(1000 * MS, 1200 * MS, 33 * MS):
             self.presenter.update(now, eyes((0.7, 0.5), time_ns=now))
             frames.append(self.presenter.render(now).point[0])
         self.assertAlmostEqual(frames[1], 0.7, places=6)
@@ -97,7 +98,7 @@ class PresenterStateTests(unittest.TestCase):
         for now in range(1000 * MS, 4000 * MS, 33 * MS):
             self.presenter.update(now, eyes(noisy(now), time_ns=now))
             points.append(self.presenter.render(now).point)
-        steps = [math.hypot((a[0] - b[0]) * 2560, (a[1] - b[1]) * 1440) for a, b in zip(points, points[1:])]
+        steps = [math.hypot((a[0] - b[0]) * 2560, (a[1] - b[1]) * 1440) for a, b in pairwise(points)]
         self.assertLess(max(steps), DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE)
 
     def test_a_one_frame_outlier_does_not_move_the_ring(self):
@@ -323,7 +324,7 @@ class PresenceTests(unittest.TestCase):
     def test_closed_eye_on_the_face_still_counts_as_worn(self):
         presence = EyePresence()
         now = self.worn(presence)
-        for index in range(30):
+        for _ in range(30):
             now += 100 * MS
             presence.observe(synthetic_frame(closed=True), 160, 120, 480, PixelFormat.BGR24, False, now)
             self.assertGreaterEqual(presence.match, EyePresence.MATCH)

@@ -5,19 +5,21 @@ import threading
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import cv2
 
-from eyetrack_sdk import Orientation, Sdk
-from eyetrack_sdk.capture import CameraCapture, CapturedFrame, CaptureApi
+from eyetrack_sdk.capture import CameraCapture, CaptureApi, CapturedFrame
 from eyetrack_sdk.experimental import ExperimentalApi
 from eyetrack_sdk.feature_log import FeatureRecorder
 from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, make_detector
 from eyetrack_sdk.pupil_tracking import PupilTracker
 from eyetrack_sdk.pure_detector import oriented_gray
 from eyetrack_sdk.samples import SourceKind
-
 from storage import EYE_ROLES, FEATURES, RecordingFolder
+
+if TYPE_CHECKING:
+    from eyetrack_sdk import Orientation, Sdk
 
 # Short enough to notice a stop request, long enough not to spin between frames.
 READ_TIMEOUT_MS = 20
@@ -35,7 +37,7 @@ class _EyeWorker(threading.Thread):
         self.role, self.capture, self.orientation = role, capture, orientation
         self.api, self.folder, self.features, self.stop = api, folder, features, stop
         self.source_kind = source_kind
-        self.detector = folder.manifest["detector"]
+        self.detector: str = folder.manifest["detector"]
         experimental = ExperimentalApi(api.sdk)
         self.tracker = PupilTracker(experimental, orientation=orientation, source_kind=source_kind,
                                     camera_role=EYE_ROLES[role], detector=make_detector(self.detector, experimental))
@@ -48,7 +50,7 @@ class _EyeWorker(threading.Thread):
                 frame = self.capture.read(timeout_ms=READ_TIMEOUT_MS)
                 if frame is not None:
                     self._keep(frame)
-        except Exception as error:  # Reported by problem() once every thread has stopped.
+        except Exception as error:  # noqa: BLE001 - Reported by problem() once every thread has stopped.
             self.error = error
             self.stop.set()
 
@@ -73,7 +75,7 @@ class _EyeWorker(threading.Thread):
         encoded, png = cv2.imencode(".png", gray, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
         if not encoded:
             raise RuntimeError("PNG encoding failed")
-        return png
+        return png.tobytes()
 
     def problem(self) -> str | None:
         if self.error is not None:
@@ -100,7 +102,7 @@ def _run(workers: list[_EyeWorker], stop: threading.Event, seconds: float) -> No
 def record(out: str | Path, *, sdk: Sdk, eyes: Mapping[str, Orientation],
            open_capture: Callable[[str], AbstractContextManager[CameraCapture]], seconds: float = 60,
            every: int = 3, detector: str = DEFAULT_DETECTOR, source_kind: SourceKind = SourceKind.LIVE,
-           stop: threading.Event | None = None) -> dict:
+           stop: threading.Event | None = None) -> dict[str, Any]:
     """Record both eyes until the time is up or `stop` is set, and return the manifest.
 
     Saves every Nth frame per eye as an upright grayscale PNG, and the pupil
@@ -124,7 +126,7 @@ def record(out: str | Path, *, sdk: Sdk, eyes: Mapping[str, Orientation],
                 workers.append(_EyeWorker(role, capture, orientation, api=api, folder=folder, features=features,
                                           stop=stop, source_kind=source_kind))
             _run(workers, stop, seconds)
-        problems = [worker.problem() for worker in workers if worker.problem()]
+        problems = [problem for worker in workers if (problem := worker.problem())]
     finally:
         features.close()
         if features.write_errors or features.dropped_rows:

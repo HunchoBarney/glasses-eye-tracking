@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QWidget
 from ..hotkeys import DEFAULT_SHORTCUTS, WM_HOTKEY
 
 if TYPE_CHECKING:
+    from PySide6.QtCore import QByteArray
     from PySide6.QtWidgets import QApplication
 
     from ..hotkeys import GlobalHotkeys
@@ -33,8 +34,10 @@ class Shortcuts(QAbstractNativeEventFilter):
                 action: keys for action, keys in DEFAULT_SHORTCUTS.items()
                 if action != "jump_pointer" or jump_pointer})
 
-    def nativeEventFilter(self, event_type: bytes, message: int) -> tuple[bool, int]:
-        if bytes(event_type) != b"windows_generic_MSG":
+    def nativeEventFilter(self, event_type: QByteArray | bytes | bytearray | memoryview,
+                          message: int) -> tuple[bool, int]:
+        # PySide's types leave out that bytes() takes a QByteArray.
+        if bytes(event_type) != b"windows_generic_MSG":  # type: ignore[arg-type]
             return False, 0
         msg = wt.MSG.from_address(int(message))
         action = self.hotkeys.action(msg.message, int(msg.wParam)) if msg.message == WM_HOTKEY else None

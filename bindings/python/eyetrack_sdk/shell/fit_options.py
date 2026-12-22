@@ -23,7 +23,7 @@ class FitOptions:
         self._screens = env.controller.displays
         self._scope_chosen = False
         self._plan: FitPlan | None = None
-        self._plan_key: tuple | None = None
+        self._plan_key: tuple[object, ...] | None = None
         self.problem: str | None = None
         """Why no fit can be planned on these screens."""
         self._can_check = self._can_reuse = False
@@ -137,10 +137,10 @@ class FitOptions:
     def duration(self) -> str:
         """How many dots, on which screens and for how long. Or why there can be none."""
         count, plan = len(self.env.controller.displays), self._plan
-        if not count:
-            return "Connect a screen to continue"
-        if self.problem:
+        if count and self.problem:
             return self.problem
+        if not count or plan is None:
+            return "Connect a screen to continue"
         screens = "1 screen" if count == 1 else "Main screen" if self.fit_scope == "main" else f"{count} screens"
         if self.quick_check:
             return f"{screens}  ·  {plan.check_targets} dots  ·  about {plan.check_seconds} seconds"

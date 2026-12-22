@@ -1,13 +1,14 @@
 """Device journeys with a temporary wearer and the synthetic rig only."""
-from dataclasses import replace
 import os
 import time
-from types import SimpleNamespace
 import unittest
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_guided_setup as setup
 import test_tray_app as rig
+
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.fit_screens import FitScreens
@@ -247,7 +248,8 @@ class ShellRecoveryTests(unittest.TestCase):
 
     def test_quick_check_is_opt_in_and_failure_needs_an_explicit_full_fit(self):
         from PySide6.QtTest import QTest
-        from eyetrack_sdk.app_controller import FitPlan
+
+        from eyetrack_sdk.fit_screens import FitPlan
         shell = self.everyday()
         self.assertIsNone(shell.setup_window)
         controller = shell.controller
@@ -284,6 +286,7 @@ class ShellRecoveryTests(unittest.TestCase):
 
     def test_saved_scope_switch_rechecks_at_click_and_never_starts_an_unrequested_fit(self):
         from PySide6.QtTest import QTest
+
         from eyetrack_sdk.app_controller import CommandError
         shell = self.everyday()
         controller = shell.controller
@@ -324,7 +327,7 @@ class ScopeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.window.options.scope.isVisible())
         self.assertIn("10 dots", self.window.note.text())
-        self.assertEqual(self.window.scroll.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(self.window.scroll_area.horizontalScrollBar().maximum(), 0)
         QTest.keyClick(self.window.options.scope, rig.Qt.Key.Key_Right)
         self.assertIn("21 dots", self.window.note.text())
         self.assertIn(f"{controller.fit_plan('all').seconds} seconds", self.window.note.text())

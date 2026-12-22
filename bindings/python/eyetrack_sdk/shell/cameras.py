@@ -1,11 +1,11 @@
 """The glasses' cameras: the pair saved on this PC, the ones plugged in, and sessions on them."""
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
 import logging
 import os
-from pathlib import Path
 import sys
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import Feature, Sdk, load_camera_profile

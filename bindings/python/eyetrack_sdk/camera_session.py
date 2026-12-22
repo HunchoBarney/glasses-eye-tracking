@@ -5,10 +5,14 @@ import logging
 import secrets
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from .errors import CommandError, Fault, fault_from
 from .eye_views import EyeViews
-from .shared_tracking import SharedTracking
+
+if TYPE_CHECKING:
+    from .app_state import ConnectionName
+    from .shared_tracking import SharedTracking
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +25,7 @@ class CameraSession:
         self.runtime: SharedTracking | None = None
         self.runtime_id = secrets.token_hex(12)
         self.eye_views: EyeViews | None = None
-        self.state = "stopped"
+        self.state: ConnectionName = "stopped"
         self.closing: threading.Thread | None = None
         self._fault: Fault | None = None  # Why the runtime could not be made or closed.
         self._restart = False
@@ -33,7 +37,14 @@ class CameraSession:
     @property
     def tracking(self) -> bool:
         """Connected, and the wearer has said which eye each camera sees."""
-        return self.connected and self.runtime.assignment_confirmed
+        return self.connected and self.open_runtime.assignment_confirmed
+
+    @property
+    def open_runtime(self) -> SharedTracking:
+        """The runtime, for work that is only done while there is one."""
+        if self.runtime is None:
+            raise RuntimeError("The eye cameras are not open")
+        return self.runtime
 
     @property
     def stopped(self) -> bool:
@@ -42,10 +53,11 @@ class CameraSession:
     @property
     def fault(self) -> Fault | None:
         """Why the cameras stopped, or that they have only just gone quiet."""
+        runtime = self.runtime
         if self.state == "error":
-            return self._fault or self.runtime.fault
-        if self.state == "connected":
-            return self.runtime.stream_fault(self.runtime.capture_api.now().value_ns)
+            return self._fault or (runtime.fault if runtime is not None else None)
+        if self.state == "connected" and runtime is not None:
+            return runtime.stream_fault(runtime.capture_api.now().value_ns)
         return None
 
     def start(self) -> bool:

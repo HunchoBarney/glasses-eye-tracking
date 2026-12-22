@@ -5,9 +5,20 @@ from dataclasses import replace
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.samples import (
-    CameraRole, ClockDomain, CoordinateSpace, EstimateKind, FrameMetadata,
-    GazeSample, GazeState, InvalidReason, ReplayEvent, SampleApi, SourceKind,
-    Timestamp, TimeSemantics, VirtualSource,
+    CameraRole,
+    ClockDomain,
+    CoordinateSpace,
+    EstimateKind,
+    FrameMetadata,
+    GazeSample,
+    GazeState,
+    InvalidReason,
+    ReplayEvent,
+    SampleApi,
+    SourceKind,
+    TimeSemantics,
+    Timestamp,
+    VirtualSource,
 )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from ..camera_settings import EYE_ROLES
+from ..camera_profile import EYE_ROLES
 from ..status import MODE_LABELS, Situation
 
 if TYPE_CHECKING:

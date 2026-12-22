@@ -75,7 +75,8 @@ class EyeViewWidget(QWidget):
         self.clicked.emit(self.view, min(x, self.view.view_width - 1), min(y, self.view.view_height - 1))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        moves = {Qt.Key.Key_Right: (-1, 0), Qt.Key.Key_Left: (1, 0),
+        moves: dict[int, tuple[int, int]] = {
+                 Qt.Key.Key_Right: (-1, 0), Qt.Key.Key_Left: (1, 0),
                  Qt.Key.Key_Down: (0, 1), Qt.Key.Key_Up: (0, -1)}
         view = self.view
         if view and event.key() in moves:
@@ -98,10 +99,10 @@ class EyeViewWidget(QWidget):
         self.update()
         super().focusOutEvent(event)
 
-    def _place(self, x: float, y: float) -> QPointF:
+    def _place(self, view: EyeView, x: float, y: float) -> QPointF:
         """A point of the eye image on this mirrored widget."""
         rect, scale = self._frame()
-        x, y = self.view.width - 0.5 - x / self.view.factor, y / self.view.factor + 0.5
+        x, y = view.width - 0.5 - x / view.factor, y / view.factor + 0.5
         return QPointF(rect.x() + x * scale, rect.y() + y * scale)
 
     def paintEvent(self, _event: QPaintEvent) -> None:
@@ -113,16 +114,17 @@ class EyeViewWidget(QWidget):
         clip.addRoundedRect(rect, 8, 8)
         painter.setClipPath(clip)
         painter.fillRect(self.rect(), QColor("#292929"))
-        if self.image is None:
+        view = self.view
+        if self.image is None or view is None:
             painter.setPen(QColor(255, 255, 255, 170))
             painter.setFont(theme.font(13))
             painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "Waiting for the camera")
         else:
             painter.drawImage(rect, self.image)
             if self.box:
-                self._paint_box(painter)
-                if self.view.pupil is not None:
-                    self._paint_pupil(painter, self.view.pupil)
+                self._paint_box(painter, view)
+                if view.pupil is not None:
+                    self._paint_pupil(painter, view, view.pupil)
         painter.setClipping(False)
         if self.tag_check:
             self._paint_tag(painter, rect)
@@ -132,15 +134,15 @@ class EyeViewWidget(QWidget):
             painter.setPen(QPen(QColor(theme.SIGNAL), 2.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 7, 7)
-            if self.aim and self.view:
-                self._paint_aim(painter, self._place(*self.aim))
+            if self.aim and view:
+                self._paint_aim(painter, self._place(view, *self.aim))
         painter.end()
 
-    def _paint_box(self, painter: QPainter) -> None:
+    def _paint_box(self, painter: QPainter, view: EyeView) -> None:
         """The corners of the area the pupil should rest in."""
-        right, bottom = self.view.view_width - 1, self.view.view_height - 1
-        target = QRectF(self._place(BOX[0] * right, BOX[1] * bottom),
-                        self._place(BOX[2] * right, BOX[3] * bottom)).normalized()
+        right, bottom = view.view_width - 1, view.view_height - 1
+        target = QRectF(self._place(view, BOX[0] * right, BOX[1] * bottom),
+                        self._place(view, BOX[2] * right, BOX[3] * bottom)).normalized()
         corners = QPainterPath()
         for x, dx in ((target.left(), 1), (target.right(), -1)):
             for y, dy in ((target.top(), 1), (target.bottom(), -1)):
@@ -153,11 +155,11 @@ class EyeViewWidget(QWidget):
             painter.setPen(QPen(ink, weight, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawPath(corners)
 
-    def _paint_pupil(self, painter: QPainter, pupil: dict[str, float]) -> None:
+    def _paint_pupil(self, painter: QPainter, view: EyeView, pupil: dict[str, float]) -> None:
         _, scale = self._frame()
-        centre = self._place(pupil["x"], pupil["y"])
-        rx = (pupil["radius_x"] + 2) / self.view.factor * scale
-        ry = (pupil["radius_y"] + 2) / self.view.factor * scale
+        centre = self._place(view, pupil["x"], pupil["y"])
+        rx = (pupil["radius_x"] + 2) / view.factor * scale
+        ry = (pupil["radius_y"] + 2) / view.factor * scale
         outline = QRectF(-rx, -ry, 2 * rx, 2 * ry)
         painter.save()
         painter.translate(centre)

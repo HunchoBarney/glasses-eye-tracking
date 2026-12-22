@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
-from ..camera_settings import EYE_ROLES
-from ..onboarding import write_profile
+from ..camera_profile import EYE_ROLES
+from ..onboarding import Swap, write_profile
 
 if TYPE_CHECKING:
     from .. import CameraConfig
     from ..capture import CameraInfo
     from ..eye_views import EyeView
     from ..onboarding import CameraPlan, Point, ScreenPhase
-    from ..runtime import TrackingRuntime
+    from ..shared_tracking import SharedTracking
     from .app import TrayApp
 
 logger = logging.getLogger(__name__)
@@ -20,15 +20,10 @@ logger = logging.getLogger(__name__)
 VIEW_LIMIT_MS = 150
 
 
-class Swap(NamedTuple):
-    """The sides after a swap, and the plugs they were seen on. A replug in between makes it worthless."""
-    profile: tuple[CameraConfig, ...]
-    connections: dict[str, str | None]
-
-
-def _eye_connections(runtime: TrackingRuntime) -> dict[str, str | None]:
+def _eye_connections(runtime: SharedTracking) -> dict[str, str | None]:
     """The plug of each eye camera, by device, so that swapping the sides does not change it."""
-    return {config.device_instance_id: runtime.camera_connections.get(config.role)
+    connections = runtime.camera_connections or {}
+    return {config.device_instance_id: connections.get(config.role)
             for config in runtime.profile if config.role in EYE_ROLES}
 
 
@@ -88,18 +83,20 @@ class SetupHost:
                          saved: tuple[CameraConfig, ...] | None) -> dict[str, str | None] | None:
         """The eye connections, when only the front camera changed and the wearer already matched this pair."""
         runtime = self.controller.runtime
-        if not plan.scene_changed or not self.assignment_confirmed() or runtime.profile != saved:
+        if (not plan.scene_changed or runtime is None or saved is None or not self.assignment_confirmed()
+                or runtime.profile != saved):
             return None
         saved_eyes = [config.device_instance_id for role in EYE_ROLES for config in saved if config.role == role]
-        if saved_eyes != [camera.device_id for camera in plan.eyes] or not all(runtime.camera_connections.values()):
+        connections = runtime.camera_connections
+        if saved_eyes != [camera.device_id for camera in plan.eyes] or not all((connections or {}).values()):
             return None
-        return runtime.camera_connections
+        return connections
 
     # Eye pictures and their sides ------------------------------------------------
 
     def assignment_confirmed(self) -> bool:
         runtime = self._connected()
-        return runtime is not None and getattr(runtime, "assignment_confirmed", True)
+        return runtime is not None and runtime.assignment_confirmed
 
     def views_ready(self) -> bool:
         runtime = self._connected()
@@ -114,17 +111,17 @@ class SetupHost:
             return {role: (observation.sequence, observation.point)
                     for role, observation in runtime.observations.items() if role in EYE_ROLES}
 
-    def _connected(self) -> TrackingRuntime | None:
+    def _connected(self) -> SharedTracking | None:
         return self.controller.runtime if self.controller.connection_state == "connected" else None
 
     def view(self, role: str) -> EyeView | None:
         """The live picture of one eye. None when the newest one is too old to act on."""
-        views = self.controller.eye_views
-        if views is None:
+        views, runtime = self.controller.eye_views, self.controller.runtime
+        if views is None or runtime is None:
             return None
         try:
             view = views.get(role)
-            fresh = view is not None and view.fresh(self.controller.runtime.capture_api.now(), limit_ms=VIEW_LIMIT_MS)
+            fresh = view is not None and view.fresh(runtime.capture_api.now(), limit_ms=VIEW_LIMIT_MS)
         except ValueError:
             return None
         return view if fresh else None
@@ -138,12 +135,13 @@ class SetupHost:
 
     def swap_eyes(self) -> Swap:
         controller, runtime = self.controller, self.controller.runtime
-        if (not self.views_ready() or
-                controller.camera_settings.connections(runtime.profile) != runtime.camera_connections):
+        settings = controller.camera_settings
+        if (runtime is None or settings is None or not self.views_ready() or
+                settings.connections(runtime.profile) != runtime.camera_connections):
             raise ValueError("The cameras changed. Wait for both pictures, then choose again.")
         connections = _eye_connections(runtime)
         controller.swap_eyes()
-        return Swap(controller.camera_settings.profile, connections)
+        return Swap(settings.profile, connections)
 
     def swap_matches(self, pending: Swap) -> bool:
         """The cameras came back with the new sides, on the same plugs."""
@@ -166,7 +164,7 @@ class SetupHost:
         return self.shell.screen_fit.coverage()
 
     def dot_shown(self) -> bool:
-        return self.shell.settings["show_dot"]
+        return bool(self.shell.settings["show_dot"])
 
     def start_screen_fit(self, scope: str, check: bool) -> None:
         self.shell.screen_fit.start(scope, check=check)

@@ -27,12 +27,12 @@ class _CalibrationPoint(ct.Structure):
 
 
 class _Model(ct.Structure):
-    _fields_ = (
-        [(name, ct.c_uint32) for name in ("struct_size", "version", "point_count", "reserved")]
-        + [(name, ct.c_double) for name in ("center_x", "center_y", "scale_x", "scale_y")]
-        + [("coefficients_x", ct.c_double * 6), ("coefficients_y", ct.c_double * 6),
-           ("training_rms", ct.c_double), ("rank_ratio", ct.c_double)]
-    )
+    _fields_ = [
+        *[(name, ct.c_uint32) for name in ("struct_size", "version", "point_count", "reserved")],
+        *[(name, ct.c_double) for name in ("center_x", "center_y", "scale_x", "scale_y")],
+        ("coefficients_x", ct.c_double * 6), ("coefficients_y", ct.c_double * 6),
+        ("training_rms", ct.c_double), ("rank_ratio", ct.c_double),
+    ]
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,8 @@ class CalibrationModel:
 
     @property
     def training_rms(self) -> float:
-        return self._model.training_rms
+        rms: float = self._model.training_rms
+        return rms
 
     def predict(self, x: float, y: float) -> tuple[float, float] | None:
         """Nothing when the feature is too far outside the trained range."""
@@ -80,6 +81,9 @@ class CalibrationModel:
 
 
 class ExperimentalApi:
+    name = "v9"
+    """What the feature log calls this detector."""
+
     def __init__(self, sdk: Sdk):
         self.sdk = sdk
         sdk.check_layout("et_get_experimental_abi_info", 3, _Roi, _Feature, _CalibrationPoint, _Model,

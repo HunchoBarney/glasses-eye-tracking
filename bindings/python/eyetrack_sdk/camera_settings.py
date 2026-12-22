@@ -6,20 +6,23 @@ infer left/right from enumeration order, friendly names, or the remaining ID.
 from __future__ import annotations
 
 import ctypes as ct
-from collections.abc import Callable, Iterable
-from dataclasses import asdict, replace
-from functools import cache
 import hashlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, replace
+from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from .camera_profile import EYE_ROLES, CameraConfig, load_camera_profile
-from .capture import CameraInfo
 from .errors import FaultCode, FaultError
+
+if TYPE_CHECKING:
+    from .capture import CameraInfo
 
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
 
@@ -72,7 +75,7 @@ def connection_stamp(config: CameraConfig) -> str | None:
         return None
 
 
-def write_json(path: Path, document: dict) -> None:
+def write_json(path: Path, document: dict[str, Any]) -> None:
     """Replace a file in one step, so a failed write leaves the old one whole."""
     temporary = None
     try:
@@ -112,13 +115,13 @@ class CameraSettings:
         self.state_path = self.path.with_name(self.path.stem + ".settings.json")
         self.enumerate_cameras, self.read_connection = enumerate_cameras, read_connection
         self.profile = load_camera_profile(self.path)
-        self.available = ()
+        self.available: tuple[CameraInfo, ...] = ()
         self.saved = self._load_state()
         self.eye_mode = eye_mode or self.saved.get("eye_mode", "detail")
         if self.eye_mode not in ("detail", "fast"):
             self.eye_mode = "detail"
 
-    def _load_state(self) -> dict:
+    def _load_state(self) -> dict[str, Any]:
         try:
             with self.state_path.open("rb") as source:
                 payload = source.read(65537)
@@ -169,7 +172,7 @@ class CameraSettings:
         """The wearer must match the pictures again before these cameras are trusted."""
         self._save(confirmation=None)
 
-    def confirm(self, profile: tuple[CameraConfig, ...], connections: dict[str, str | None]) -> None:
+    def confirm(self, profile: tuple[CameraConfig, ...], connections: dict[str, str | None] | None) -> None:
         if (profile != self.profile or load_camera_profile(self.path) != profile or
                 self.connections(profile) != connections):
             raise ValueError("The camera connections changed. Reconnect before confirming the eye sides.")
@@ -191,7 +194,7 @@ class CameraSettings:
         return any(family == _identity(item.device_instance_id, "windows").split("\\")[:2]
                    for item in allowed if item.role in EYE_ROLES or item.role == config.role)
 
-    def choices(self) -> dict[str, dict]:
+    def choices(self) -> dict[str, dict[str, Any]]:
         result = {}
         for config in self.profile:
             current = device_key(config.device_instance_id, config.platform)
@@ -239,17 +242,17 @@ class CameraSettings:
             # the physical camera. New, unmeasured devices have no intrinsics.
             result.append(replace(config, device_instance_id=device_id,
                                   intrinsics=previous.intrinsics if previous else None))
-        document = {"schema_version": 3, "platform": result[0].platform, "cameras": []}
+        cameras = []
         for config in result:
-            camera = {"role": config.role, "device_instance_id": config.device_instance_id,
-                      "orientation": config.orientation.name.lower()}
+            camera: dict[str, Any] = {"role": config.role, "device_instance_id": config.device_instance_id,
+                                      "orientation": config.orientation.name.lower()}
             if config.intrinsics is not None:
                 camera["intrinsics"] = asdict(config.intrinsics)
-            document["cameras"].append(camera)
+            cameras.append(camera)
         # Clear confirmation first, including when explicitly reapplying the same
         # IDs. If either atomic write fails, the next session remains unconfirmed.
         self.forget_confirmation()
-        write_json(self.path, document)
+        write_json(self.path, {"schema_version": 3, "platform": result[0].platform, "cameras": cameras})
         self.profile = tuple(result)
 
     def swap_eyes(self) -> None:

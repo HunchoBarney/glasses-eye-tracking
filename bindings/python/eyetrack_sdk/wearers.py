@@ -7,20 +7,20 @@ who is wearing the glasses now) live in settings.json beside them.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import re
 import tempfile
-from typing import Any
 import unicodedata
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from .calibration_store import CalibrationStore, app_data_dir
 from .camera_settings import write_json
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _slug(name: str) -> str:
@@ -33,7 +33,7 @@ class Wearer:
         self.store = store
         meta = store.metadata()
         self.id = store.wearer
-        self.name = meta.get("name") if isinstance(meta.get("name"), str) else store.wearer.capitalize()
+        self.name: str = meta["name"] if isinstance(meta["name"], str) else store.wearer.capitalize()
         self.created = meta["created"] if isinstance(meta["created"], str) else ""
         self.has_mapping = store.load() is not None
 
@@ -50,10 +50,8 @@ class WearerStore:
     def list(self) -> list[Wearer]:
         if not self.root.is_dir():
             return []
-        wearers = []
-        for path in sorted(self.root.glob("*.json")):
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
-                wearers.append(Wearer(self.store(path.stem)))
+        wearers = [Wearer(self.store(path.stem)) for path in sorted(self.root.glob("*.json"))
+                   if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem)]
         return sorted(wearers, key=lambda wearer: (wearer.created, wearer.name.casefold()))
 
     def get(self, wearer_id: str) -> Wearer | None:

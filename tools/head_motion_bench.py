@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import argparse
 import math
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -17,11 +18,13 @@ from eyetrack_sdk.capture import CapturedFrame
 from eyetrack_sdk.desktop import Display
 from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.live_gaze import EyeObservation, EyePair, Point
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image, tags
-from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.tracking import CalibrationSession
 
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 DISPLAY = Display("main", 0, 0, 2560, 1440, True)
 FRAME = 33_333_333
@@ -31,11 +34,11 @@ CASES = ("still", "eyes", "turn", "nod", "both", "translate", "scroll", "video",
          "adjacent", "touching", "reverse")
 
 
-def timestamp(ns):
+def timestamp(ns: float) -> Timestamp:
     return Timestamp(int(ns), 1, ClockDomain.HOST_MONOTONIC, True)
 
 
-def pose(case, t):
+def pose(case: str, t: float) -> tuple[NDArray[Any], NDArray[Any]]:
     a = math.sin(2 * math.pi * .55 * t)
     b = math.sin(2 * math.pi * .43 * t)
     yaw = 8*a if case in ("turn", "both", "cover", "loss", "late", "lens", "async",
@@ -50,34 +53,34 @@ def pose(case, t):
     return rot, origin
 
 
-def target(case, t):
+def target(case: str, t: float) -> Point:
     if case in PURSUIT:
         return (.5 + .14 * math.sin(3*t), .5 + .125 * math.sin(2*t))
     return (.538, .454)
 
 
-def screen_corners(case, t):
+def screen_corners(case: str, t: float) -> NDArray[np.float32]:
     rot, origin = pose(case, t)
     outer = np.array([[-308, -177, 680], [308, -177, 680], [308, 185, 680], [-308, 185, 680]])
     camera = (outer - origin) @ rot - [0, -27, 31]
-    return np.float32(camera[:, :2] / camera[:, 2:] * 640 + [640, 360])
+    return np.asarray(camera[:, :2] / camera[:, 2:] * 640 + [640, 360], np.float32)
 
 
-def eyes(case, t, point, ns, rng):
+def eyes(case: str, t: float, point: Point, ns: int, rng: np.random.Generator) -> EyePair:
     rot, origin = pose(case, t)
     fixation = np.array([(point[0]-.5)*600, (point[1]-.5)*337.5, 680])
-    result = []
+    result: list[EyeObservation] = []
     for index, x in enumerate((32, -32)):
         direction = rot.T @ (fixation - origin) - [x, 0, 0]
         pupil = 12 * direction / np.linalg.norm(direction)
         image = .5 + .022 * pupil[:2] + rng.normal(0, .00055, 2)
         if case == "slip" or (case == "arm" and index == 0):
             image[0] += .035
-        result.append(EyeObservation(ns, timestamp(ns), SourceKind.SIMULATED, tuple(image), .9))
-    return result
+        result.append(EyeObservation(ns, timestamp(ns), SourceKind.SIMULATED, (image[0], image[1]), .9))
+    return result[0], result[1]
 
 
-def fit():
+def fit() -> CalibrationSession:
     session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
     session.start(2560, 1440, mode="quick")
     rng = np.random.default_rng(810)
@@ -93,13 +96,13 @@ def fit():
 
 
 class Scene:
-    def __init__(self, seed=33, *, distortion=0):
+    def __init__(self, seed: int = 33, *, distortion: float = 0) -> None:
         self.rng = np.random.default_rng(seed)
-        self.remap = None
+        self.remap: NDArray[Any] | None = None
         if distortion:
-            grid = np.indices((720, 1280), np.float32)[::-1].transpose(1, 2, 0) - np.float32([640, 360])
+            grid = np.indices((720, 1280), np.float32)[::-1].transpose(1, 2, 0) - np.array([640, 360], np.float32)
             self.remap = grid * (1 + distortion * (grid**2).sum(axis=2, keepdims=True) / 640**2)
-            self.remap += np.float32([640, 360])
+            self.remap += np.array([640, 360], np.float32)
         self.panel = np.full((540, 960), 36, np.uint8)
         for (x, y), tag in zip(((96, 54), (864, 54), (864, 486), (96, 486)), tags()):
             self.panel[y-49:y+49, x-49:x+49] = 255
@@ -109,11 +112,11 @@ class Scene:
             cv2.putText(self.page, "Stationary text   word   |   reading a line on the monitor",
                         (20, y), cv2.FONT_HERSHEY_SIMPLEX, .8, 20, 2)
 
-    def render(self, case, t, ns, aligning=False):
+    def render(self, case: str, t: float, ns: int, aligning: bool = False) -> CapturedFrame:
         corners = screen_corners(case, t)
         self.projected = corners * .75
         panel = np.full((579, 986), 14, np.uint8)
-        content = self.panel if aligning else self.page
+        content: NDArray[Any] = self.panel if aligning else self.page
         if case == "scroll":
             content = np.roll(content, int(t*1050), axis=0)
         if case == "video":
@@ -123,7 +126,8 @@ class Scene:
             margin = 6 + int(t*150) % 20
             cv2.rectangle(content, (margin, margin), (945, 520), 0, 9)
         panel[13:553, 13:973] = content
-        matrix = cv2.getPerspectiveTransform(np.float32([[0, 0], [986, 0], [986, 579], [0, 579]]), corners)
+        rim = np.array([[0, 0], [986, 0], [986, 579], [0, 579]], np.float32)
+        matrix = cv2.getPerspectiveTransform(rim, corners)
         if case in ("adjacent", "touching"):
             gap = 10 if case == "adjacent" else 0
             panel = np.pad(panel, ((0, 0), (0, gap+400)), constant_values=14)
@@ -149,7 +153,7 @@ class Scene:
         return CapturedFrame(data.tobytes(), m, 1280*3, 0)
 
 
-def observe(tracker, motion, frame, now):
+def observe(tracker: ScreenTracker, motion: HeadMotion, frame: CapturedFrame, now: Timestamp) -> bool:
     stamp = frame.metadata.received_time
     gray = scene_image(frame, Orientation.IDENTITY)
     quad = tracker.read(gray, stamp.value_ns, registering=motion.registering)
@@ -157,7 +161,8 @@ def observe(tracker, motion, frame, now):
     return quad is not None
 
 
-def register(scene, session, case="still"):
+def register(scene: Scene, session: CalibrationSession,
+             case: str = "still") -> tuple[ScreenTracker, HeadMotion, int]:
     motion = HeadMotion([DISPLAY], (0., 0.))
     tracker = ScreenTracker()
     session.set_motion(motion)
@@ -174,14 +179,18 @@ def register(scene, session, case="still"):
     raise RuntimeError(f"Alignment failed: {motion.problem}")
 
 
-def trial(case, count, seed, *, scene_hz=30, rim_errors=None):
+def trial(case: str, count: int, seed: int, *, scene_hz: int = 30,
+          rim_errors: list[float] | None = None) -> tuple[list[list[float]], list[float], list[float], int, int | None]:
     scene = Scene(seed, distortion=.06 if case == "lens" else 0)
     baseline, session = fit(), fit()
     tracker, motion, start = register(scene, session, case if case in ("adjacent", "touching") else "still")
     rng = np.random.default_rng(seed)
     dots = [DotPresenter(), DotPresenter()]
-    times, scores, held, visible = [], [[], []], [], 0
-    positions = []
+    times: list[float] = []
+    scores: list[list[float]] = [[], []]
+    held: list[float] = []
+    visible = 0
+    positions: list[tuple[float, Point]] = []
     for n in range(count+1):
         t = n/30
         ns = start + (n+1)*FRAME
@@ -191,13 +200,13 @@ def trial(case, count, seed, *, scene_hz=30, rim_errors=None):
         delay = .035 if case == "late" else .002
         if case == "async":
             skew = .009 + .003 * math.sin(11*t)
-            pair[1] = eyes(current, t-skew, target(case, t-skew), ns-round(skew*1e9), rng)[1]
+            pair = pair[0], eyes(current, t-skew, target(case, t-skew), ns-round(skew*1e9), rng)[1]
             phase = -.004 + .006 * math.sin(9*t) + .001 * math.cos(27*t)
             for i in range(scene_hz//30 - 1, -1, -1):
                 offset = phase - i/scene_hz
                 receipt = ns + round(offset*1e9)
-                lag = .006 + .003 * math.sin(22*(t+offset))
-                frame = scene.render(current, t+offset-lag, receipt)
+                late = .006 + .003 * math.sin(22*(t+offset))
+                frame = scene.render(current, t+offset-late, receipt)
                 if i:
                     observe(tracker, motion, frame, timestamp(receipt+3_000_000))
         elif scene_hz == 60:
@@ -208,7 +217,7 @@ def trial(case, count, seed, *, scene_hz=30, rim_errors=None):
             frame = scene.render(current, t-.007-delay, ns-7_000_000)
         now = timestamp(ns+8_000_000)
         then = time.perf_counter()
-        locked = observe(tracker, motion, frame, now)
+        locked = observe(tracker, motion, frame, now)  # type: ignore[possibly-undefined]  # Every branch draws one.
         for i, estimator in ((1, session), (0, baseline)):
             sample = estimator.estimate(pair, now)
             dots[i].update(now.value_ns, estimator.gaze.eyes)
@@ -220,22 +229,23 @@ def trial(case, count, seed, *, scene_hz=30, rim_errors=None):
                 times.append((time.perf_counter()-then)*1000)
                 visible += int(view.point is not None)
                 if rim_errors is not None and scene.remap is None:
-                    rim_errors.append(np.max(np.abs(tracker.rim - scene.projected)) if locked else math.nan)
+                    rim_errors.append(np.max(np.abs(tracker.rim - scene.projected))
+                                      if locked and tracker.rim is not None else math.nan)
             error = (math.hypot((view.point[0]-point[0])*2559, (view.point[1]-point[1])*1439)
                      if view.point else math.nan)
             scores[i].append(error if sample.valid else math.nan)
             if i:
                 held.append(error)
-                if sample.valid:
+                if sample.valid and view.point:
                     positions.append((t, view.point))
-    lag = None
+    lag: int | None = None
     if case in PURSUIT and positions:
         lag = min(range(-100, 201), key=lambda ms: sum(
             math.dist(p, target(case, t-ms/1000))**2 for t, p in positions))
     return scores, times, held, visible, lag
 
 
-def summary(errors, limit=48):
+def summary(errors: list[float], limit: float = 48) -> str:
     values = np.array(errors)
     accepted = values[np.isfinite(values)]
     correct = int(np.sum(accepted <= limit))
@@ -244,7 +254,7 @@ def summary(errors, limit=48):
             f"{100*len(accepted)/len(values):.0f}% " + "/".join(f"{v:.1f}" for v in percentiles))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frames", type=int, default=120)
     parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
@@ -255,7 +265,7 @@ def main():
     print("SIMULATED 2560x1440 | correct <=48 px/wrong/rejected coverage p50/p95/max px")
     print("Rim: largest corner coordinate error <=2 scene px/wrong/rejected at each scored update")
     for case in args.cases:
-        rim_errors = []
+        rim_errors: list[float] = []
         try:
             scores, times, held, visible, lag = trial(case, args.frames, args.seed, scene_hz=args.scene_hz,
                                                      rim_errors=rim_errors)

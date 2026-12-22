@@ -3,12 +3,16 @@ import os
 import unittest
 from dataclasses import replace
 
+from test_samples import sample, timestamp
+
 from eyetrack_sdk import Sdk
 from eyetrack_sdk.gaze_dot import GazeDotModel, headless_check
 from eyetrack_sdk.samples import (
-    CoordinateSpace, InvalidReason, SampleApi, SourceKind,
+    CoordinateSpace,
+    InvalidReason,
+    SampleApi,
+    SourceKind,
 )
-from test_samples import sample, timestamp
 
 
 class GazeDotModelTests(unittest.TestCase):

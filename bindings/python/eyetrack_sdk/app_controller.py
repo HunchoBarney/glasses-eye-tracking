@@ -6,32 +6,36 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Concatenate, cast
 
 from .calibration_store import CalibrationStore, json_safe
+from .camera_profile import EYE_ROLES
 from .camera_session import CameraSession
-from .camera_settings import EYE_ROLES, CameraSettings, device_key
+from .camera_settings import CameraSettings, device_key
 from .desktop import Display, virtual_normalized
 from .desktop_output import DesktopOutput
-from .dot_presenter import DotPresenter
 from .errors import CommandError, Fault
-from .eye_views import EyeViews
-from .fit_screens import FitPlan
-from .samples import Timestamp
 from .screen_fit import ScreenFit
-from .shared_tracking import SharedTracking
 from .steady import Steady
 
 if TYPE_CHECKING:
+    from .app_state import AppState, CalibrationState, CameraRow, Collection, ConnectionName, DotStatus, Readiness
+    from .desktop_dot import DotMarker
+    from .dot_presenter import DotPresenter
+    from .eye_views import EyeViews
+    from .fit_screens import FitPlan
     from .head_motion import HeadMotion
     from .presentation import ReferencePresenter
+    from .samples import Timestamp
+    from .shared_tracking import SharedTracking
 
 
-def _wearer_action(method: Callable[..., None]) -> Callable[..., None]:
+def _wearer_action[**P](method: Callable[Concatenate[AppController, P], None]
+                        ) -> Callable[Concatenate[AppController, P], None]:
     """Something the wearer asked for: refused while the app closes. It clears
     the last notice, and the result is published at once."""
     @wraps(method)
-    def act(self: AppController, *args: object, **options: object) -> None:
+    def act(self: AppController, /, *args: P.args, **options: P.kwargs) -> None:
         self._check_open()
         self.notice = None
         method(self, *args, **options)
@@ -47,7 +51,7 @@ class AppController:
     PUBLISH_SECONDS = 0.15
 
     def __init__(self, runtime_factory: Callable[[], SharedTracking], *, reference: ReferencePresenter | None = None,
-                 dot_marker: object | None = None, camera_settings: CameraSettings | None = None,
+                 dot_marker: DotMarker | None = None, camera_settings: CameraSettings | None = None,
                  calibration_store: CalibrationStore | None = None):
         self._owner = threading.get_ident()
         self.camera_settings = camera_settings
@@ -58,7 +62,7 @@ class AppController:
         self.fit = ScreenFit(self.cameras, self.output, calibration_store, self._say)
         self._steady: dict[str, Steady] = {}
         self._next_publish = 0.0
-        self.state: dict = {}
+        self.state: AppState
         self._publish()
 
     def _say(self, notice: str) -> None:
@@ -85,7 +89,7 @@ class AppController:
         return self.cameras.runtime_id
 
     @property
-    def connection_state(self) -> str:
+    def connection_state(self) -> ConnectionName:
         return self.cameras.state
 
     @property
@@ -143,7 +147,7 @@ class AppController:
         return self.fit.offset
 
     @property
-    def dot_status(self) -> dict | None:
+    def dot_status(self) -> DotStatus | None:
         """What the dot shows now, for the app to put in words. None without a dot."""
         return self.output.dot.status
 
@@ -218,7 +222,7 @@ class AppController:
         self._check_owner()
         self.fit.retry_quarantines()
         if self.cameras.finish_closing():
-            if self.cameras.state == "error":
+            if self.cameras.state == "error" and self.cameras.fault is not None:
                 self.notice = self.cameras.fault.message
             self._publish()
         self.cameras.follow()
@@ -277,15 +281,16 @@ class AppController:
     def confirm_cameras(self) -> None:
         """The wearer says each camera shows the eye it is named after."""
         settings, runtime = self._change_cameras(), self.runtime
-        if not self.cameras.connected or not runtime.camera_views_ready():
+        if runtime is None or not self.cameras.connected or not runtime.camera_views_ready():
             raise CommandError("Wait for fresh images from both eye cameras before confirming their sides.")
         settings.confirm(runtime.profile, runtime.camera_connections)
         runtime.confirm_camera_assignment()
 
     def _connected_runtime(self) -> SharedTracking:
-        if not self.cameras.connected:
+        runtime = self.runtime
+        if runtime is None or not self.cameras.connected:
             raise CommandError("Start the eye cameras before using this control.")
-        return self.runtime
+        return runtime
 
     @_wearer_action
     def select_pupil(self, role: str, *, sequence: int, generation: int, x: float, y: float) -> None:
@@ -293,6 +298,7 @@ class AppController:
         self._connected_runtime()
         if self.fit.running:
             raise CommandError("Cancel calibration before correcting a pupil lock.")
+        assert self.eye_views is not None  # They come with the runtime.
         self.eye_views.select_pupil(role, sequence=sequence, generation=generation, x=x, y=y)
         self.output.forget_gaze()
         if not self.fit.usable:
@@ -334,13 +340,14 @@ class AppController:
         """Switch between the main screen and all screens without new dots."""
         self.fit.use_saved(scope)
 
-    def fix_offset(self, pointer: tuple[int, int]) -> tuple[float, float]:
+    def fix_offset(self, pointer: tuple[float, float]) -> tuple[float, float]:
         """The wearer looks at the mouse pointer and presses: shift the dot so
         the current gaze lands on the pointer. Returns the new offset."""
         self._check_owner()
-        if self.gaze_pixel() is None:
+        shown = self.output.dot.shown
+        if shown is None or self.gaze_pixel() is None:
             raise CommandError("EyeTrack can't see your eyes right now. Look at the pointer and try again.")
-        gaze = self.output.dot.shown.view.point
+        gaze = shown.view.point
         target = virtual_normalized(self.fit.displays, pointer)
         if target is None or gaze is None or not any(d.contains(pointer) for d in self.fit.displays):
             raise CommandError("The pointer is outside the screens EyeTrack knows.")
@@ -361,18 +368,19 @@ class AppController:
 
     # The head-movement preview.
 
-    def start_motion(self) -> tuple[HeadMotion, dict]:
+    def start_motion(self) -> tuple[HeadMotion, dict[str, Any]]:
         """Start the head-movement preview on the active fit. Returns it with
         the key its screen reference is saved under."""
         from .head_motion import HeadMotion
         self._check_owner()
         runtime, store = self.runtime, self.fit.store
-        if self.gaze_pixel() is None or store is None or sum(d.primary for d in self.displays) != 1:
+        if runtime is None or self.gaze_pixel() is None or store is None or sum(d.primary for d in self.displays) != 1:
             raise CommandError("Confirm the eyes and check your saved fit first.")
         config = next((item for item in runtime.profile if item.role == "world"), None)
         if config is None or (runtime.simulated and getattr(runtime.world, "scene", None) is None):
             raise CommandError("Use the glasses profile with all three cameras.")
-        if runtime.scene_worker and runtime.scene_worker.thread.is_alive():
+        worker = runtime.scene_worker
+        if worker and worker.thread and worker.thread.is_alive():
             raise CommandError("Front camera is closing. Try again in a moment.")
         key = {"fit": runtime.fit.calibration_id, "offset": list(self.fit.offset),
                "camera": device_key(config.device_instance_id, config.platform),
@@ -390,7 +398,7 @@ class AppController:
         from .head_motion import HeadMotion
         self._check_owner()
         runtime = self.runtime
-        if not self.cameras.tracking:
+        if runtime is None or not self.cameras.tracking:
             return None
         with runtime.lock:
             motion = runtime.motion
@@ -398,7 +406,7 @@ class AppController:
                     motion.fit_id != runtime.fit.calibration_id or motion.displays != self.fit.displays):
                 return None
             if motion.error:
-                if motion.thread.is_alive():
+                if motion.thread and motion.thread.is_alive():
                     raise CommandError("Front camera is closing. Try again in a moment.")
                 scene_camera = next(config for config in runtime.profile if config.role == "world")
                 motion = HeadMotion(self.fit.displays, self.fit.offset)
@@ -420,39 +428,43 @@ class AppController:
     def _publish(self) -> None:
         """Refresh the plain-data snapshot the windows read."""
         runtime, fault = self.runtime, self.fault
+        fit: CalibrationState
+        readiness: Readiness
+        cameras: dict[str, CameraRow] = {}
         if runtime is None:
-            simulated, cameras = False, {}
+            simulated = False
             readiness = {"can_calibrate": False, "reason": "Start the eye cameras to continue."}
-            fit = {"stage": "align", "message": "Start your eye cameras when ready.",
-                   "collection": {"phase": "inactive"}, "metrics": None}
+            fit = {"stage": "align", "message": "Start your eye cameras when ready.", "metrics": None,
+                   "collection": {"phase": "inactive"}, "fit_suspect": self.fit.suspect}
         else:
             simulated = runtime.simulated
             with runtime.lock:
                 now = runtime.capture_api.now()
-                readiness = self._readiness(now)
+                readiness = self._readiness(runtime, now)
                 progress = runtime.fit_progress(now)
+            collection = {key: value for key, value in progress.collection.items() if key != "token"}
             fit = {"stage": progress.stage, "message": progress.message, "metrics": progress.metrics,
-                   "collection": {key: value for key, value in progress.collection.items() if key != "token"}}
-            cameras = self._camera_rows(now)
-        self.state = json_safe({
+                   "collection": cast("Collection", collection), "fit_suspect": self.fit.suspect}
+            cameras = self._camera_rows(runtime, now)
+        state: AppState = {
             "runtime_id": self.runtime_id, "test_mode": simulated,
             "connection": {"state": self.connection_state},
             "fault": {"code": fault.code, "message": fault.message} if fault else None,
             "notice": self.notice,
             "cameras": cameras,
             "readiness": readiness,
-            "calibration": {**fit, "fit_suspect": self.fit.suspect},
+            "calibration": fit,
             "output": {"enabled": self.output.enabled, "visible": self.output.dot.visible, "dot": self.dot_status},
             "offset": list(self.fit.offset),
-        })
+        }
+        self.state = cast("AppState", json_safe(state))
         self._next_publish = time.monotonic() + self.PUBLISH_SECONDS
 
-    def _readiness(self, now: Timestamp) -> dict:
+    def _readiness(self, runtime: SharedTracking, now: Timestamp) -> Readiness:
         """Whether a screen fit can start, and what it waits for. Call with the runtime lock held."""
-        runtime = self.runtime
-        eyes = [runtime.observations[role] for role in EYE_ROLES if role in runtime.observations]
         usable = self._steady.setdefault("pupils", Steady()).update(
-            runtime.selected_regions == set(EYE_ROLES) and runtime.session.usable(tuple(eyes), now), now.value_ns)
+            runtime.selected_regions == set(EYE_ROLES) and runtime.session.usable(runtime.gaze_pair(), now),
+            now.value_ns)
         ready = False
         if not runtime.assignment_confirmed:
             reason = "Check and confirm the eye sides in Your eye cameras."
@@ -466,14 +478,15 @@ class AppController:
             ready, reason = True, "Ready to set up screen gaze."
         return {"can_calibrate": ready, "reason": reason}
 
-    def _camera_rows(self, now: Timestamp) -> dict[str, dict]:
+    def _camera_rows(self, runtime: SharedTracking, now: Timestamp) -> dict[str, CameraRow]:
         """Each camera's rates, with a badge that does not blink. tracking_state stays raw for diagnostics."""
-        rows = self.runtime.performance_snapshot()
-        for role, row in rows.items():
-            raw = row.get("tracking_state")
+        rows: dict[str, CameraRow] = {}
+        for role, row in runtime.performance_snapshot().items():
+            raw = row["tracking_state"]
             steady = self._steady.setdefault(role, Steady()).update(raw == "tracking", now.value_ns)
             if raw != "stale" and steady:
-                row["status_state"] = "tracking"
+                shown = "tracking"
             else:
-                row["status_state"] = "acquiring" if raw == "tracking" else raw
+                shown = "acquiring" if raw == "tracking" else raw
+            rows[role] = {**row, "status_state": shown}
         return rows

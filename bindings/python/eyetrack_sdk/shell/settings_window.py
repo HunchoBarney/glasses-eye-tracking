@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
@@ -106,14 +106,14 @@ class SettingsWindow(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._build_sidebar())
-        self.scroll = QScrollArea()
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        root.addWidget(self.scroll, 1)
-        self.page: str | None = None
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(self.scroll_area, 1)
+        self.page = ""
         """The key of the open page."""
-        self.body: SettingsPage | None = None
+        self.body: SettingsPage
         self._positions: dict[str, int] = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -158,36 +158,37 @@ class SettingsWindow(QWidget):
         self.closed.emit()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        focused = self.focusWidget()
         if event.key() == Qt.Key.Key_Escape:
             self.close()
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and isinstance(self.focusWidget(), QPushButton):
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and isinstance(focused, QPushButton):
             if not event.isAutoRepeat():
-                self.focusWidget().click()
+                focused.click()
         else:
             super().keyPressEvent(event)
 
     def narrowest_page(self) -> int:
         """The width a page always has, with the window at its smallest and the scroll bar shown."""
-        return self.minimumWidth() - self.sidebar.width() - self.scroll.verticalScrollBar().sizeHint().width()
+        return self.minimumWidth() - self.sidebar.width() - self.scroll_area.verticalScrollBar().sizeHint().width()
 
     def show_page(self, key: str) -> None:
         if self.page:
-            self._positions[self.page] = self.scroll.verticalScrollBar().value()
+            self._positions[self.page] = self.scroll_area.verticalScrollBar().value()
         self.page = key
         for name, item in self.nav.items():
             item.select(name == key)
         self.nav[key].setFocus()
         self.body = PAGES[key].page(PAGES[key].title, self)
-        previous = self.scroll.takeWidget()
-        if previous:
+        previous = self.scroll_area.takeWidget()
+        if previous is not None:
             previous.hide()
             previous.deleteLater()
-        self.scroll.setWidget(self.body)
-        self.scroll.verticalScrollBar().setValue(self._positions.get(key, 0))
+        self.scroll_area.setWidget(self.body)
+        self.scroll_area.verticalScrollBar().setValue(self._positions.get(key, 0))
         self.refresh()
 
     def scroll_to_top(self) -> None:
-        self.scroll.verticalScrollBar().setValue(0)
+        self.scroll_area.verticalScrollBar().setValue(0)
 
     def refresh(self) -> None:
         app = self.app

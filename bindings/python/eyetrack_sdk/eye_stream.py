@@ -3,11 +3,15 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from .capture import CaptureStats
 from .performance import RateMeter
-from .pupil_tracking import PupilTrackingResult
 from .samples import MAX_INPUT_AGE_NS, Timestamp
+
+if TYPE_CHECKING:
+    from .app_state import StreamRow
+    from .capture import CaptureStats
+    from .pupil_tracking import PupilTrackingResult
 
 MAX_INPUT_AGE_MS = MAX_INPUT_AGE_NS / 1e6
 STATS_SECONDS = 0.5
@@ -42,7 +46,7 @@ class EyeStream:
     state: str = "opening"
     reason: str | None = None
     losses: int = 0
-    reasons: Counter = field(default_factory=Counter)
+    reasons: Counter[str] = field(default_factory=Counter)
 
     def record(self, result: PupilTrackingResult, seen: Timestamp, at: float) -> None:
         """Add one processed frame."""
@@ -60,7 +64,7 @@ class EyeStream:
         self.received_frames, self.counted_at = stats.received_frames, at
         self.sdk_skips = stats.sdk_skipped_frames
 
-    def row(self, at: float, now: Timestamp, *, opening_timed_out: bool) -> dict:
+    def row(self, at: float, now: Timestamp, *, opening_timed_out: bool) -> StreamRow:
         """Plain numbers for the diagnostics page and the camera badges."""
         stale = (self.state != "opening" or opening_timed_out) and not is_fresh(self.last_input, now)
         processing_hz = self.processed.rate(at)

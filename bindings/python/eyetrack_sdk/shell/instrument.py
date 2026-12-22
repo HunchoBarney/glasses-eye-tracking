@@ -136,7 +136,7 @@ class Illustration(QWidget):
             painter.save()
             painter.scale(side, 1)
             _rim(painter, edge, dark=dark, dot=theme.SIGNAL if side < 0 else "#ebebeb")
-            _eye_camera(painter, edge, light=LIGHTS.get(self.signal, "#555"))
+            _eye_camera(painter, edge, light=LIGHTS.get(self.signal or "", "#555"))
             painter.restore()
         _bridge(painter, edge)
 

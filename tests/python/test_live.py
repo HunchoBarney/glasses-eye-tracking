@@ -10,20 +10,20 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
-from eyetrack_sdk.eye_stream import EyeStream, input_age_ms
-from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.app_controller import AppController, CommandError
-from eyetrack_sdk.desktop_dot import DesktopDot
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets, monitor_model
+from eyetrack_sdk.desktop_dot import DesktopDot
 from eyetrack_sdk.dot_presenter import EyePresence
 from eyetrack_sdk.errors import Fault, FaultCode, FaultError
 from eyetrack_sdk.experimental import EyeFeature
-from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets, monitor_model
-from eyetrack_sdk.performance import RateMeter
-from eyetrack_sdk.presentation import ReferencePresenter
+from eyetrack_sdk.eye_stream import EyeStream, input_age_ms
 from eyetrack_sdk.eye_views import EyeViews
 from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.performance import RateMeter
+from eyetrack_sdk.presentation import ReferencePresenter
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
+from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
 
 
@@ -65,7 +65,7 @@ class LiveWorkerTests(unittest.TestCase):
                     if test.fail_role == self.role:
                         raise test.reader_error
                     self.idle.wait(timeout_ms / 1000)
-                    return None
+                    return
                 finally:
                     self.active_reads -= 1
 
@@ -1324,7 +1324,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
 
     def complete_calibration(self):
         self.command(self.controller.start_screen_fit, scope="all")
-        for number in range(self.runtime.session.target_number()[1]):
+        for _ in range(self.runtime.session.target_number()[1]):
             self.capture_current()
             self.acknowledge()
             self.feed(self.time + 600_000_000)

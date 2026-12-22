@@ -18,17 +18,18 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
 
-from eyetrack_sdk import CameraConfig, Sdk, load_camera_profile  # noqa: E402
-from eyetrack_sdk.capture import CameraCapture, CaptureApi  # noqa: E402
-from eyetrack_sdk.samples import CameraRole, SampleApi  # noqa: E402
+from eyetrack_sdk import CameraConfig, Sdk, load_camera_profile
+from eyetrack_sdk.capture import CameraCapture, CaptureApi
+from eyetrack_sdk.samples import CameraRole, SampleApi
 
 ROLES = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE, "world": CameraRole.WORLD}
 # The sizes and rates the app asks for.
-EYE_MODE = {"width": 640, "height": 480, "fps_numerator": 30}
-SCENE_MODE = {"width": 1280, "height": 720, "fps_numerator": 60}
+EYE_MODE: dict[str, Any] = {"width": 640, "height": 480, "fps_numerator": 30}
+SCENE_MODE: dict[str, Any] = {"width": 1280, "height": 720, "fps_numerator": 60}
 MAX_SECONDS = 60
 
 
@@ -49,7 +50,7 @@ class Stream:
         if frame.metadata.source_time.valid:
             self.driver.append(frame.metadata.source_time.value_ns)
 
-    def report(self, role: str) -> dict:
+    def report(self, role: str) -> dict[str, Any]:
         gaps = [later - earlier for earlier, later in pairwise(self.received)]
         if not gaps:
             raise RuntimeError(f"{role} did not deliver enough frames")
@@ -68,7 +69,7 @@ class Stream:
         }
 
 
-def time_cameras(api: CaptureApi, profile: Sequence[CameraConfig], seconds: float) -> dict[str, dict]:
+def time_cameras(api: CaptureApi, profile: Sequence[CameraConfig], seconds: float) -> dict[str, dict[str, Any]]:
     validator = SampleApi(api.sdk)
     with ExitStack() as cameras:
         streams = {}

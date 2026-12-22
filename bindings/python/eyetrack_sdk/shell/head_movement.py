@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..errors import CommandError
 from .overlay import AlignScreen
@@ -23,7 +23,7 @@ class HeadMovement:
         self.shell = shell
         self.alignment: AlignScreen | None = None
         self.deadline = 0.0
-        self._scene_key: str | None = None
+        self._scene_key: dict[str, Any] | None = None
 
     def current(self) -> HeadMotion | None:
         """The running HeadMotion, or None while only the eyes are used."""
@@ -85,7 +85,7 @@ class HeadMovement:
         motion = self.current()
         if motion is not self.alignment.motion:
             self._close_alignment()
-        elif motion.error or motion.registering and time.monotonic() > self.deadline:
+        elif motion.error or (motion.registering and time.monotonic() > self.deadline):
             self._fail(motion)
         elif motion.registering:
             self.alignment.refresh()
@@ -105,15 +105,18 @@ class HeadMovement:
         return dot["message"] or "Waiting for the screen and both eyes."
 
     def _check_screen(self, motion: HeadMotion) -> None:
+        runtime = self.shell.controller.runtime
+        assert runtime is not None  # The preview runs on it.
         self.shell.notices.clear()
         self.deadline = time.monotonic() + CHECK_LIMIT_S
-        self.alignment = AlignScreen(self.shell.controller.runtime, motion, self.stop)
+        self.alignment = AlignScreen(runtime, motion, self.stop)
         self.alignment.show()
         self.alignment.activateWindow()
         self.alignment.setFocus()
 
     def _fail(self, motion: HeadMotion) -> None:
         runtime = self.shell.controller.runtime
+        assert runtime is not None  # The preview runs on it.
         with runtime.lock:
             motion.stop.set()
             motion.error = motion.error or (motion.problem if motion.silent else
@@ -124,8 +127,10 @@ class HeadMovement:
 
     def _finish(self, motion: HeadMotion) -> None:
         self._close_alignment()
+        store, key, reference = self.shell.controller.calibration_store, self._scene_key, motion.reference
+        assert store is not None and key is not None and reference is not None  # The check passed.
         try:
-            self.shell.controller.calibration_store.save_scene_reference(self._scene_key, motion.reference.tolist())
+            store.save_scene_reference(key, reference.tolist())
         except OSError:
             logger.warning("Could not save the screen alignment", exc_info=True)
             self.shell.notices.notify("Alignment only for this session", "Your existing fit is unchanged.",

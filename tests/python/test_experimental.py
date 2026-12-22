@@ -6,10 +6,11 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
+from orientation import turned_point
+
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status
 from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
 from eyetrack_sdk.native import ImageView
-from orientation import turned_point
 
 
 class ExperimentalFeatureTests(unittest.TestCase):
@@ -194,7 +195,8 @@ class ExperimentalFeatureTests(unittest.TestCase):
 
     def occluded_scene(self, seed, occluder):
         rng = random.Random(1000 + seed)
-        cx, cy, radius, angle = rng.uniform(110, 210), rng.uniform(90, 150), rng.uniform(14, 26), rng.uniform(0, math.pi)
+        cx, cy = rng.uniform(110, 210), rng.uniform(90, 150)
+        radius, angle = rng.uniform(14, 26), rng.uniform(0, math.pi)
         extra = (dict(band=(cx + rng.uniform(-radius, radius), rng.uniform(15, 35))) if occluder == "band"
                  else dict(lid=0.4))
         data = self.noisy_eye(320, 240, cx, cy, radius, noise=5, seed=seed, angle=angle, **extra)

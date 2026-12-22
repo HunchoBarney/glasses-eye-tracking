@@ -3,9 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
 
 from .desktop import Display, Pixel, clamp_to_displays, virtual_pixel
 from .dot_presenter import DotPresenter, DotView
+
+if TYPE_CHECKING:
+    from .app_state import DotStatus
 
 
 @dataclass(frozen=True)
@@ -17,6 +21,14 @@ class ShownGaze:
     generation: int | None
 
 
+class DotMarker(Protocol):
+    """The window that paints the dot."""
+
+    def present(self, point: Pixel, *, state: str, halo_px: float, opacity: float, edge: float | None,
+                test: bool) -> None: ...
+    def hide(self) -> None: ...
+
+
 class DesktopDot:
     """Draws on the marker window, which may be None where the platform has none."""
     EDGE_INSET = 16
@@ -26,7 +38,7 @@ class DesktopDot:
     OFFSCREEN_NS = 300_000_000
     OFFSCREEN_OPACITY = 0.55
 
-    def __init__(self, marker: object | None = None):
+    def __init__(self, marker: DotMarker | None = None):
         self.marker = marker
         self.simulated = False
         self.drawn_at: tuple[int, int] | None = None
@@ -36,7 +48,7 @@ class DesktopDot:
     def forget(self) -> None:
         """Drop what was said about the last drawing, without touching the desktop."""
         self.visible = False
-        self.status: dict | None = None
+        self.status: DotStatus | None = None
         self.shown: ShownGaze | None = None
 
     def restart(self) -> None:
@@ -54,7 +66,7 @@ class DesktopDot:
         screens or into a gap between them. False when it has no point."""
         raw = virtual_pixel(displays, view.point)
         placed = clamp_to_displays(displays, raw, inset=self.EDGE_INSET) if raw else None
-        pixel, outward, distance = placed or (None, None, 0)
+        pixel, outward, distance = placed or (None, None, 0.0)
         edge, opacity = None, view.opacity
         if pixel is not None and now_ns is not None and self._looks_away(distance, now_ns):
             edge, opacity = outward, opacity * self.OFFSCREEN_OPACITY
@@ -81,6 +93,7 @@ class DesktopDot:
         return now_ns - self._offscreen_since >= self.OFFSCREEN_NS
 
     def _draw(self, point: Pixel, state: str, halo_px: float, opacity: float = 1.0, edge: float | None = None) -> None:
+        assert self.marker is not None
         self.marker.present(point, state=state, halo_px=halo_px, opacity=opacity, edge=edge, test=self.simulated)
         self.drawn_at = point
         self.visible = opacity > 0

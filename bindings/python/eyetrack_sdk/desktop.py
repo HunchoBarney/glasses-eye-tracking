@@ -75,13 +75,12 @@ def desktop_targets(displays: Sequence[Display], local_targets: Sequence[Point],
     left, top = min(d.left for d in displays), min(d.top for d in displays)
     width = max(d.left + d.width for d in displays) - left - 1
     height = max(d.top + d.height for d in displays) - top - 1
-    forwards = [lambda point, d=display: (
-        (d.left + point[0] * (d.width - 1) - left) / width,
-        (d.top + point[1] * (d.height - 1) - top) / height) for display in displays]
     result = []
-    for forward in forwards:
+    for display in displays:
         for index in indices:
-            target = forward(local_targets[index])
+            x, y = local_targets[index]
+            target = ((display.left + x * (display.width - 1) - left) / width,
+                      (display.top + y * (display.height - 1) - top) / height)
             if desktop_point(displays, target) is not None:
                 result.append(target)
     return tuple(result)
@@ -191,7 +190,6 @@ def win32_displays() -> tuple[Display, ...]:
     user32.EnumDisplayDevicesW.restype = wt.BOOL
     result, failed = [], []
 
-    @callback_type
     def visit(handle: int, _dc: int, _rect: object, _data: int) -> bool:
         info = MonitorInfo()
         info.size = ct.sizeof(info)
@@ -204,7 +202,7 @@ def win32_displays() -> tuple[Display, ...]:
                               bool(info.flags & 1)))
         return True
 
-    if not user32.EnumDisplayMonitors(None, None, visit, 0) or failed or not result:
+    if not user32.EnumDisplayMonitors(None, None, callback_type(visit), 0) or failed or not result:
         raise OSError("Could not enumerate desktop displays")
     known = [replace(display, monitor=monitor_model(display.identity, user32.EnumDisplayDevicesW))
              for display in result]

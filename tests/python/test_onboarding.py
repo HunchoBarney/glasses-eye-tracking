@@ -6,11 +6,19 @@ from dataclasses import replace
 from pathlib import Path
 
 from eyetrack_sdk import Orientation, load_camera_profile
-from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.errors import FaultCode, FaultError
-from eyetrack_sdk.onboarding import (NO_EYE_CAMERAS, TOO_MANY_PAIRS, CameraPlan, FitCheck, SetupFlow,
-                                     WinkMatcher, plan_cameras, write_profile)
+from eyetrack_sdk.onboarding import (
+    NO_EYE_CAMERAS,
+    TOO_MANY_PAIRS,
+    CameraPlan,
+    FitCheck,
+    SetupFlow,
+    WinkMatcher,
+    plan_cameras,
+    write_profile,
+)
 from eyetrack_sdk.wearers import WearerStore
 
 OBSBOT = CameraInfo(r"USB\VID_3564&PID_FEF8&MI_00\7&AABBCC&0&0000", "OBSBOT Tiny 2", 1)

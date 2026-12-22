@@ -23,14 +23,15 @@ class DeviceUiTests(unittest.TestCase):
         self.assertTrue(rig.pump(lambda: self.flow.match_phase == "waiting" and
                                  all(panel.choose.isEnabled() for panel in cards.values()), 6))
         self.app.processEvents()
-        self.assertEqual(self.window.scroll.horizontalScrollBar().maximum(), 0)
-        self.assertEqual(self.window.scroll.verticalScrollBar().maximum(), 0)
+        self.assertEqual(self.window.scroll_area.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(self.window.scroll_area.verticalScrollBar().maximum(), 0)
         for i, panel in enumerate(cards.values(), 1):
             self.assertTrue(panel.choose.isVisible())
             self.assertEqual(panel.view.accessibleName(), f"Picture {i} camera view")
 
     def test_appearance_persists_and_dot_controls_keep_their_keyboard_actions(self):
         from PySide6.QtTest import QTest
+
         from eyetrack_sdk.shell import theme
         from eyetrack_sdk.shell.settings_pages import DotOptions
         from eyetrack_sdk.shell.widgets import Segmented

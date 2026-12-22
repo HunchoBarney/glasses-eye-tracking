@@ -5,6 +5,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 Point = tuple[float, float]
 
@@ -46,18 +47,19 @@ class FitChecks:
         """centers: where the two maps put the whole hold. frames: the same for each frame of it."""
         gaze = tuple((a + b) / 2 for a, b in zip(*centers))
         offsets = [tuple((a + b) / 2 - middle for a, b, middle in zip(*points, gaze)) for points in frames]
+        right, left = (EyeCheck(math.dist(center, target),
+                                statistics.mean(math.dist(points[eye], center) ** 2 for points in frames))
+                       for eye, center in enumerate(centers))
         self.dots.append(DotCheck(
             target=target,
             miss=(gaze[0] - target[0], gaze[1] - target[1]),
-            eyes=tuple(EyeCheck(math.dist(center, target),
-                                statistics.mean(math.dist(points[eye], center) ** 2 for points in frames))
-                       for eye, center in enumerate(centers)),
+            eyes=(right, left),
             scatter=sum(x * x + y * y for x, y in offsets) / len(offsets),
             pixel_scatter=sum((x * self.span[0]) ** 2 + (y * self.span[1]) ** 2 for x, y in offsets) / len(offsets),
             samples=len(frames),
             agreeing=sum(math.dist(*points) <= MAX_DISAGREEMENT for points in frames)))
 
-    def metrics(self) -> dict:
+    def metrics(self) -> dict[str, Any]:
         """Plain numbers, shown in diagnostics and saved with the fit."""
         errors = [math.hypot(*dot.miss) for dot in self.dots]
         pixels = [math.hypot(dot.miss[0] * self.span[0], dot.miss[1] * self.span[1]) for dot in self.dots]
@@ -92,7 +94,7 @@ def _rms(values: Sequence[float]) -> float:
     return math.sqrt(sum(value * value for value in values) / len(values))
 
 
-def passed(metrics: dict) -> bool:
+def passed(metrics: dict[str, Any]) -> bool:
     """Whether these metrics, new or read back from a file, belong to a fit good enough to use."""
     count = metrics["held_out_targets"]
     samples = metrics["validation_samples"]

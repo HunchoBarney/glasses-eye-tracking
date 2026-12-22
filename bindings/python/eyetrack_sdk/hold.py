@@ -3,13 +3,24 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Iterable
+from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from .fit_checks import MIN_SAMPLES
-from .live_gaze import EyePair, Point
 from .samples import MAX_INPUT_AGE_NS
+
+if TYPE_CHECKING:
+    from .live_gaze import EyeObservation, Point
 
 Features = tuple[float, float, float, float]  # The right pupil's x and y, then the left pupil's.
 MIN_SPREAD = 0.012  # About 8 px of a 640 px image. Less than this is the noise of eyes at rest.
+
+
+def medians(rows: Iterable[Features]) -> Features:
+    """The median of each value."""
+    right_x, right_y, left_x, left_y = map(statistics.median, zip(*rows))
+    return right_x, right_y, left_x, left_y
 
 
 class Hold:
@@ -36,16 +47,19 @@ class Hold:
     def stop(self) -> None:
         self.start = self.end = None
 
-    def add(self, pair: EyePair) -> Features | None:
+    def add(self, pair: tuple[EyeObservation, EyeObservation]) -> Features | None:
         """Keep a pair when both eyes are new and it was seen during the hold."""
-        sequence = tuple(eye.sequence for eye in pair)
-        times = tuple(eye.timestamp.value_ns for eye in pair)
+        right, left = pair
+        if self.start is None or self.end is None or right.point is None or left.point is None:
+            return None
+        sequence = right.sequence, left.sequence
+        times = right.timestamp.value_ns, left.timestamp.value_ns
         seen_ns = min(times)
         if self.sequence is not None and not all(new > old for new, old in zip(sequence, self.sequence)):
             return None
         if seen_ns < self.start or max(times) > self.end or (self.times and seen_ns <= self.times[-1]):
             return None
-        features = (*pair[0].point, *pair[1].point)
+        features = (*right.point, *left.point)
         self.frames.append(features)
         self.times.append(seen_ns)
         self.sequence = sequence
@@ -53,12 +67,13 @@ class Hold:
 
     @property
     def extended(self) -> bool:
-        return self.end > self.start + self.DURATION_NS
+        return self.start is not None and self.end is not None and self.end > self.start + self.DURATION_NS
 
     @property
     def came_back(self) -> bool:
         """The extra time has given its first good frame."""
-        return self.extended and bool(self.times) and self.times[-1] > self.start + self.DURATION_NS
+        return (self.extended and bool(self.times) and self.start is not None and
+                self.times[-1] > self.start + self.DURATION_NS)
 
     @property
     def interrupted(self) -> bool:
@@ -68,11 +83,11 @@ class Hold:
     def extend(self, now_ns: int) -> bool:
         """Wait a little longer, once, for eyes that were there for most of the hold."""
         times = self.times
-        if (self.extended or len(times) < MIN_SAMPLES // 2 or times[-1] - times[0] < self.MIN_SPAN_NS or
-                self.end - times[-1] >= self.BLINK_NS):
+        if (self.end is None or self.extended or len(times) < MIN_SAMPLES // 2 or
+                times[-1] - times[0] < self.MIN_SPAN_NS or self.end - times[-1] >= self.BLINK_NS):
             return False
         if len(times) < MIN_SAMPLES:
-            if max(b - a for a, b in zip(times, times[1:])) >= self.BLINK_NS:
+            if max(b - a for a, b in pairwise(times)) >= self.BLINK_NS:
                 return False
             extra = self.DURATION_NS
         elif self.end - times[-1] > MAX_INPUT_AGE_NS:
@@ -85,6 +100,8 @@ class Hold:
         return True
 
     def progress(self, now_ns: int) -> float:
+        if self.start is None or self.end is None:
+            return 0.0
         elapsed = max(0, min(now_ns, self.end) - self.start)
         span = self.times[-1] - self.times[0] if self.times else 0
         done = min(elapsed / self.DURATION_NS, len(self.frames) / MIN_SAMPLES, span / self.MIN_SPAN_NS)
@@ -94,19 +111,19 @@ class Hold:
         """Why its frames say too little about where the eyes rested."""
         if len(self.frames) < MIN_SAMPLES:
             return "Too few fresh binocular samples."
-        if self.times[-1] - self.times[0] < self.MIN_SPAN_NS or self.end - self.times[-1] > MAX_INPUT_AGE_NS:
+        if (self.end is None or self.times[-1] - self.times[0] < self.MIN_SPAN_NS or
+                self.end - self.times[-1] > MAX_INPUT_AGE_NS):
             return "Tracking did not cover the full hold."
         return None
 
     def moved(self) -> bool:
         """Both eyes ended on another place than they started on."""
         n = max(3, len(self.frames) // 5)
-        start = tuple(map(statistics.median, zip(*self.frames[:n])))
-        end = tuple(map(statistics.median, zip(*self.frames[-n:])))
+        start, end = medians(self.frames[:n]), medians(self.frames[-n:])
         return all(math.dist(start[i:i + 2], end[i:i + 2]) > 2 * MIN_SPREAD for i in (0, 2))
 
     def center(self) -> tuple[Features, Features]:
         """The median of each value, and its median distance from that."""
-        center = tuple(statistics.median(row[axis] for row in self.frames) for axis in range(4))
-        return center, tuple(statistics.median(abs(row[axis] - center[axis]) for row in self.frames)
-                             for axis in range(4))
+        center = medians(self.frames)
+        return center, medians((abs(a - center[0]), abs(b - center[1]), abs(c - center[2]), abs(d - center[3]))
+                               for a, b, c, d in self.frames)
