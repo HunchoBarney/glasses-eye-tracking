@@ -176,7 +176,6 @@ class SimWorld:
         self.look_around_since: float | None = None
         self.started = time.monotonic()
         self.displays = displays
-        self.events: list[Any] = []
 
     def cameras(self) -> tuple[CameraInfo, ...]:
         if not self.plugged:
