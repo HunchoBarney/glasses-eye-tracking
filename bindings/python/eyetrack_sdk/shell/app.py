@@ -576,14 +576,24 @@ class TrayApp(QObject):
         if self.setup_window is not None:
             self.setup_window.close()
         active = self.controller.calibration_store
-        self.wearers.delete(wearer_id)
-        if active is not None and active.wearer == wearer_id:
-            self.head_movement.stop()
-            self.controller.use_calibration_store(None)
-            self.controller.stop()
-            self._status = None
-            self.settings.set(wearer="")
-            self.selected_name = None
+        if active is None or active.wearer != wearer_id:
+            self.wearers.delete(wearer_id)
+            return
+        selected = self.settings["wearer"]
+        self.settings.set(wearer="")
+        try:
+            self.wearers.delete(wearer_id)
+        except (OSError, ValueError):
+            try:
+                self.settings.set(wearer=selected)
+            except OSError:
+                logger.warning("Could not select the wearer again after a failed delete", exc_info=True)
+            raise
+        self.head_movement.stop()
+        self.controller.use_calibration_store(None)
+        self.controller.stop()
+        self.selected_name = None
+        self._status = None
 
     def set_setting(self, **changes):
         if "start_at_login" in changes:

@@ -135,6 +135,43 @@ class EverydayTests(unittest.TestCase):
         self.assertEqual(again.settings_window.page, "wearers")
         self.assertIsNone(again.controller.runtime)
 
+    def test_a_failed_delete_leaves_the_active_wearer_as_it_was(self):
+        shell = self.everyday()
+        broken = {"the settings cannot be saved": patch("eyetrack_sdk.wearers.write_json", side_effect=OSError("disk full")),
+                  "the file cannot be removed": patch("eyetrack_sdk.calibration_store.CalibrationStore.delete",
+                                                           side_effect=PermissionError("in use"))}
+        for reason, fault in broken.items():
+            with self.subTest(reason):
+                with fault, self.assertRaises(OSError):
+                    shell.delete_wearer(self.wearer.id)
+                self.assertTrue(self.wearer.store.path.is_file())
+                self.assertEqual(AppSettings(shell.settings.path)["wearer"], self.wearer.id)
+                self.assertEqual((shell.settings["wearer"], shell.selected_name), (self.wearer.id, self.wearer.name))
+                self.assertTrue(rig.pump(shell.can_point, 3))
+        shell.delete_wearer(self.wearer.id)
+        self.assertFalse(self.wearer.store.path.exists())
+        self.assertIsNone(shell.selected_name)
+        self.assertEqual(AppSettings(shell.settings.path)["wearer"], "")
+
+    def test_a_delete_that_could_not_be_undone_is_finished_by_a_second_try(self):
+        from eyetrack_sdk.camera_settings import write_json
+        shell = self.everyday()
+        saved = []
+
+        def save_once(path, values):
+            if saved:
+                raise OSError("disk full")
+            saved.append(values)
+            write_json(path, values)
+
+        with (patch("eyetrack_sdk.wearers.write_json", save_once),
+              patch("eyetrack_sdk.calibration_store.CalibrationStore.delete", side_effect=PermissionError("in use")),
+              self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaisesRegex(OSError, "in use")):
+            shell.delete_wearer(self.wearer.id)
+        shell.delete_wearer(self.wearer.id)
+        self.assertFalse(self.wearer.store.path.exists())
+        self.assertIsNone(shell.selected_name)
+
     def test_resume_does_not_claim_to_connect_while_setup_is_needed(self):
         shell = self.shell(start=False)
         self.addCleanup(shell.quit)
