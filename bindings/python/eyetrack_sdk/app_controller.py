@@ -1129,7 +1129,7 @@ class AppController:
                               getattr(runtime.world, "scene", None) is None):
             raise CommandError("Use the glasses profile with all three cameras.")
         if runtime.scene_worker and runtime.scene_worker.thread.is_alive():
-            raise CommandError("Scene camera is closing. Try again in a moment.")
+            raise CommandError("Front camera is closing. Try again in a moment.")
         with runtime.lock:
             key = {"fit": runtime.session.calibration_id, "offset": list(self.gaze_offset),
                    "camera": device_key(config.device_instance_id, config.platform),
@@ -1168,7 +1168,7 @@ class AppController:
                 return None
             if motion.error:
                 if motion.thread.is_alive():
-                    raise CommandError("Scene camera is closing. Try again in a moment.")
+                    raise CommandError("Front camera is closing. Try again in a moment.")
                 scene_camera = next(config for config in runtime.profile if config.role == "world")
                 motion = HeadMotion(self.fit_displays, self.gaze_offset)
                 self._run_motion(motion, scene_camera)
