@@ -78,11 +78,13 @@ class SimulatedApp:
     """The tray app without a tray, on a simulated wearer, with its event loop driven from here."""
 
     def __init__(self, data: Path, meter: Meter, *, first_run: bool) -> None:
-        from PySide6.QtWidgets import QApplication
-
+        # As in the app, PySide6 comes last. Python keeps the source text of what loads after it.
         from eyetrack_sdk import capture, sim
         from eyetrack_sdk.shell import app, cameras
         from eyetrack_sdk.vision import configure_workers
+
+        # isort: split
+        from PySide6.QtWidgets import QApplication
 
         configure_workers()
         real: Any = SimpleNamespace(capture=capture, cameras=cameras, app=app)
