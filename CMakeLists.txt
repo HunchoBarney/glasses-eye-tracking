@@ -139,14 +139,6 @@ if(BUILD_TESTING)
         set_tests_properties(bindings.python PROPERTIES ENVIRONMENT
             "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python;EYETRACK_LIBRARY=$<TARGET_FILE:eyetrack_sdk>"
         )
-        add_test(NAME diagnostic.simulated_dot
-            COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-                --library $<TARGET_FILE:eyetrack_sdk> --simulate)
-        add_test(NAME diagnostic.waiting_for_live
-            COMMAND ${Python3_EXECUTABLE} -m eyetrack_sdk.gaze_dot
-                --library $<TARGET_FILE:eyetrack_sdk>)
-        set_tests_properties(diagnostic.simulated_dot diagnostic.waiting_for_live PROPERTIES
-            ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/bindings/python")
     elseif(MSVC)
         # The checker's own library is next to the compiler.
         get_filename_component(compiler_folder "${CMAKE_CXX_COMPILER}" DIRECTORY)

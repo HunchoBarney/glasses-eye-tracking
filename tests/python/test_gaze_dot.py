@@ -3,16 +3,32 @@ import os
 import unittest
 from dataclasses import replace
 
+from replay import ReplayEvent, VirtualSource
 from test_samples import sample, timestamp
 
 from eyetrack_sdk import Sdk
-from eyetrack_sdk.gaze_dot import GazeDotModel, headless_check
+from eyetrack_sdk.gaze_dot import GazeDotModel
 from eyetrack_sdk.samples import (
     CoordinateSpace,
     InvalidReason,
     SampleApi,
     SourceKind,
 )
+
+FRAME_NS = 20_000_000
+
+
+def made_up_gaze():
+    """Six seconds of gaze that sweeps the screen, then a blink, a gap and a look past the edge."""
+    for index in range(300):
+        if 200 <= index < 225:
+            continue
+        value = replace(sample(index, index * FRAME_NS), x=0.1 + 0.8 * (index % 80) / 80)
+        if 110 <= index < 130:
+            value = replace(value, valid=False, x=math.nan, y=math.nan, invalid_reason=InvalidReason.BLINK)
+        if 250 <= index < 260:
+            value = replace(value, x=1.1)
+        yield ReplayEvent(index * FRAME_NS, value)
 
 
 class GazeDotModelTests(unittest.TestCase):
@@ -28,12 +44,22 @@ class GazeDotModelTests(unittest.TestCase):
         self.assertIsNone(state.point)
         self.assertEqual(state.status, "NO_DATA")
 
-    def test_demo_covers_loss_and_never_claims_live_gaze(self):
-        result = headless_check(self.api, True)
-        self.assertFalse(result["live_gaze_implemented"])
-        self.assertFalse(result["cameras_opened"])
-        for status in ("STALE", "INVALID: BLINK", "OUTSIDE_SURFACE"):
-            self.assertGreater(result["status_counts"][status], 0)
+    def test_replayed_gaze_shows_a_dot_only_while_it_is_valid(self):
+        model = GazeDotModel(self.api, source_kind=SourceKind.SIMULATED)
+        shown = {}
+        with VirtualSource(self.api, list(made_up_gaze()), source_kind=SourceKind.SIMULATED) as source:
+            for index in range(325):
+                value = source.poll(index * FRAME_NS, latest=True)
+                if value is not None:
+                    model.submit(value)
+                shown[index] = model.render(timestamp(index * FRAME_NS, source.clock_id))
+        for first, last, status in ((0, 110, "VALID: UNFILTERED"), (110, 130, "INVALID: BLINK"),
+                                    (130, 205, "VALID: UNFILTERED"), (205, 225, "STALE"),
+                                    (225, 250, "VALID: UNFILTERED"), (250, 260, "OUTSIDE_SURFACE"),
+                                    (260, 305, "VALID: UNFILTERED"), (305, 325, "STALE")):
+            for index in range(first, last):
+                self.assertEqual(shown[index].status, status, index)
+                self.assertEqual(shown[index].point is not None, status.startswith("VALID"), index)
 
     def test_valid_dot_then_stale_dot_disappears(self):
         self.model.submit(sample())
