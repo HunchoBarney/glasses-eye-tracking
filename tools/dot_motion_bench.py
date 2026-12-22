@@ -1,26 +1,19 @@
-"""How steadily and how fast the gaze dot follows generated gaze. No camera or desktop.
+"""Generated gaze, no camera or desktop. Pixel error at sample time, not display latency.
 
-Three stages of the same stream are scored: raw (the mapped point), sdk (the
-published sample) and dot (what is drawn). Errors are pixels at the time of the
-sample, so display latency is not included. The dot stays on screen while samples
-are rejected; those errors are reported apart, as held.
-
-  lag      pursuit error along the target's movement, as time (first-order estimate)
-  step RMS how evenly the dot moves: the change in pursuit error between samples
-  reach    time from the first valid sample after a move to the first of two in a
-           row that land within a third of the move, or 24 px if that is less
-  over     mean overshoot past the new target
+All streams use the same simulated identity mapping. The dot is visible even on
+invalid SDK samples; those tick errors are reported separately as holds.
+Lag projects pursuit error onto the target's velocity (first-order estimate).
+Step RMS compares consecutive displacements, not just positions. Reach is the
+first of two consecutive points within a third of a move (24 px cap), measured
+from the first valid input for that target. Over is mean peak overshoot.
 """
-from __future__ import annotations
-
 import argparse
+from itertools import groupby, pairwise
 import math
+from pathlib import Path
 import random
 import statistics
 import sys
-from collections.abc import Iterator
-from itertools import groupby, pairwise
-from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
@@ -29,94 +22,65 @@ from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
 from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
 
-Point = tuple[float, float]
 
 WIDTH, HEIGHT = 2560, 1440
-CENTRE = 1280, 720
-STEPS = {"word": 12, "line": 36, "jump": 480, "blink": 480}  # Pixels per move, every 400 ms.
-READING = ("word", "line")  # These keep going the same way; the others go back and forth.
-PURSUIT = {"pursuit": 1., "slow": .12, "rough": 1.}  # Share of the full movement.
+STEPS = {"word": 12, "line": 36, "jump": 480, "blink": 480}
+PURSUIT = {"pursuit": 1., "slow": .12, "rough": 1.}
 CASES = ("still", "noisy", "one-eye", *PURSUIT, *STEPS)
-STAGES = ("raw", "sdk", "dot")
-
-STEP_NS, BLINK_NS = 400_000_000, 150_000_000
-END_NS, SCORED_FROM_S = 5_600_000_000, 1.3
-NOISE_PX = {"noisy": 25, "rough": 12}  # Shared by both eyes; 3 px otherwise.
-EYE_NOISE_PX, EYE_BIAS_PX = 2, 36
 WRONG_PX = 48
 
 
 class Row(NamedTuple):
     t: float
-    goal: Point
+    goal: tuple[float, float]
     valid: bool
-    point: Point | None
+    point: tuple[float, float] | None
 
 
-def target(case: str, t: float) -> Point:
-    x, y = CENTRE
+def target(case, t):
     if case in PURSUIT:
         scale = PURSUIT[case]
-        return x + scale * 358 * math.sin(3 * t), y + scale * 180 * math.sin(2 * t)
-    step = round(t * 1e9) // STEP_NS
-    return x + STEPS.get(case, 0) * (step if case in READING else step % 2), y
+        return 1280 + scale * 358 * math.sin(3*t), 720 + scale * 180 * math.sin(2*t)
+    distance = STEPS.get(case, 0)
+    step = round(t * 1e9) // 400_000_000
+    return 1280 + distance * (step if case in ("word", "line") else step % 2), 720
 
 
-def identity_session() -> CalibrationSession:
-    """A session whose fit maps each pupil position straight to the same place on screen."""
+def trial(case, hz, seed):
     session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
     training = [[x, y, x, y, x, y] for x, y in ((.1, .1), (.1, .9), (.9, .1), (.9, .9), (.5, .5))]
     if not session.restore(dict(mode="quick", feature_mode="pupil_center", world_mode=False,
                                 width=WIDTH, height=HEIGHT, calibration_id=1, training=training)):
         raise RuntimeError("Synthetic identity fit failed")
-    return session
-
-
-def sample_times(hz: str, rng: random.Random) -> Iterator[int]:
-    t, frame = 0., 0
+    rng = random.Random(seed)
+    dot = DotPresenter((WIDTH, HEIGHT))
+    t = 0
+    frame = 0
     while True:
         frame += 1
         t = t + rng.uniform(.4, 1.6) / 30 if hz == "uneven" else frame / int(hz)
         ns = round(t * 1e9)
-        if ns >= END_NS:
+        if ns >= 5_600_000_000:
             return
         t = ns / 1e9
-        yield ns
-
-
-def eye_pair(case: str, frame: int, ns: int, rng: random.Random) -> list[EyeObservation | None]:
-    t = ns / 1e9
-    x, y = target(case, t)
-    noise = NOISE_PX.get(case, 3)
-    x, y = x + rng.gauss(0, noise), y + rng.gauss(0, noise)
-    stamp = Timestamp(ns, 1, ClockDomain.HOST_MONOTONIC, True)
-    pair = []
-    for side, bias in enumerate((-EYE_BIAS_PX, EYE_BIAS_PX)):
-        shift = bias if case == "one-eye" else 0
-        point = ((x + shift + rng.gauss(0, EYE_NOISE_PX)) / WIDTH, (y + rng.gauss(0, EYE_NOISE_PX)) / HEIGHT)
-        lost = case == "one-eye" and t > 1 and ns // STEP_NS % 3 == side
-        blinking = case == "blink" and t > .5 and ns % STEP_NS < BLINK_NS
-        pair.append(None if lost or blinking else EyeObservation(frame, stamp, SourceKind.SIMULATED, point, .9))
-    return pair
-
-
-def trial(case: str, hz: str, seed: int) -> dict[str, list[Row]]:
-    """One run, as the rows each stage produced."""
-    session, dot, rng = identity_session(), DotPresenter((WIDTH, HEIGHT)), random.Random(seed)
-    rows: dict[str, list[Row]] = {stage: [] for stage in STAGES}
-    for frame, ns in enumerate(sample_times(hz, rng), 1):
-        now = Timestamp(ns, 1, ClockDomain.HOST_MONOTONIC, True)
-        sample = session.estimate(eye_pair(case, frame, ns, rng), now)
+        stamp = Timestamp(ns, 1, ClockDomain.HOST_MONOTONIC, True)
+        x, y = target(case, t)
+        sigma = {"noisy": 25, "rough": 12}.get(case, 3)
+        dx, dy = rng.gauss(0, sigma), rng.gauss(0, sigma)
+        pair = []
+        for side in (0, 1):
+            bias = (36 if side else -36) if case == "one-eye" else 0
+            point = ((x + dx + bias + rng.gauss(0, 2))/WIDTH, (y + dy + rng.gauss(0, 2))/HEIGHT)
+            absent = ((case == "one-eye" and t > 1 and ns // 400_000_000 % 3 == side)
+                      or (case == "blink" and t > .5 and ns % 400_000_000 < 150_000_000))
+            pair.append(None if absent else EyeObservation(frame, stamp, SourceKind.SIMULATED, point, .9))
+        sample = session.estimate(pair, stamp)
         dot.update(ns, session.eye_estimates)
-        drawn = dot.render(ns).point
-        t = ns / 1e9
-        if t < SCORED_FROM_S:
-            continue
-        points = session.unfiltered_point, (sample.x, sample.y) if sample.valid else None, drawn
-        for stage, point in zip(STAGES, points):
-            pixel = None if point is None else (point[0] * WIDTH, point[1] * HEIGHT)
-            rows[stage].append(Row(t, target(case, t), sample.valid, pixel))
-    return rows
+        view = dot.render(ns)
+        if t >= 1.3:
+            points = (session.unfiltered_point, (sample.x, sample.y) if sample.valid else None, view.point)
+            yield t, (x, y), sample.valid, [
+                (p[0]*WIDTH, p[1]*HEIGHT) if p is not None else None for p in points]
 
 
 def rms(values: list[float]) -> float:
@@ -175,8 +139,8 @@ def jitter_text(_case: str, trials: list[list[Row]]) -> str:
     return f"jitter {rms(spread):.2f} px"
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
     rates = ("30", "uneven", "60", "120")
     parser.add_argument("--hz", nargs="+", choices=rates, default=rates, help="uneven = 13-53 ms")
     parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
@@ -186,9 +150,10 @@ def main() -> None:
         parser.error("At least one seed required")
     for hz in args.hz:
         for case in args.cases:
-            trials = [trial(case, hz, seed) for seed in range(args.seeds)]
-            for stage in STAGES:
-                print(f"{hz:6} {case:8} {stage:3} {score(case, [rows[stage] for rows in trials])}", flush=True)
+            trials = [list(trial(case, hz, seed)) for seed in range(args.seeds)]
+            for i, name in enumerate(("raw", "sdk", "dot")):
+                stage = [[Row(t, goal, valid, points[i]) for t, goal, valid, points in rows] for rows in trials]
+                print(f"{hz:6} {case:8} {name:3} {score(case, stage)}", flush=True)
 
 
 if __name__ == "__main__":
