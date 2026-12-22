@@ -160,7 +160,8 @@ class CalibrationWorkflowTests(unittest.TestCase):
         for change in ({"metrics": None}, {"metrics": {**old_metrics, "normalized_rms": 0.15}},
                        {"metrics": {**old_metrics, "normalized_scatter_rms": float("nan")}},
                        {"metrics": {**old_metrics, "target_errors": [{"error_normalized": 0.2}]}},
-                       {"height": float("inf")}, {"world_mode": "false"}, {"width": 1200.5}):
+                       {"height": float("inf")}, {"world_mode": "false"}, {"world_mode": True},
+                       {"feature_mode": "eye_model"}, {"width": 1200.5}):
             self.assertFalse(session.restore({**saved, **change}))
             self.assertEqual(session.export()["metrics"], old_metrics)
 
@@ -248,21 +249,6 @@ class CalibrationWorkflowTests(unittest.TestCase):
         SampleApi(self.sdk).validate_sample(sample)
         self.assertFalse(sample.valid)
         self.assertEqual(sample.invalid_reason, InvalidReason.NO_CALIBRATION)
-
-    def test_eye_model_mode_uses_model_points_and_requires_tracking_models(self):
-        self.sequence += 1
-        pair = (
-            EyeObservation(self.sequence, stamp(self.time), SourceKind.SIMULATED,
-                           (0.6, 0.5), 0.8, (0.62, 0.51), (0.2, 0.0, -0.98), "tracking"),
-            EyeObservation(self.sequence, stamp(self.time), SourceKind.SIMULATED,
-                           (0.6, 0.5), 0.8, (0.58, 0.49), (0.2, 0.0, -0.98), "tracking"),
-        )
-        self.session.feature_mode = "eye_model"
-        self.assertTrue(self.session.usable(pair, stamp(self.time)))
-        self.assertFalse(self.session.usable(
-            (replace(pair[0], model_state="collecting"), pair[1]), stamp(self.time)))
-        self.assertFalse(self.session.usable(
-            (replace(pair[0], model_point=(9.0, 9.0)), pair[1]), stamp(self.time)))
 
     def test_quick_calibration_uses_five_points_and_independent_checks(self):
         self.assertTrue(set(QUICK_TRAIN_TARGETS).isdisjoint(QUICK_VALIDATION_TARGETS))

@@ -186,7 +186,7 @@ class ShellRecoveryTests(unittest.TestCase):
             with (patch.object(controller, "run") as run, patch.object(shell, "has_mapping", return_value=False),
                   patch.object(shell, "screen_fit_state", return_value=("running", None))):
                 window.next.click()
-                run.assert_called_once_with("calibrate", world=False, scope="main", check=True)
+                run.assert_called_once_with("calibrate", scope="main", check=True)
             controller._full_retry = controller.fit_suspect = True
             with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
                 shell.stage.close()

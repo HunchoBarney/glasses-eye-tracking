@@ -37,7 +37,7 @@ class FixtureRuntime:
         self.close_gate.set()
         self.close_error = None
         self.auto_ready = True
-        self.ready, self.fault, self.model_only = False, None, False
+        self.ready, self.fault = False, None
         self.generation = 0
         self.previews, self.observations, self.selected_regions = {}, {}, set()
         self.session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
@@ -102,9 +102,6 @@ class FixtureRuntime:
     def retry_target(self):
         self.session.resume()
 
-    def auto_resume_world_lock(self):
-        return False  # Fixture has no world camera, so a lock can never arrive.
-
     def collect(self):
         return self.session.collect(self.clock.ns)
 
@@ -115,15 +112,12 @@ class FixtureRuntime:
         with self.lock:
             return (self.session.stage, self.session.target, self.session.message,
                     self.session.metrics, dict(self.previews), self.fault,
-                    self.session.collection(self.clock.ns), {})
+                    self.session.collection(self.clock.ns))
 
     def performance_snapshot(self):
         return {role: {"tracking_state": "tracking", "processing_hz": 30,
                        "current_input_age_ms": 0, **self.extra_performance}
                 for role in self.observations}
-
-    def camera_status_snapshot(self):
-        return {"world": {"opened": False}, "corneal_refraction": "not_modelled"}
 
 
 def frame_entry(clock, sequence=1, *, width=7, height=5, orientation=Orientation.IDENTITY,
