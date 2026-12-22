@@ -419,11 +419,10 @@ class SimRuntime:
                 support = sum(found for _, found in marks) / len(marks) if marks else None
                 state = ("stale" if stale else "tracking" if marks and marks[-1][1] else
                          "unselected" if role not in self.selected_regions else "searching")
-                result[role] = {"width": W, "height": H, "requested_hz": 30, "negotiated_hz": 30.0,
-                                "capture_hz": 0.0 if stale else 30.0, "processing_hz": 0.0 if stale else 29.8,
+                result[role] = {"capture_hz": 0.0 if stale else 30.0, "processing_hz": 0.0 if stale else 29.8,
                                 "recent_pupil_support": None if stale else support,
                                 "recent_processed_frames": len(marks), "current_input_age_ms": 12.0,
                                 "sdk_skipped_frames": 0, "tracking_state": state,
-                                "losses": 0, "reacquisitions": 0,
+                                "losses": 0,
                                 "reasons": {} if support is None or support > 0.9 else {"no_candidate": 3}}
         return result

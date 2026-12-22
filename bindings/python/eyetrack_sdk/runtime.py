@@ -9,12 +9,13 @@ import threading
 import time
 
 from . import SdkError
+from .camera_settings import EYE_ROLES
 from .capture import CameraCapture, CaptureApi
+from .dot_presenter import PARK_NS, EyePresence
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
-from .dot_presenter import PARK_NS, EyePresence
+from .eye_stream import MAX_INPUT_AGE_MS, STATS_SECONDS, EyeStream, input_age_ms, is_fresh
 from .gaze_dot import GazeDotModel
-from .performance import RateMeter
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult
 from .samples import CameraRole, SampleApi
@@ -23,21 +24,18 @@ from .tracking import CalibrationSession, EyeObservation
 logger = logging.getLogger(__name__)
 
 EYE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye"}
+CAMERA_ROLES = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE}
 EYE_MODES = {"detail": (640, 480, 30), "fast": (320, 240, 120)}
 STALE_STREAM_NS = 500_000_000
 RECONNECT_NS = 2_000_000_000
+CHECK_CONNECTIONS_SECONDS = 0.5
+AUTO_SEED_SECONDS = 0.35
+# The sizes a pupil can have in the picture. Iris and lid outlines are larger.
+MIN_SEED_RADII, MAX_SEED_SHARE, MIN_SEED_QUALITY = (10, 8), 0.22, 0.16
 
 
 def eye_region_size(width, height):
     return min(width, 240), min(height, 180)
-
-
-def _input_age_ms(stamp, now):
-    if (stamp is None or not stamp.valid or not now.valid or not stamp.clock_id or
-        stamp.clock_id != now.clock_id or stamp.domain != now.domain):
-        return None
-    age = now.value_ns - stamp.value_ns
-    return age / 1e6 if age >= 0 else None
 
 
 class TrackingRuntime:
@@ -66,12 +64,9 @@ class TrackingRuntime:
         self.generation, self.ready = secrets.randbits(52), False
         self.fault: Fault | None = None
         self._last_usable_ns = None
-        # Last time each eye camera showed an eye (EyePresence); kept across
-        # resets because it describes the camera view, not the mapping.
-        self.presence = {}
         self._streams_since_ns = None
         self.thread = None
-        self.performance = {}
+        self.streams: dict[str, EyeStream] = {}
 
     def start(self):
         with self.lock:
@@ -83,88 +78,17 @@ class TrackingRuntime:
     def _run(self):
         try:
             with ExitStack() as stack:
-                captures = {}
-                configs = {config.role: config for config in self.profile}
                 if self.refresh_cameras is not None:
                     self.refresh_cameras()
-                for role, camera_role in (("right_eye", CameraRole.RIGHT_EYE), ("left_eye", CameraRole.LEFT_EYE)):
+                configs = {config.role: config for config in self.profile}
+                workers = []
+                for role in EYE_ROLES:
                     if self.stop_event.is_set():
                         return
-                    config = configs[role]
-                    width, height, fps = EYE_MODES[self.eye_mode]
-                    try:
-                        capture = stack.enter_context(CameraCapture(
-                            self.capture_api, config.device_instance_id, camera_role,
-                            width=width, height=height, fps_numerator=fps,
-                            configuration_id=1 if self.eye_mode == "detail" else 2))
-                    except (RuntimeError, ValueError, OSError) as error:
-                        raise FaultError(
-                            fault_from(error).code,
-                            f"{EYE_LABELS[role]} camera could not open: {error}. "
-                            "Check Camera connections in Setup.") from error
-                    captures[role] = capture
-                    width, height = self.sdk.dimensions(capture.info.width, capture.info.height, config.orientation)
-                    if self.feature_log is not None:
-                        self.feature_log.set_stream(role, width=width, height=height,
-                                                    orientation=config.orientation, camera_role=role)
-                    received = capture.stats().received_frames
-                    with self.lock:
-                        self.regions[role] = (0, 0, width, height)
-                        self.performance[role] = {
-                            "width": capture.info.width, "height": capture.info.height,
-                            "requested_hz": fps,
-                            "negotiated_hz": (getattr(capture.info, "fps_numerator", fps) /
-                                              getattr(capture.info, "fps_denominator", 1)),
-                            "processed": RateMeter(), "supported": RateMeter(),
-                            "last_stats_at": time.monotonic(),
-                            "last_received": received,
-                            "capture_hz": 0, "detection_ms": 0, "input_age_ms": 0,
-                            "valid_total": 0, "sdk_skips": 0, "reasons": {},
-                        }
-                workers = [threading.Thread(
-                    target=self._eye_loop,
-                    args=(role, capture, configs[role].orientation),
-                    name=f"eyetrack-{role}", daemon=True) for role, capture in captures.items()]
-                try:
-                    if self.stop_event.is_set():
-                        return
-                    self.check_camera_connections()
-                    for worker in workers:
-                        worker.start()
-                    with self.lock:
-                        self.ready = not self.stop_event.is_set()
-                        self._streams_since_ns = self.capture_api.now().value_ns
-                    last_signature, next_auto_seed, next_connection_check = None, 0, time.monotonic() + 0.5
-                    while not self.stop_event.is_set():
-                        self.input_event.wait(0.05)
-                        if self.stop_event.is_set():
-                            continue
-                        if time.monotonic() >= next_connection_check:
-                            self.check_camera_connections()
-                            if self._streams_stalled(None, RECONNECT_NS):
-                                raise FaultError(FaultCode.STREAM_STALE,
-                                                 "The eye cameras stopped sending images. Check the cables.")
-                            next_connection_check = time.monotonic() + 0.5
-                        if time.monotonic() >= next_auto_seed:
-                            self.auto_seed_once()
-                            next_auto_seed = time.monotonic() + 0.35
-                        with self.lock:
-                            # Consume notifications with the state they describe.
-                            # Any publication after this snapshot raises a new wakeup.
-                            self.input_event.clear()
-                            pair = self.gaze_pair()
-                            now = self.capture_api.now()
-                            if self.session.usable(pair, now):
-                                self._last_usable_ns = now.value_ns
-                            self.session.tick(pair, now)
-                            last_signature = self._submit_gaze(pair, now, last_signature)
-                finally:
-                    self.stop_event.set()
-                    if self.scene_worker is not None:
-                        self.scene_worker.close()
-                    for worker in workers:
-                        if worker.ident is not None:
-                            worker.join()
+                    capture = self._open_eye(stack, role, configs[role])
+                    workers.append(threading.Thread(target=self._eye_loop, name=f"eyetrack-{role}", daemon=True,
+                                                    args=(role, capture, configs[role].orientation)))
+                self._track(workers)
         except Exception as error:
             self._fail(error)
         finally:
@@ -172,6 +96,72 @@ class TrackingRuntime:
                 self.ready = False
             if self.feature_log is not None:
                 self.feature_log.close()
+
+    def _open_eye(self, stack, role, config):
+        width, height, fps = EYE_MODES[self.eye_mode]
+        try:
+            capture = stack.enter_context(CameraCapture(
+                self.capture_api, config.device_instance_id, CAMERA_ROLES[role],
+                width=width, height=height, fps_numerator=fps,
+                configuration_id=1 if self.eye_mode == "detail" else 2))
+        except (RuntimeError, ValueError, OSError) as error:
+            raise FaultError(fault_from(error).code, f"{EYE_LABELS[role]} camera could not open: {error}. "
+                             "Check Camera connections in Setup.") from error
+        width, height = self.sdk.dimensions(capture.info.width, capture.info.height, config.orientation)
+        if self.feature_log is not None:
+            self.feature_log.set_stream(role, width=width, height=height,
+                                        orientation=config.orientation, camera_role=role)
+        received = capture.stats().received_frames
+        with self.lock:
+            self.regions[role] = (0, 0, width, height)
+            self.streams[role] = EyeStream(received_frames=received, counted_at=time.monotonic())
+        return capture
+
+    def _track(self, workers):
+        """Follow both eyes until the runtime stops. The cameras close only after their threads have ended."""
+        try:
+            if self.stop_event.is_set():
+                return
+            self.check_camera_connections()
+            for worker in workers:
+                worker.start()
+            with self.lock:
+                self.ready = not self.stop_event.is_set()
+                self._streams_since_ns = self.capture_api.now().value_ns
+            self._follow_eyes()
+        finally:
+            self.stop_event.set()
+            if self.scene_worker is not None:
+                self.scene_worker.close()
+            for worker in workers:
+                if worker.ident is not None:
+                    worker.join()
+
+    def _follow_eyes(self):
+        signature, next_seed, next_check = None, 0, time.monotonic() + CHECK_CONNECTIONS_SECONDS
+        while not self.stop_event.is_set():
+            self.input_event.wait(0.05)
+            if self.stop_event.is_set():
+                return
+            if time.monotonic() >= next_check:
+                self.check_camera_connections()
+                if self._streams_stalled(None, RECONNECT_NS):
+                    raise FaultError(FaultCode.STREAM_STALE,
+                                     "The eye cameras stopped sending images. Check the cables.")
+                next_check = time.monotonic() + CHECK_CONNECTIONS_SECONDS
+            if time.monotonic() >= next_seed:
+                self.auto_seed_once()
+                next_seed = time.monotonic() + AUTO_SEED_SECONDS
+            with self.lock:
+                # Consume notifications with the state they describe.
+                # Any publication after this snapshot raises a new wakeup.
+                self.input_event.clear()
+                pair = self.gaze_pair()
+                now = self.capture_api.now()
+                if self.session.usable(pair, now):
+                    self._last_usable_ns = now.value_ns
+                self.session.tick(pair, now)
+                signature = self._submit_gaze(pair, now, signature)
 
     @staticmethod
     def _read_eye(role, capture):
@@ -199,12 +189,10 @@ class TrackingRuntime:
 
     def _eye_loop(self, role, capture, orientation):
         try:
-            camera_role = CameraRole.RIGHT_EYE if role == "right_eye" else CameraRole.LEFT_EYE
-            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=camera_role,
+            tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=CAMERA_ROLES[role],
                                    detector=make_detector(self.detector, self.experimental))
-            tracker_generation = None
-            next_stats = time.monotonic() + 0.5
-            presence = EyePresence()
+            presence, presence_works = EyePresence(), True
+            tracker_generation, next_stats = None, time.monotonic() + STATS_SECONDS
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -215,73 +203,65 @@ class TrackingRuntime:
                 if tracker_generation != generation:
                     tracker.reset(roi if selected else None)
                     tracker_generation = generation
-                metadata = frame.metadata
-                processing_start = time.perf_counter()
-                result = (tracker.process(frame, self.capture_api.now()) if selected else
+                result = (self._find_pupil(tracker, frame) if selected else
                           PupilTrackingResult(EyeFeature.missing(), roi, "unselected", "click_pupil"))
-                width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
-                checked_at = self.capture_api.now()
-                input_age_ms = _input_age_ms(metadata.received_time, checked_at)
-                if selected and (input_age_ms is None or input_age_ms > 100):
-                    result = tracker.invalidate(
-                        "invalid_input_time" if input_age_ms is None else "stale_input",
-                        now_ns=checked_at.value_ns)
-                feature = result.feature
-                try:
-                    presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
-                                     metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
-                except (AttributeError, TypeError, ValueError):
-                    pass  # Presence is optional evidence; never stop the eye pipeline for it.
-                point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
-                observation = EyeObservation(
-                    metadata.sequence, metadata.received_time, metadata.source_kind,
-                    point, feature.quality)
-                detection_ms = (time.perf_counter() - processing_start) * 1000
+                metadata = frame.metadata
+                seen_ns = metadata.received_time.value_ns
+                if presence_works:
+                    try:
+                        presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
+                                         metadata.pixel_format, result.feature.valid, seen_ns)
+                    except Exception:
+                        logger.exception("Could not tell whether the %s camera sees an eye. The dot will not "
+                                         "hide when the glasses come off.", EYE_LABELS[role].lower())
+                        presence_works = False
                 if self.feature_log is not None:
                     self.feature_log.record(
                         role, sequence=metadata.sequence, timestamp=metadata.received_time,
-                        source_kind=metadata.source_kind,
-                        detector=getattr(getattr(tracker, "detector", None), "name", "v9"),
-                        feature=feature, confidence=result.confidence, state=result.state,
+                        source_kind=metadata.source_kind, detector=tracker.detector.name,
+                        feature=result.feature, confidence=result.confidence, state=result.state,
                         reason=result.reason)
                 stats = capture.stats() if time.monotonic() >= next_stats else None
                 with self.lock:
                     if generation != self.generation or self.stop_event.is_set():
                         continue
-                    performance = self.performance[role]
-                    measured_at = time.monotonic()
-                    performance["processed"].mark(measured_at)
-                    if feature.valid:
-                        performance["supported"].mark(measured_at)
-                    performance["valid_total"] += int(feature.valid)
-                    performance["detection_ms"] = detection_ms
-                    performance["input_age_ms"] = input_age_ms
-                    performance["last_input_time"] = metadata.received_time
-                    self.presence[role] = presence.last_eye_like_ns
-                    performance["tracking_state"], performance["tracking_reason"] = result.state, result.reason
-                    if result.reason and result.reason != "click_pupil":
-                        reasons = performance.setdefault("reasons", {})
-                        reasons[result.reason] = reasons.get(result.reason, 0) + 1
-                    performance.update(tracker.statistics)
+                    stream, at = self.streams[role], time.monotonic()
+                    stream.record(result, metadata.received_time, at)
+                    stream.eye_seen_ns = presence.last_eye_like_ns if presence_works else seen_ns
+                    stream.losses = tracker.statistics["losses"]
                     if stats is not None:
-                        next_stats = measured_at + 0.5
-                        performance["capture_hz"] = (
-                            (stats.received_frames - performance["last_received"]) /
-                            (measured_at - performance["last_stats_at"]))
-                        performance["last_received"], performance["last_stats_at"] = stats.received_frames, measured_at
-                        performance["sdk_skips"] = stats.sdk_skipped_frames
-                    if generation == self.generation and result.configuration_changed:
-                        self.regions[role] = (0, 0, width, height)
-                        self.selected_regions.discard(role)
-                        self.reset("Camera stream/configuration changed; check pupils and recalibrate.")
-                    if generation == self.generation:
-                        if selected:
-                            self.regions[role] = result.roi
-                        self.observations[role] = observation
-                        self.previews[role] = (frame, feature, orientation, result.roi, result.state, result.reason)
+                        next_stats = at + STATS_SECONDS
+                        stream.count(stats, at)
+                    self._publish_eye(role, frame, orientation, result, selected)
                 self.input_event.set()
         except Exception as error:
             self._fail(error)
+
+    def _find_pupil(self, tracker, frame):
+        """Track one frame, then make sure the result did not take so long that it is out of date."""
+        result = tracker.process(frame, self.capture_api.now())
+        checked_at = self.capture_api.now()
+        age_ms = input_age_ms(frame.metadata.received_time, checked_at)
+        if age_ms is not None and age_ms <= MAX_INPUT_AGE_MS:
+            return result
+        return tracker.invalidate("invalid_input_time" if age_ms is None else "stale_input",
+                                  now_ns=checked_at.value_ns)
+
+    def _publish_eye(self, role, frame, orientation, result, selected):
+        """Hand one frame's result to the other threads. Call with the runtime lock held."""
+        metadata, feature = frame.metadata, result.feature
+        width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
+        if result.configuration_changed:
+            self.regions[role] = (0, 0, width, height)
+            self.selected_regions.discard(role)
+            self.reset("Camera stream/configuration changed; check pupils and recalibrate.")
+            return
+        if selected:
+            self.regions[role] = result.roi
+        point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
+        self.observations[role] = EyeObservation(metadata.sequence, metadata.received_time, metadata.source_kind,
+                                                 point, feature.quality)
+        self.previews[role] = (frame, feature, orientation, result.roi, result.state, result.reason)
 
     def _streams_stalled(self, now_ns, timeout_ns):
         with self.lock:
@@ -289,12 +269,12 @@ class TrackingRuntime:
                 return False
             if now_ns is None:
                 now_ns = self.capture_api.now().value_ns
-            for role in ("right_eye", "left_eye"):
-                stamp = self.performance.get(role, {}).get("last_input_time")
-                last = stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
-                if 0 <= now_ns - last < timeout_ns:
-                    return False
-            return True
+            return not any(0 <= now_ns - self._last_input_ns(role) < timeout_ns for role in EYE_ROLES)
+
+    def _last_input_ns(self, role):
+        """When this camera last sent an image, or when the cameras started if it never has."""
+        stamp = self.streams[role].last_input if role in self.streams else None
+        return stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
 
     def stream_fault(self, now_ns: int) -> Fault | None:
         """The fault once neither eye camera has delivered an image for
@@ -310,18 +290,20 @@ class TrackingRuntime:
         with self.lock:
             if not self.ready or self._streams_since_ns is None:
                 return False
-            for role in ("right_eye", "left_eye"):
-                stamp = self.performance.get(role, {}).get("last_input_time")
-                if (stamp is None or not stamp.valid or not 0 <= now_ns - stamp.value_ns < STALE_STREAM_NS or
-                        now_ns - (self.presence.get(role) or self._streams_since_ns) < PARK_NS):
-                    return False
-            return True
+            return all(self._sees_no_eye(role, now_ns) for role in EYE_ROLES)
+
+    def _sees_no_eye(self, role, now_ns):
+        stream = self.streams.get(role)
+        if stream is None or stream.last_input is None or not stream.last_input.valid:
+            return False
+        return (0 <= now_ns - stream.last_input.value_ns < STALE_STREAM_NS and
+                now_ns - (stream.eye_seen_ns or self._streams_since_ns) >= PARK_NS)
 
     def gaze_pair(self):
         """(right, left) observations; a missing eye is None so the session
         can still map the other eye on its own."""
         with self.lock:
-            return tuple(self.observations.get(role) for role in ("right_eye", "left_eye"))
+            return tuple(self.observations.get(role) for role in EYE_ROLES)
 
     def _fail(self, error):
         fault = fault_from(error)
@@ -339,15 +321,19 @@ class TrackingRuntime:
 
     def reset(self, message):
         with self.lock:
-            self.generation += 1
-            self._last_usable_ns = None
-            self.observations.clear()
-            self.previews.clear()
+            self._restart_trackers()
             self.session.reset(message)
-            self.dot.clear()
+
+    def _restart_trackers(self):
+        """Nothing seen under the old generation may be used any more."""
+        self.generation += 1
+        self._last_usable_ns = None
+        self.observations.clear()
+        self.previews.clear()
+        self.dot.clear()
 
     def set_region(self, role, x, y, width, height):
-        if (role not in ("right_eye", "left_eye") or
+        if (role not in EYE_ROLES or
             type(width) is not int or type(height) is not int or width < 1 or height < 1 or
             not all(type(value) in (int, float) and math.isfinite(value) for value in (x, y)) or
             not (0 <= x < width and 0 <= y < height)):
@@ -364,46 +350,51 @@ class TrackingRuntime:
                 # The mapping uses whole-image pupil coordinates, so a new
                 # search region is not a geometry change: restart tracking
                 # only and keep the checked mapping.
-                self.generation += 1
-                self._last_usable_ns = None
-                self.observations.clear()
-                self.previews.clear()
+                self._restart_trackers()
                 self.session.eye_estimates = {}
                 self.session.eye_estimates_ns = None
-                self.dot.clear()
                 return
             self.reset("Pupil lock updated. Check both outlines before setting up screen gaze.")
 
     def auto_seed_once(self):
+        """Find the pupil in each eye image that has no search region yet."""
         with self.lock:
-            if self.session.stage not in ("align", "live"):
-                return []
             generation = self.generation
+            if not self._may_seed(generation):
+                return []
             candidates = {role: entry for role, entry in self.previews.items()
-                          if role in ("right_eye", "left_eye") and
-                          role not in self.selected_regions}
+                          if role in EYE_ROLES and role not in self.selected_regions}
         seeded = []
-        for role, (frame, _feature, orientation, _roi, _state, _reason) in candidates.items():
-            metadata = frame.metadata
-            age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
-            if age_ms is None or age_ms > 100:
+        for role, (frame, _, orientation, *_) in candidates.items():
+            seen = frame.metadata.received_time
+            if not is_fresh(seen, self.capture_api.now()):
                 continue
-            feature = self._seed_detector.detect(
-                frame.data, metadata.width, metadata.height, frame.row_stride,
-                metadata.pixel_format, orientation)
-            width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
-            if (feature.valid and feature.quality >= 0.16 and
-                10 <= feature.radius_x <= min(width, height) * 0.22 and
-                8 <= feature.radius_y <= min(width, height) * 0.22):
-                with self.lock:
-                    age_ms = _input_age_ms(metadata.received_time, self.capture_api.now())
-                    if (generation != self.generation or role in self.selected_regions or
-                        self.session.stage not in ("align", "live") or age_ms is None or age_ms > 100):
-                        continue
+            feature, width, height = self._detect_pupil(frame, orientation)
+            if feature is None:
+                continue
+            with self.lock:
+                if (role not in self.selected_regions and self._may_seed(generation) and
+                        is_fresh(seen, self.capture_api.now())):
                     self.set_region(role, feature.x, feature.y, width, height)
                     generation = self.generation
                     seeded.append(role)
         return seeded
+
+    def _may_seed(self, generation):
+        return generation == self.generation and self.session.stage in ("align", "live")
+
+    def _detect_pupil(self, frame, orientation):
+        """The pupil in a whole image, or None, with the image's upright size."""
+        metadata = frame.metadata
+        feature = self._seed_detector.detect(
+            frame.data, metadata.width, metadata.height, frame.row_stride,
+            metadata.pixel_format, orientation)
+        width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
+        largest = min(width, height) * MAX_SEED_SHARE
+        plausible = (feature.valid and feature.quality >= MIN_SEED_QUALITY and
+                     MIN_SEED_RADII[0] <= feature.radius_x <= largest and
+                     MIN_SEED_RADII[1] <= feature.radius_y <= largest)
+        return feature if plausible else None, width, height
 
     def calibrate(self, width, height, *, guided=True, mode="quick", require_presentation=False,
                   targets=None):
@@ -422,7 +413,7 @@ class TrackingRuntime:
             # frame; both pupils tracked within the last half second suffices.
             recent = (self._last_usable_ns is not None and
                       0 <= now.value_ns - self._last_usable_ns <= 500_000_000)
-            if self.selected_regions != {"right_eye", "left_eye"} or not recent:
+            if self.selected_regions != set(EYE_ROLES) or not recent:
                 self.session.message = "Both pupils need fresh tracking before calibration can start."
                 return False
             self.session.start(width, height, guided=guided, mode=mode,
@@ -468,12 +459,8 @@ class TrackingRuntime:
             if not self.ready or self.fault or self.stop_event.is_set():
                 return False
             now = self.capture_api.now()
-            for role in ("right_eye", "left_eye"):
-                preview = self.previews.get(role)
-                age = _input_age_ms(preview[0].metadata.received_time, now) if preview else None
-                if age is None or age > 250:
-                    return False
-            return True
+            return all(role in self.previews and is_fresh(self.previews[role][0].metadata.received_time, now, 250)
+                       for role in EYE_ROLES)
 
     def confirm_camera_assignment(self):
         self.check_camera_connections()
@@ -502,37 +489,11 @@ class TrackingRuntime:
 
     def performance_snapshot(self):
         with self.lock:
-            now, host_now = time.monotonic(), self.capture_api.now()
-            result = {}
-            for role, row in self.performance.items():
-                age = _input_age_ms(row.get("last_input_time"), host_now)
-                state = row.get("tracking_state", "opening")
-                opening_timeout = (self._streams_since_ns is not None and
-                                   host_now.value_ns - self._streams_since_ns >= STALE_STREAM_NS)
-                if (state != "opening" or opening_timeout) and (age is None or age > 100):
-                    state = "stale"
-                processed, supported = row["processed"], row["supported"]
-                processing_hz = processed.rate(now)
-                supported.rate(now)  # Expire the same two-second window.
-                # At very high input rates the bounded processed history can be
-                # shorter than two seconds. Count support over that exact window.
-                support_fraction = (sum(stamp >= processed.times[0] for stamp in supported.times) /
-                                    len(processed.times)) if processed.times else None
-                result[role] = {
-                    **{key: row.get(key) for key in ("width", "height", "requested_hz", "negotiated_hz")},
-                    "capture_hz": row["capture_hz"] if now - row["last_stats_at"] < 1 else None,
-                    "processing_hz": processing_hz,
-                    "recent_pupil_support": support_fraction,
-                    "recent_processed_frames": len(processed.times),
-                    "processed_frames": row["processed"].total, "supported_pupil_frames": row["valid_total"],
-                    "detection_ms": row["detection_ms"], "input_age_ms": row["input_age_ms"],
-                    "sdk_skipped_frames": row["sdk_skips"], "current_input_age_ms": age,
-                    "tracking_state": state, "tracking_reason": row.get("tracking_reason"),
-                    "losses": row.get("losses", 0), "reacquisitions": row.get("reacquisitions", 0),
-                    "last_reacquisition_ms": row.get("last_reacquisition_ms"),
-                    "reasons": dict(row.get("reasons", {})),
-                }
-            return result
+            now = self.capture_api.now()
+            timed_out = (self._streams_since_ns is not None and
+                         now.value_ns - self._streams_since_ns >= STALE_STREAM_NS)
+            return {role: stream.row(time.monotonic(), now, opening_timed_out=timed_out)
+                    for role, stream in self.streams.items()}
 
     def close(self):
         with self.lock:
