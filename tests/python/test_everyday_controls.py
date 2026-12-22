@@ -76,6 +76,7 @@ class EverydayTests(unittest.TestCase):
     def test_flyout_and_context_menu_never_apply_the_release_position(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMenu
+        from eyetrack_sdk.shell.tray import fill_menu
         shell = self.everyday()
         self.pointer.get = Mock(side_effect=AssertionError("menu coordinates read"))
         shell.open_flyout()
@@ -83,9 +84,9 @@ class EverydayTests(unittest.TestCase):
         self.assertIsNotNone(shell.pointer_actions.target)
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
         shell.pointer_actions.target.reject()
-        shell.menu = QMenu()
-        shell._fill_menu()
-        next(action for action in shell.menu.actions() if action.text().startswith("Adjust dot")).trigger()
+        menu = QMenu()
+        fill_menu(menu, shell)
+        next(action for action in menu.actions() if action.text().startswith("Adjust dot")).trigger()
         panel = shell.pointer_actions.target
         self.assertTrue(rig.pump(lambda: panel.target.isEnabled() and shell.can_point(), 4))
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
