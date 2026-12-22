@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from itertools import pairwise
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from clocks import MS
 from session_rig import SessionTest
@@ -300,6 +300,16 @@ class CalibrationWorkflowTests(SessionTest):
         self.clock.ns += 600 * MS
         self.session.tick(None, self.clock.now())
         self.assertFalse(self.hold(jitter=0.1), "far beyond this wearer's jitter: a glance away")
+
+    def test_glasses_that_may_have_moved_end_gaze_and_the_head_movement_preview(self):
+        self.live_session()
+        preview = Mock()
+        self.session.set_motion(preview)
+        self.session.fit_warning_pending = True
+        self.assertTrue(self.session.take_fit_warning())
+        preview.stop.set.assert_called_once_with()
+        self.assertIsNone(self.session.motion)
+        self.assertFalse(self.session.estimate(self.pair(self.clock.ns), self.clock.now()).valid)
 
     def test_slow_glasses_slip_fails_at_the_mid_training_probe(self):
         # GLAS-4: 0.6 px/s of slip passed every hold and failed only after
