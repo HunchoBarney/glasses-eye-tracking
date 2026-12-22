@@ -372,13 +372,6 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIn(str(busy), logs.output[0])
         self.assert_eyes_still_work()
 
-    def test_a_camera_that_sends_nothing_is_reported_instead_of_waiting_for_ever(self):
-        self.camera.read.return_value = None
-        with patch("eyetrack_sdk.head_motion.FIRST_IMAGE_S", .05):
-            logs = self.run_preview()
-        self.assertEqual(self.motion.error, CAMERA_PROBLEM)
-        self.assertIn("sent no images", logs.output[0])
-
     def play(self, steps):
         """Run the preview on half-second steps. Returns the problem shown before each one, and the log."""
         frame, quad = self.frame, np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
@@ -412,22 +405,28 @@ class PreviewFailureTests(unittest.TestCase):
         # Images for longer than the first may take, a short pause, a long one, and images again.
         seen, logs = self.play(["image"] * 14 + ["pause"] * 4 + ["image"] + ["pause"] * 5 + [self.disagree] * 4 +
                                ["image"] * 2)
-        self.assertEqual(logs, ["The scene camera stopped sending images"])
+        self.assertEqual(logs, ["The scene camera is sending no images"])
         self.assertNotIn(CAMERA_PROBLEM, seen[:19])
         self.assertEqual(set(seen[24:28]), {CAMERA_PROBLEM})
         self.assertNotEqual(self.motion.problem, CAMERA_PROBLEM)
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 
-    def test_trying_again_reopens_a_silent_camera_and_gives_up_if_it_sends_nothing(self):
-        for replugged in (True, False):
-            with self.subTest(replugged=replugged):
-                self.setUp()
-                with patch.object(HeadMotion, "_capture", return_value=nullcontext(self.camera)) as capture:
-                    self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] +
-                              (["image"] * 2 if replugged else ["pause"] * 12))
-                self.assertEqual(capture.call_count, 2)
-                self.assertEqual(self.motion.error, None if replugged else CAMERA_PROBLEM)
+    def test_a_camera_that_starts_slowly_is_named_but_still_used(self):
+        seen, logs = self.play(["pause"] * 12 + ["image"] * 2)
+        self.assertEqual(logs, ["The scene camera is sending no images"])
+        self.assertNotIn(CAMERA_PROBLEM, seen[:10])
+        self.assertEqual(seen[11], CAMERA_PROBLEM)
+        self.assertNotEqual(self.motion.problem, CAMERA_PROBLEM)
+        self.assertIsNone(self.motion.error)
+        self.assertTrue(self.motion.poses)
+
+    def test_trying_again_reopens_a_silent_camera_and_waits_for_it(self):
+        with patch.object(HeadMotion, "_capture", return_value=nullcontext(self.camera)) as capture:
+            self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] + ["pause"] * 12 + ["image"] * 2)
+        self.assertEqual(capture.call_count, 2)
+        self.assertIsNone(self.motion.error)
+        self.assertTrue(self.motion.poses)
 
     def open_live(self, cameras, check=Mock()):
         rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",

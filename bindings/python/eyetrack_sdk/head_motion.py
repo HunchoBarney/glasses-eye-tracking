@@ -46,7 +46,7 @@ RIG_CAMERA_MODELS = {"0c456366", "32e49230"}
 USB_MODEL = re.compile(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})\b", re.IGNORECASE)
 
 READ_TIMEOUT_MS = 50  # Short enough to notice a stop request promptly.
-FIRST_IMAGE_S = 5.0  # A camera may start slowly, but one that has sent nothing by now will not.
+FIRST_IMAGE_S = 5.0  # A starting camera gets longer before it is blamed.
 SILENT_S = 2.0  # A shorter pause is not worth blaming the camera for.
 
 MAX_POSE_AGE_NS = 55_000_000  # Three images at 60 Hz: older, and the head may have moved on.
@@ -63,7 +63,7 @@ HOLD_NS, HOLD_SAMPLES, MAX_HOLD_GAP_NS = 250_000_000, 6, 100_000_000
 
 
 class SceneCameraError(ValueError):
-    """The scene camera is missing, silent, not the rig's, or sent images we cannot use."""
+    """The scene camera is missing, not the rig's, or sent images we cannot use."""
 
 
 def _is_camera_fault(error: Exception) -> bool:
@@ -162,7 +162,7 @@ class HeadMotion:
 
         self.poses = ScenePoses()
         self.reference: Quad | None = None  # The display as it was when the saved fit held.
-        self.silent = False  # The scene camera has stopped sending images, which outranks any other problem.
+        self.silent = False  # The scene camera is sending no images, which outranks any other problem.
         self.reopen = False  # The wearer asked to try again meanwhile.
         self.fresh = False  # The last eye pair was corrected.
         self.sample_pose: Timestamp | None = None  # The oldest input behind that correction.
@@ -233,17 +233,14 @@ class HeadMotion:
     def _read_images(self, runtime: TrackingRuntime, config: CameraConfig, capture: CameraCapture,
                      tracker: ScreenTracker) -> bool:
         """Follow the screen until the preview ends. True means the camera should be opened again."""
-        started, silent_after = False, time.monotonic() + FIRST_IMAGE_S
+        silent_after = time.monotonic() + FIRST_IMAGE_S
         while not self.stop.is_set() and not runtime.stop_event.is_set():
             frame = capture.read(timeout_ms=READ_TIMEOUT_MS)
             if frame is None:
-                silent = time.monotonic() > silent_after
-                if silent and not started:
-                    raise SceneCameraError("The scene camera sent no images")
-                if self._wait_for_image(runtime, silent):
+                if self._wait_for_image(runtime, silent=time.monotonic() > silent_after):
                     return True
                 continue
-            started, silent_after = True, time.monotonic() + SILENT_S
+            silent_after = time.monotonic() + SILENT_S
             stamp = frame.metadata.received_time
             gray = self._scene_image(frame, runtime.session.source_kind, config.orientation)
             del frame  # 2.8 MB: let it go before the next one is copied in.
@@ -306,7 +303,7 @@ class HeadMotion:
                 return True
             if silent and not self.silent:
                 self.silent = True
-                log.warning("The scene camera stopped sending images")
+                log.warning("The scene camera is sending no images")
             return False
 
     def _load_reference(self) -> None:
