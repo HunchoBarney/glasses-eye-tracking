@@ -87,7 +87,7 @@ class ScreenTests(unittest.TestCase):
                 first = stop + (2 if interruption == "camera stall" else 1)
                 for n in range(first, stop+6):
                     self.assertIsNone(tracker.read(whole, n*FRAME, registering=False))
-                self.assertIn("Screen lock lost", tracker.problem)
+                self.assertEqual(tracker.problem, "Lost the screen. Face all four edges and try again.")
                 self.assertIsNotNone(tracker.read(tagged, (stop+6)*FRAME, registering=True))
 
     def test_brief_cover_at_reversal_does_not_require_another_alignment(self):
