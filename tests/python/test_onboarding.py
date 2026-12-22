@@ -8,6 +8,7 @@ from pathlib import Path
 from eyetrack_sdk import Orientation, load_camera_profile
 from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.onboarding import (NO_EYE_CAMERAS, TOO_MANY_PAIRS, CameraPlan, FitCheck, SetupFlow,
                                      WinkMatcher, plan_cameras, write_profile)
 from eyetrack_sdk.wearers import WearerStore
@@ -56,10 +57,11 @@ class CameraPlanTests(unittest.TestCase):
             settings = CameraSettings(path, lambda: cameras)
             settings.check_eye_pair()
             cameras[1] = replace(EYE_B, name="OBSBOT")
-            with self.assertRaisesRegex(ValueError, "not found"):
+            with self.assertRaisesRegex(FaultError, "not found") as caught:
                 settings.check_eye_pair()
+            self.assertEqual(caught.exception.fault.code, FaultCode.CAMERA_MISSING)
             cameras.pop()
-            with self.assertRaisesRegex(ValueError, "not found"):
+            with self.assertRaisesRegex(FaultError, "not found"):
                 settings.check_eye_pair()
 
     def test_a_disconnected_profile_cannot_be_replaced_by_an_unrelated_pair(self):
