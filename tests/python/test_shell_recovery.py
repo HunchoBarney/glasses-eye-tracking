@@ -10,6 +10,7 @@ import test_guided_setup as setup
 import test_tray_app as rig
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
+from eyetrack_sdk.fit_screens import FitScreens
 from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 
@@ -100,7 +101,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell._next_displays = time.monotonic() + 30
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with patch.object(controller, "displays", (first, second)):
+        with patch.object(controller, "screens", FitScreens((first, second))):
             self.assertEqual(controller.fit_displays, (first,))
             self.assertTrue(rig.pump(shell.can_point, 4))
             shell.head_movement.start()
@@ -236,7 +237,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell = self.everyday()
         window = shell.open_setup("screen")
         self.assertTrue(rig.pump(window.next.isEnabled, 5))
-        with (patch.object(shell.controller, "run", side_effect=CommandError("Need fresh tracking")),
+        with (patch.object(shell.controller, "start_screen_fit", side_effect=CommandError("Need fresh tracking")),
               patch.object(shell.stage, "open") as open_stage):
             window.next.click()
             open_stage.assert_not_called()
@@ -266,10 +267,11 @@ class ShellRecoveryTests(unittest.TestCase):
             self.assertIn("10 dots", window.note.text())
             self.assertFalse(shell.stage.active)
             QTest.keyClick(window.method, rig.Qt.Key.Key_Left)
-            with (patch.object(controller, "run") as run, patch.object(shell, "has_mapping", return_value=False),
+            with (patch.object(controller, "start_screen_fit") as start,
+                  patch.object(shell, "has_mapping", return_value=False),
                   patch.object(shell, "screen_fit_state", return_value=("running", None))):
                 window.next.click()
-                run.assert_called_once_with("calibrate", scope="main", check=True)
+                start.assert_called_once_with("main", check=True)
             controller._full_retry = controller.fit_suspect = True
             with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
                 shell.stage.close()
@@ -287,10 +289,10 @@ class ShellRecoveryTests(unittest.TestCase):
         controller = shell.controller
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with (patch.object(controller, "displays", (first, second)),
+        with (patch.object(controller, "screens", FitScreens((first, second))),
               patch.object(type(controller), "fit_scope", "main"),
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
-              patch.object(controller, "run", side_effect=CommandError("Connection changed")) as run):
+              patch.object(controller, "use_saved_fit", side_effect=CommandError("Connection changed")) as switch):
             window = shell.open_setup("screen")
             QTest.keyClick(window.scope, rig.Qt.Key.Key_Right)
             self.assertEqual(window.next.text(), "Use saved fit")
@@ -299,7 +301,7 @@ class ShellRecoveryTests(unittest.TestCase):
             lookup.assert_called_once_with("all")
             lookup.side_effect = [True, False]
             window.next.click()
-            run.assert_called_once_with("use_saved_fit", scope="all")
+            switch.assert_called_once_with("all")
             self.assertIs(shell.setup_window, window)
             self.assertIn("Connection changed", window.pages["screen"]["message"].text())
             self.assertFalse(window.using_saved)
