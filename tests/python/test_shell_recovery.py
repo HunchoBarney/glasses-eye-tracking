@@ -52,7 +52,7 @@ class ShellRecoveryTests(unittest.TestCase):
         real_replace = os.replace
 
         def profile_is_read_only(source, target):
-            if target == files[0]:
+            if target.name == files[0].name:
                 raise PermissionError(13, "Permission denied", str(target))
             real_replace(source, target)
 
