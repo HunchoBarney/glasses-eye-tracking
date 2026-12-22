@@ -33,7 +33,7 @@ class Wearer:
         meta = store.metadata()
         self.id = store.wearer
         self.name = meta.get("name") if isinstance(meta.get("name"), str) else store.wearer.capitalize()
-        self.created, self.used = meta.get("created"), meta.get("used")
+        self.created = meta["created"] if isinstance(meta["created"], str) else ""
         self.has_mapping = store.load() is not None
 
     @property
@@ -57,7 +57,7 @@ class WearerStore:
         for path in sorted(self.root.glob("*.json")):
             if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
                 wearers.append(Wearer(self.store(path.stem)))
-        return sorted(wearers, key=lambda wearer: (wearer.created or "", wearer.name.casefold()))
+        return sorted(wearers, key=lambda wearer: (wearer.created, wearer.name.casefold()))
 
     def get(self, wearer_id):
         if not isinstance(wearer_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wearer_id):
@@ -167,7 +167,7 @@ class AppSettings:
             with self.path.open("rb") as source:
                 payload = source.read(65537)
             saved = json.loads(payload) if len(payload) <= 65536 else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             saved = {}
         if isinstance(saved, dict) and saved.get("version") == 1:
             for key, default in DEFAULT_SETTINGS.items():

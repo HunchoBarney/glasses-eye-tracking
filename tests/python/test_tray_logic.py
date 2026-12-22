@@ -151,6 +151,21 @@ class WearerAndSettingsTests(unittest.TestCase):
         self.assertEqual(AppSettings(path).values, DEFAULT_SETTINGS)
 
 
+    def test_a_deeply_nested_settings_file_means_the_defaults(self):
+        path = self.root / "settings.json"
+        for depth in (5_000, 30_000):
+            path.write_text("[" * depth + "]" * depth)
+            self.assertEqual(AppSettings(path).values, DEFAULT_SETTINGS)
+
+    def test_a_wearer_file_with_a_damaged_date_is_still_listed(self):
+        store = WearerStore(self.root / "wearers")
+        store.create("Sam")
+        for name, created in (("ann", 5), ("bo", ["2026"]), ("cy", None)):
+            (store.root / f"{name}.json").write_text(json.dumps(
+                {"version": 1, "wearer": name, "name": name.title(), "created": created}))
+        self.assertEqual([wearer.name for wearer in store.list()], ["Ann", "Bo", "Cy", "Sam"])
+
+
 class OffsetPersistenceTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
