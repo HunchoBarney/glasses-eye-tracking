@@ -45,7 +45,7 @@ from .flyout import Flyout, Toast
 from .overlay import AlignScreen, DotOverlay, ScreenFitStage, physical_rect
 from .pointer import PhysicalPointer, PointerActions
 from .settings_window import SettingsWindow
-from .setup_window import SetupWindow
+from .setup_window import CAMERAS_STOPPED, SetupWindow
 from .widgets import app_image, draw_icon
 
 logger = logging.getLogger(__name__)
@@ -1358,7 +1358,7 @@ class TrayApp(QObject):
         runtime = self.controller.runtime
         if runtime is None or self.controller.connection_state != "connected":
             self.stage.close()
-            return "failed", "The eye cameras stopped. Start again when they are back."
+            return "failed", CAMERAS_STOPPED
         with runtime.lock:
             stage, message = runtime.session.stage, runtime.session.message
         if stage in ("calibrate", "validate"):
