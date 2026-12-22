@@ -472,13 +472,6 @@ class AppController:
             self._hide_markers()
             self._restore_previous()
 
-    def run(self, action: str, **options) -> None:
-        """Call an action by its old name. Only until the shell calls the methods."""
-        {"camera_mode": self.set_camera_mode, "swap_eyes": self.swap_eyes,
-         "confirm_cameras": self.confirm_cameras, "select_pupil": self.select_pupil,
-         "calibrate": self.start_screen_fit, "use_saved_fit": self.use_saved_fit,
-         "resume": self.resume_screen_fit, "cancel": self.cancel_screen_fit}[action](**options)
-
     def tick(self):
         self._check_owner()
         self._quarantines.retry_when_due()
