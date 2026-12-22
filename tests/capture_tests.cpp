@@ -1,4 +1,7 @@
 #include "capture_internal.hpp"
+#ifdef _WIN32
+#include "windows_error.hpp"
+#endif
 
 #include <array>
 #include <chrono>
@@ -175,6 +178,18 @@ void overflow() {
     expect(consumer.read(state) == ET_INVALID_SAMPLE, "Sequence silently wrapped");
 }
 
+#ifdef _WIN32
+void windows_errors() {
+    using eyetrack::capture::status_for;
+    expect(status_for(MF_E_HW_MFT_FAILED_START_STREAMING) == ET_DEVICE_BUSY, "Camera in use not reported as busy");
+    expect(status_for(MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED) == ET_DEVICE_BUSY, "Preempted camera not reported as busy");
+    expect(status_for(HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) == ET_DEVICE_BUSY, "Locked camera not reported as busy");
+    expect(status_for(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED) == ET_DEVICE_NOT_FOUND, "Unplugged camera misreported");
+    expect(status_for(E_ACCESSDENIED) == ET_PERMISSION_DENIED, "Privacy denial misreported");
+    expect(status_for(E_FAIL) == ET_PLATFORM_ERROR, "Unknown failure given a specific cause");
+}
+#endif
+
 }
 
 int main(int argc, char** argv) {
@@ -194,6 +209,9 @@ int main(int argc, char** argv) {
         else if (name == "selection") selection();
         else if (name == "timing") timing();
         else if (name == "overflow") overflow();
+#ifdef _WIN32
+        else if (name == "windows_errors") windows_errors();
+#endif
         else return 2;
         return 0;
     } catch (const std::exception& error) {
