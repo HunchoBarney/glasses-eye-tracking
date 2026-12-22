@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, NoReturn
 if TYPE_CHECKING:
     import numpy as np
     from eyetrack_sdk.capture import CapturedFrame
+    from eyetrack_sdk.sim import SimWorld
 
 MIB = 2**20
 STEP_SECONDS = 8
@@ -100,7 +101,7 @@ class SimulatedApp:
             login=SimpleNamespace(available=False, command=refuse, set=refuse))
 
     @staticmethod
-    def _wearer(world, first_run: bool):
+    def _wearer(world: SimWorld, first_run: bool) -> SimWorld:
         world.detection = {"left": 1.0, "right": 1.0}
         world.autopilot = lambda *_: None  # The steps below play the wearer instead.
         if first_run:
