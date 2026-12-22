@@ -51,7 +51,7 @@ def fill_menu(menu, shell):
         dot = add("Show gaze dot", "toggle_dot")
         dot.setCheckable(True)
         dot.setChecked(shell.settings["show_dot"])
-        if shell.head_motion():
+        if shell.head_movement.current():
             add("Use eyes only", "stop_motion")
         elif not shell.fit_suspect():
             add("Adjust dot…", "fix_offset").setEnabled(shell.can_point())
@@ -61,7 +61,7 @@ def fill_menu(menu, shell):
     if not shell.setup_needed and not shell.paused:
         if status["action"] == "reconnect":
             add("Check connection", "setup")
-        elif not status["action"] and not shell.head_motion():
+        elif not status["action"] and not shell.head_movement.current():
             add("Check eye views", "check_fit")
         add("Pause tracking", "pause")
         menu.addSeparator()

@@ -139,8 +139,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.wearer = WearerStore(self.data / "wearers").create("Priya Raman")
         AppSettings(self.data / "settings.json").set(wearer=self.wearer.id)
         shell = self.shell(start=False)
-        fingerprint = shell.controller._fingerprint(SimpleNamespace(profile=profile, eye_mode=settings.eye_mode),
-                                                    "all")
+        fingerprint = shell.controller.screens.fingerprint(
+            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode), "all")
         shell.quit()
         targets = [(x, y) for y in (0.1, 0.5, 0.9) for x in (0.1, 0.5, 0.9)]
         self.wearer.store.save(fingerprint, {
@@ -220,10 +220,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         controls = shell.settings_window.dynamic
         with patch("eyetrack_sdk.head_motion.CameraCapture", side_effect=AssertionError("Real camera")) as camera:
             controls["motion"].click()
-            motion = shell.head_motion()
+            motion = shell.head_movement.current()
             self.assertIsNotNone(motion)
             self.assertTrue(pump(lambda: motion.tags is not None, 5))
-            panel = shell.alignment
+            panel = shell.head_movement.alignment
             panel.resize(960, 540)
             image = QImage(960, 540, QImage.Format.Format_Grayscale8)
             panel.render(image)
@@ -232,7 +232,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
             def aligned():
                 self.world.gaze_override = motion.target
-                return shell.alignment is None
+                return shell.head_movement.alignment is None
 
             self.assertTrue(pump(aligned, 12), motion.problem)
             self.assertFalse(motion.registering)
@@ -245,10 +245,10 @@ class TrayAppSimulationTests(unittest.TestCase):
                 previous = sequence
                 self.assertTrue(pump(lambda: sequence >= previous+3, 1))
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .5) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
             self.world.gaze_override = (.65 - 60/620, .5)
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .65) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
             self.assertIsNone(shell.pointer_actions.jump())
             self.assertIsNone(shell.pointer_actions.adjust())
@@ -259,18 +259,18 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertFalse(shell.can_point())
             self.assertEqual(shell.controller.dot_status["state"], "lost")
             self.world.gaze_override = (.5, .5)
-            shell.realign_motion()
+            shell.head_movement.realign()
             pixels = tagged
-            self.assertTrue(pump(lambda: shell.alignment is None and motion.fresh, 5), motion.problem)
-            shell.stop_motion()
+            self.assertTrue(pump(lambda: shell.head_movement.alignment is None and motion.fresh, 5), motion.problem)
+            shell.head_movement.stop()
             self.assertTrue(pump(lambda: not motion.thread.is_alive() and shell.can_point(), 4))
             self.assertEqual(self.wearer.store.load(), initial)
-            shell.start_motion()
-            again = shell.head_motion()
+            shell.head_movement.start()
+            again = shell.head_movement.current()
             self.assertTrue(pump(lambda: again.tags is not None, 3))
             self.assertEqual(again.target, (.5, .5))
-            shell.alignment.close()
-            self.assertIsNone(shell.head_motion())
+            shell.head_movement.alignment.close()
+            self.assertIsNone(shell.head_movement.current())
             self.assertTrue(pump(lambda: not again.thread.is_alive(), 3))
             camera.assert_not_called()
 
@@ -393,7 +393,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         window.next.click()
         self.assertTrue(shell.stage.active)
         self.assertFalse(window.isVisible())
-        shell.controller.run("pause")
+        shell.controller.runtime.session.pause("Paused by the test.")
         self.assertTrue(pump(lambda: shell.stage.paused, 2))
         self.assertIn("Space", shell.stage.detail)
         QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Space)

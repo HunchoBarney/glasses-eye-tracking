@@ -42,7 +42,8 @@ from ..status import tray_status
 from ..wearers import AppSettings, WearerDraft, WearerStore
 from . import theme
 from .flyout import Flyout, Toast
-from .overlay import AlignScreen, DotOverlay, ScreenFitStage, physical_rect
+from .head_movement import HeadMovement
+from .overlay import DotOverlay, ScreenFitStage, physical_rect
 from .pointer import PhysicalPointer, PointerActions
 from .reconnect import Reconnect
 from .settings_window import SettingsWindow
@@ -131,7 +132,7 @@ class TrayApp(QObject):
         self.draft = None
         self._setup_suspended = False
         self.setup_window = self.settings_window = None
-        self.alignment = None
+        self.head_movement = HeadMovement(self)
         self.toast = Toast()
         self.toast.action.connect(self.do)
         self.flyout = Flyout()
@@ -327,7 +328,7 @@ class TrayApp(QObject):
         return {"status": self.status(),
                 "wearer_name": self.draft.wearer.name if self.draft else self.selected_name,
                 "has_mapping": self.has_mapping(),
-                "motion": bool(self.head_motion()),
+                "motion": bool(self.head_movement.current()),
                 "can_undo": self.pointer_actions.can_undo(),
                 "can_point": self.can_point(), "failed": self.hotkey_failures(),
                 "paused": self.paused, "show_dot": self.settings["show_dot"],
@@ -343,6 +344,17 @@ class TrayApp(QObject):
         if self._notice_action == action:
             self.toast.hide()
             self._notice_action = None
+
+    def warn_on_hold(self, detail):
+        self._lost_notified = True
+        self.notify("Gaze on hold", detail, kind="warning",
+                    actions=(("retry_motion", "Try again"), ("stop_motion", "Use eyes only")), seconds=10)
+
+    def clear_notices(self):
+        """Hide the current notice and let a later loss be announced again."""
+        self.toast.hide()
+        self._lost_notified = False
+        self.status_changed()
 
     # Commands ------------------------------------------------------------------
 
@@ -373,10 +385,10 @@ class TrayApp(QObject):
         elif action == "motion":
             window = self.open_settings("cameras")
             window.scroll.verticalScrollBar().setValue(0)
-        elif action == "retry_motion" and self.motion_problem():
-            self.realign_motion()
+        elif action == "retry_motion" and self.head_movement.problem():
+            self.head_movement.realign()
         elif action == "stop_motion":
-            self.stop_motion()
+            self.head_movement.stop()
         elif action == "restore_mode":
             mode = self.saved_mode()
             if mode:
@@ -403,7 +415,7 @@ class TrayApp(QObject):
             self.paused = not self.paused
             if self.paused:
                 self.pointer_actions.close_target()
-                self.stop_motion()
+                self.head_movement.stop()
                 self.controller.stop()
                 self.notify("Tracking paused", "Closing the cameras. Resume from the tray.", seconds=2.5)
             else:
@@ -419,7 +431,7 @@ class TrayApp(QObject):
         self._status = None
 
     def pointer_problem(self):
-        if self.head_motion():
+        if self.head_movement.current():
             return "Use eyes only to enable pointer actions."
         if not self.settings["show_dot"]:
             return "Show the gaze dot to enable pointer actions."
@@ -441,7 +453,7 @@ class TrayApp(QObject):
 
     def quit(self):
         self.timer.stop()
-        self.stop_motion()
+        self.head_movement.stop()
         self._discovery.shutdown(wait=True, cancel_futures=True)
         self.hotkeys.unregister_all()
         self.stage.close()
@@ -538,7 +550,7 @@ class TrayApp(QObject):
             return
         if self.setup_window is not None:
             self.setup_window.close()
-        self.stop_motion()
+        self.head_movement.stop()
         try:
             self.wearers.touch(wearer.id)
             self.settings.set(wearer=wearer.id)
@@ -560,7 +572,7 @@ class TrayApp(QObject):
         active = self.controller.calibration_store
         self.wearers.delete(wearer_id)
         if active is not None and active.wearer == wearer_id:
-            self.stop_motion()
+            self.head_movement.stop()
             self.controller.use_calibration_store(None)
             self.controller.stop()
             self._status = None
@@ -655,11 +667,11 @@ class TrayApp(QObject):
     def set_eye_mode(self, mode):
         if self.camera_settings is None or mode == self.camera_settings.eye_mode:
             return
-        if self.paused or self.setup_needed or self.head_motion() or self.setup_window is not None:
+        if self.paused or self.setup_needed or self.head_movement.current() or self.setup_window is not None:
             self.notify("Mode unchanged", "Finish setup or preview and resume tracking first.", kind="warning")
             return
         try:
-            self.controller.run("camera_mode", mode=mode)
+            self.controller.set_camera_mode(mode)
             self._status = None
         except (CommandError, ValueError, OSError) as error:
             self.notify("Camera mode not changed", str(error), kind="warning")
@@ -671,109 +683,6 @@ class TrayApp(QObject):
         error = metrics.get("logical_pixel_rms")
         return error if isinstance(error, (float, int)) and math.isfinite(error) and error >= 0 else None
 
-    def head_motion(self):
-        runtime = self.controller.runtime
-        if runtime:
-            with runtime.lock:
-                return runtime.session.motion
-
-    def start_motion(self):
-        if self.head_motion():
-            return
-        if (self.paused or self.setup_window or self.draft or self.controller.fit_suspect
-                or not self.settings["show_dot"]):
-            self.notify("Preview unavailable", "Finish setup, resume tracking and show the dot first.", kind="warning")
-            return
-        self.pointer_actions.close_target()
-        try:
-            if self.controller.connection_state == "connected" and not self.can_point():
-                self.controller.tick()
-                if not self.can_point():
-                    self.notify("Preview not started", self.pointer_problem(), kind="warning")
-                    return
-            motion, self._scene_key = self.controller.start_motion()
-        except CommandError as error:
-            self.notify("Head movement unavailable", str(error), kind="warning")
-            return
-        self._show_alignment(self.controller.runtime, motion)
-
-    def realign_motion(self):
-        if self.alignment or self.paused:
-            return
-        try:
-            motion = self.controller.realign_motion()
-        except CommandError:
-            self.notify("Camera still closing", "Try again in a moment.", kind="warning")
-            return
-        if motion:
-            self._show_alignment(self.controller.runtime, motion)
-
-    def _show_alignment(self, runtime, motion):
-        self.toast.hide()
-        self._lost_notified = False
-        self._status = None
-        self._align_until = time.monotonic() + 22
-        self.alignment = AlignScreen(runtime, motion, self.stop_motion)
-        self.alignment.show()
-        self.alignment.activateWindow()
-        self.alignment.setFocus()
-
-    def stop_motion(self):
-        if self.head_motion():
-            self.toast.hide()
-        self.controller.stop_motion()
-        self._close_alignment()
-        self._status = None
-
-    def _close_alignment(self):
-        if self.alignment:
-            panel, self.alignment = self.alignment, None
-            panel.cancel = None
-            panel.hide()
-            panel.deleteLater()
-
-    def _update_alignment(self):
-        motion = self.head_motion()
-        if motion is not self.alignment.motion:
-            self._close_alignment()
-        elif motion.error or motion.registering and time.monotonic() > self._align_until:
-            with self.controller.runtime.lock:
-                motion.stop.set()
-                motion.error = motion.error or "Screen check timed out. Face the whole screen and try again."
-                self.controller.runtime.dot.clear()
-            self._close_alignment()
-            self._motion_warning(motion.error)
-        elif motion.registering:
-            self.alignment.refresh()
-        else:
-            self._close_alignment()
-            try:
-                self.controller.calibration_store.save_scene_reference(self._scene_key, motion.reference.tolist())
-            except OSError:
-                logger.warning("Could not save the screen alignment", exc_info=True)
-                self.notify("Alignment only for this session", "Your existing fit is unchanged.", kind="warning")
-                return
-            self.notify("Head movement on", "Main display only · Pointer actions are off")
-
-    def _motion_warning(self, detail):
-        self._lost_notified = True
-        self.notify("Gaze on hold", detail, kind="warning",
-                    actions=(("retry_motion", "Try again"), ("stop_motion", "Use eyes only")), seconds=10)
-
-    def motion_problem(self):
-        motion = self.head_motion()
-        if motion is None or self.alignment:
-            return None
-        if motion.error:
-            return motion.error
-        dot = self.controller.dot_status or {}
-        if dot.get("state") != "lost":
-            return None
-        reason = dot.get("message") or "Waiting for the screen and both eyes."
-        if "synchronized" in reason:
-            return "Keep still while the cameras catch up."
-        return reason
-
     def camera_row(self, role):
         config = next((item for item in (self.camera_settings.profile if self.camera_settings else ())
                        if item.role == role), None)
@@ -781,10 +690,10 @@ class TrayApp(QObject):
             return ("Not set up", "Not found", "neutral") if role == "world" else ("Not set up", "Run setup", "neutral")
         device = "…" + config.device_instance_id[-10:]
         if role == "world":
-            if self.head_motion():
-                if self.motion_problem():
+            if self.head_movement.current():
+                if self.head_movement.problem():
                     return device, "On hold", "warning"
-                if self.alignment:
+                if self.head_movement.alignment:
                     return device, "Checking", "info"
                 return device, "Preview on", "success"
             return device, "Off", "neutral"
@@ -845,7 +754,7 @@ class TrayApp(QObject):
 
     def open_setup(self, mode="setup", new_wearer=False, *, automatic=False):
         self.pointer_actions.close_target()
-        self.stop_motion()
+        self.head_movement.stop()
         if self.stage.active:
             self.stage.focus()
             return self.setup_window
@@ -930,8 +839,7 @@ class TrayApp(QObject):
             pass
         self.reconnect.tick(time.monotonic())
         self._prompt_for_match()
-        if self.alignment:
-            self._update_alignment()
+        self.head_movement.tick()
         if self.stage.active:
             self._update_stage()
         if self.setup_window is not None and (self.setup_window.isVisible() or
@@ -1026,9 +934,9 @@ class TrayApp(QObject):
                 "checking_fit": bool(self.setup_window and self.setup_window.checking),
                 "has_mapping": controller.has_mapping,
                 "dot_state": dot_state, "dot_hidden": not self.settings["show_dot"],
-                "motion": self.head_motion() is not None,
-                "motion_problem": self.motion_problem(),
-                "aligning": bool(self.alignment),
+                "motion": self.head_movement.current() is not None,
+                "motion_problem": self.head_movement.problem(),
+                "aligning": bool(self.head_movement.alignment),
                 "can_point": self.can_point() if self.settings["show_dot"] else controller.gaze_pixel() is not None,
                 "offscreen": bool(dot.get("edge")), "one_eye": one_eye, "weak_eye": weak,
                 "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0}
@@ -1036,6 +944,10 @@ class TrayApp(QObject):
     def connecting_in_setup(self):
         """Setup is already looking for the cameras itself."""
         return self.setup_window is not None and self.setup_window.flow.step == "connect"
+
+    def status_changed(self):
+        """Work the status out again before it is next shown."""
+        self._status = None
 
     def fresh_status(self):
         return tray_status(self.status_context(time.monotonic_ns()))
@@ -1057,7 +969,7 @@ class TrayApp(QObject):
         if status["action"] != "restore_mode":
             self.dismiss_notice("restore_mode")
         if (context["motion_problem"] and context["lost_for_s"] >= 2 and not self._lost_notified):
-            self._motion_warning(context["motion_problem"])
+            self.warn_on_hold(context["motion_problem"])
         elif (not context["motion"] and not context["fit_suspect"] and context["dot_state"] == "lost" and
                 context["lost_for_s"] >= 10 and not self._lost_notified):
             self._lost_notified = True
@@ -1120,7 +1032,7 @@ class TrayApp(QObject):
         return len(self.controller.displays)
 
     def coverage(self):
-        if self.display_count() > 1 and self.has_mapping() and not self.head_motion():
+        if self.display_count() > 1 and self.has_mapping() and not self.head_movement.current():
             return "Main screen only" if len(self.controller.fit_displays) == 1 else "All screens"
 
     def begin(self, plan, name):
@@ -1188,7 +1100,7 @@ class TrayApp(QObject):
             raise ValueError("The cameras changed. Wait for both pictures, then choose again.")
         expected = {config.device_instance_id: runtime.camera_connections.get(config.role)
                     for config in runtime.profile if config.role in EYE_ROLES}
-        self.controller.run("swap_eyes")
+        self.controller.swap_eyes()
         return self.camera_settings.profile, expected
 
     def swap_matches(self, pending):
@@ -1200,7 +1112,7 @@ class TrayApp(QObject):
                     for config in runtime.profile if config.role in EYE_ROLES})
 
     def confirm_eyes(self):
-        self.controller.run("confirm_cameras")
+        self.controller.confirm_cameras()
 
     def view(self, role):
         views = self.controller.eye_views
@@ -1217,8 +1129,8 @@ class TrayApp(QObject):
         views = self.controller.eye_views
         if views is None or not view.fresh(views.runtime.capture_api.now(), limit_ms=150):
             raise ValueError("That image is out of date. Click the pupil in a new frame.")
-        self.controller.run("select_pupil", role=view.role, sequence=view.sequence, generation=view.generation,
-                            x=float(x), y=float(y))
+        self.controller.select_pupil(view.role, sequence=view.sequence, generation=view.generation,
+                                     x=float(x), y=float(y))
 
     def has_mapping(self):
         return self.controller.has_mapping
@@ -1235,9 +1147,8 @@ class TrayApp(QObject):
         if not self.views_ready():
             raise ValueError("The eye cameras are still starting. Try again in a moment.")
         scope = self.setup_window.fit_scope if self.setup_window else self.controller.fit_scope
-        options = {"check": True} if self.setup_window and self.setup_window.quick_check else {}
         self._fit_cancelled = False
-        self.controller.run("calibrate", scope=scope, **options)
+        self.controller.start_screen_fit(scope, check=bool(self.setup_window and self.setup_window.quick_check))
         try:
             self.stage.open()
         except (ValueError, RuntimeError, OSError):
@@ -1271,14 +1182,14 @@ class TrayApp(QObject):
     def _cancel_screen_fit(self):
         self._fit_cancelled = True
         try:
-            self.controller.run("cancel")
+            self.controller.cancel_screen_fit()
         except CommandError:
-            pass
+            pass  # Without cameras there is no fit left to stop.
         self.stage.close()
 
     def _resume_screen_fit(self):
         try:
-            self.controller.run("resume")
+            self.controller.resume_screen_fit()
         except CommandError:
             self._cancel_screen_fit()
 

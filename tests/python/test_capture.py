@@ -1,9 +1,10 @@
 import ctypes as ct
+import gc
 import os
 import unittest
 from unittest.mock import patch
 
-from eyetrack_sdk import Sdk, SdkError
+from eyetrack_sdk import Sdk, SdkError, Status
 from eyetrack_sdk.capture import CaptureApi, CameraCapture, _Config, _Info
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SampleApi
 
@@ -52,6 +53,54 @@ class CaptureContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(SdkError, "0xc00d3ea2") as caught:
                     capture.read()
                 self.assertEqual(caught.exception.status, 11)
+
+    def test_a_forgotten_capture_closes_its_camera_once(self):
+        closed = []
+
+        def open_fixture(config, handle):
+            handle._obj.value = 123
+            return 0
+
+        def close_fixture(handle):
+            closed.append(handle._obj.value)
+            return 0
+
+        with patch.multiple(self.sdk._native, et_capture_open=open_fixture,
+                            et_capture_get_info=lambda *args: 0, et_capture_close=close_fixture):
+            capture = CameraCapture(self.api, "fixture", CameraRole.RIGHT_EYE)
+            del capture
+            gc.collect()
+            self.assertEqual(closed, [123])
+            capture = CameraCapture(self.api, "fixture", CameraRole.RIGHT_EYE)
+            capture.close()
+            capture.close()
+            self.assertEqual(closed, [123, 123])
+
+    def test_camera_plugged_in_while_listing_is_included(self):
+        connected = [b"first"]
+
+        def enumerate_fixture(output, capacity, stride, count):
+            count._obj.value = len(connected)
+            if capacity == 0:
+                connected.append(b"second")
+                return Status.OK
+            if capacity < len(connected):
+                return Status.BUFFER_TOO_SMALL
+            for entry, name in zip(output, connected):
+                entry.device_id = entry.name = name
+            return Status.OK
+
+        with patch.object(self.sdk._native, "et_enumerate_cameras", enumerate_fixture):
+            self.assertEqual([camera.name for camera in self.api.cameras()], ["first", "second"])
+
+    def test_open_error_names_a_platform_code_only_when_there_is_one(self):
+        for code, expected in ((0, "Camera is busy"), (0xc00d3704, "Camera is busy (platform code 0xc00d3704)")):
+            with self.subTest(code=code), patch.multiple(
+                    self.sdk._native, et_capture_open=lambda *args: 13,
+                    et_capture_last_platform_code=lambda: code):
+                with self.assertRaises(SdkError) as caught:
+                    CameraCapture(self.api, "fixture", CameraRole.RIGHT_EYE)
+                self.assertEqual(str(caught.exception), expected)
 
     def test_null_capture_and_repeated_null_close_are_safe(self):
         info, handle = _Info(), ct.c_void_p()

@@ -63,7 +63,7 @@ class NativeBindingTests(unittest.TestCase):
             def __getattr__(self, name):
                 raise AssertionError(f"Resolved {name} before rejecting incompatible ABI")
 
-        with patch("eyetrack_sdk.ct.CDLL", return_value=WrongAbiLibrary()):
+        with patch("ctypes.CDLL", return_value=WrongAbiLibrary()):
             with self.assertRaisesRegex(RuntimeError, "ABI"):
                 Sdk(self.library)
 

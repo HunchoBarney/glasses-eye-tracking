@@ -1,25 +1,54 @@
-# EyeTrack for Windows — private portable build
+# The portable Windows app
 
-**Using the app:** Right-click the trusted EyeTrack ZIP, choose **Extract All**, then double-click **EyeTrack** (eye icon) in the extracted folder. Keep `runtime` beside it. No command prompt, installer, admin rights or Internet connection required. [Read Me](Read%20Me.txt) travels with the app.
+One ZIP that runs EyeTrack without Python, an installer, admin rights or a download. **It is for private use only.** Redistribution has not been cleared; see the end of this page.
 
-Target: Windows 11 x64 with Media Foundation, compatible USB camera drivers, desktop camera permission and a writable user profile. Windows N may need its Media Feature Pack. An unsigned build may be blocked by Windows or organization policy; don't turn off protection. This is a portable **app**, not portable user data. It uses the usual `%APPDATA%\EyeTrack` profiles. It doesn't import a developer checkout's `.local` camera file. Quit older running versions first; if using Start with Windows, turn it off before moving and back on from the new location.
+People who receive the ZIP need only [Read Me](Read%20Me.txt), which travels inside it. This page is for whoever builds it.
 
-## Maintainer only
+## Build it
 
-On a clean checkout of the reviewed `main` commit, use the existing Windows x64 CPython 3.13 project venv with `requirements-app.txt`, Git, Visual Studio 2022 C++ tools including x64 CRT redist and Windows SDK, and CMake 3.25+. From the repo root, choose a **new**, private local ZIP path:
+You need Windows x64, a clean checkout of the reviewed `main` commit, the project's Python 3.13 `.venv` with `requirements-app.txt`, Git, and Visual Studio 2022 with the C++ tools and the Windows SDK. Nothing is installed or downloaded.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tools\package_windows.py .build\EyeTrack.zip
 ```
 
-The builder compiles a new Release SDK and windowless launcher together, stages selected runtime files from the local Python installation, verified wheel records and tracked SDK modules, and tests a temporary extraction before putting the ZIP at the requested path. Use a short local output path with room for two extracted copies and a build. The builder refuses to run with uncommitted or untracked files, because it packages only what is committed, and it writes the commit into `runtime/notices/versions.txt`. Don't commit, upload or reuse an older build. No package installs or downloads. The normal source launcher and verification workflow remain separate.
+- Choose a new, short, local path. An existing file is never replaced.
+- Uncommitted or untracked files stop the build, because only committed files ship. The commit is written to `runtime/notices/versions.txt`.
+- Build a new ZIP each time. Do not commit or upload one.
 
-The built-in check runs `EyeTrack.exe --self-test` in an isolated folder with only System32 on PATH, temporary app data, Qt offscreen and simulated eyes. It loads the SDK and Windows platform DLL, runs OpenCV and shows setup, then checks a missing SDK is rejected. It doesn't validate an actual Windows session, cameras or tracking. Before release, check on a clean, supported Windows machine without developer tools or installed VC runtimes; test extraction, first setup, saved-wearer return, a blocked/broken copy and moving the folder.
+## What is inside
+
+| Path | What it is |
+|---|---|
+| `EyeTrack.exe` | A small launcher ([launcher.cpp](launcher.cpp)) that starts the Python beside it |
+| `Read Me.txt` | Help for the person using it |
+| `runtime/` | Python, Qt, OpenCV, NumPy, the camera library and EyeTrack itself |
+| `runtime/notices/` | Licences found in the parts, and every version |
+
+The Python and Qt files are on fixed lists in [package_windows.py](../package_windows.py). Every file taken from an installed wheel must still match the checksum it was installed with.
+
+The app is portable, the wearer's data is not. Setup and fits stay in `%APPDATA%\EyeTrack` on each PC. The packaged app does not read a checkout's `.local` camera file.
+
+## What the build checks
+
+Before the ZIP appears, the builder extracts it to a new folder and runs `EyeTrack.exe --self-test` with temporary data, simulated eyes, no visible window and only Windows' own folder on `PATH`. The app must load its libraries and show setup. Then the camera library is taken away, and the app must report a failed start.
+
+This does not test a camera, tracking or a normal desktop session. Before giving someone a build, try it on a clean Windows 11 PC without developer tools:
+
+1. Extract it, open it and go through first setup.
+2. Quit and open it again. The saved wearer must return.
+3. Move the folder and open it from there. Turn Start with Windows off before moving and on again after.
+4. Delete a file from `runtime` and check that the message explains what to do.
+
+Windows N may need the Media Feature Pack. The ZIP is unsigned, so Windows or a company policy may block it. Do not turn protection off.
 
 ## Redistribution is not cleared
 
-For private local evaluation only. `runtime/notices` includes CPython's license, installed wheel notices and component versions. These are **not** a complete distribution license kit.
+The notices in the ZIP are not a complete licence kit. Before anyone outside this project gets a copy:
 
-- Verify Visual Studio redistribution rights and the exact app-local CRT list. No Windows system DLLs are copied. Check CPython, bundled libraries, NumPy/OpenBLAS, OpenCV and third-party notices for the exact versions. The OpenCV videoio FFmpeg plugin is not bundled.
-- Qt Core, Gui, Widgets, Network, platform/style plugins, PySide6 Essentials and Shiboken are separate, replaceable files. Confirm the applicable Qt terms for each component, third-party notices, and either commercial rights or the open-source obligations (including license texts, corresponding source and users' rights to replace/debug the libraries). The installed Qt wheel's commercial notice alone isn't sufficient.
-- Confirm application rights, security updates, code signing and clean-PC compatibility before wider use. No Pupil Labs packages are bundled.
+- **Microsoft:** confirm the right to ship the Visual Studio runtime files, and the exact list. No Windows system files are copied.
+- **Python, NumPy with OpenBLAS, and OpenCV:** check the notices for the exact versions. OpenCV's FFmpeg video plugin is not included.
+- **Qt, PySide6 and Shiboken:** confirm the terms for each part. Use either commercial rights or the open-source duties: licence texts, matching source, and the user's right to replace the libraries. They ship as separate, replaceable files. The commercial notice inside the wheel is not enough.
+- **EyeTrack itself:** confirm its own rights, code signing, security updates and how it behaves on a clean PC.
+
+No Pupil Labs code is included.

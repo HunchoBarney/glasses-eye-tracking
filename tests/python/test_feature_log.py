@@ -12,11 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, Orientation, Sdk
+from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.experimental import EyeFeature
+from eyetrack_sdk.eye_stream import EyeStream
 from eyetrack_sdk.feature_log import (
     FeatureRecorder, SCHEMA_VERSION, read_feature_log, replay_observations, summarize)
-from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
@@ -315,6 +315,8 @@ class ReplayToolTests(Base):
         self.assertIn("right_eye: 6 frames", summary)
         self.assertIn("66.7% valid", summary)
         self.assertIn("no_current_pupil x2", summary)
+        self.assertIn("gaps without a pupil: 2, median 1 frames, longest 1 frames", summary)
+        self.assertIn("time to find it again: median 400 ms, longest 400 ms", summary)
         listing = run("replay", "--limit", "3").splitlines()
         self.assertEqual(len(listing), 3)
         self.assertIn("no pupil", run("replay"))
@@ -342,9 +344,7 @@ class RuntimeHookTests(unittest.TestCase):
         runtime = TrackingRuntime(self.sdk, self.profile, feature_log=self.recorder)
         role = "right_eye"
         runtime.set_region(role, 180, 100, 320, 240)
-        runtime.performance[role] = {"processed": RateMeter(), "supported": RateMeter(),
-                                     "last_stats_at": time.monotonic(), "last_received": 0, "capture_hz": 0,
-                                     "detection_ms": 0, "input_age_ms": 0, "valid_total": 0, "sdk_skips": 0}
+        runtime.streams[role] = EyeStream(counted_at=time.monotonic())
         stamps = []
 
         class Capture:
@@ -357,7 +357,8 @@ class RuntimeHookTests(unittest.TestCase):
                     return None
                 stamps.append(runtime.capture_api.now())
                 return SimpleNamespace(data=b"", row_stride=320, metadata=SimpleNamespace(
-                    sequence=self.sequence, width=320, height=240, received_time=stamps[-1],
+                    sequence=self.sequence, width=320, height=240, pixel_format=PixelFormat.BGR24,
+                    received_time=stamps[-1],
                     source_kind=SourceKind.LIVE))
 
             def stats(self):

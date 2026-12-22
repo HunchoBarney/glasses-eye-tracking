@@ -6,9 +6,11 @@ import math
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
-from .camera_settings import _atomic_json
+from .camera_settings import write_json
 
 
 def app_data_dir() -> Path:
@@ -41,7 +43,10 @@ class CalibrationStore:
         self.path = Path(root or app_data_dir() / "wearers") / f"{wearer}.json"
         self._selection = None
 
-    def _document(self, *, writing=False):
+    def _document(self, *, writing=False, required=False):
+        """The profile, or {} when there is none that can be used.
+        writing: raise OSError instead when the file holds something this version cannot update.
+        required: raise OSError only when the file cannot be opened right now."""
         try:
             with self.path.open("rb") as source:
                 payload = source.read(self.MAX_BYTES + 1)
@@ -51,7 +56,7 @@ class CalibrationStore:
         except FileNotFoundError:
             return {}
         except OSError:
-            if writing:
+            if writing or required:
                 raise
             return {}
         except (ValueError, RecursionError) as error:
@@ -92,21 +97,21 @@ class CalibrationStore:
                 and isinstance(fit.get("mapping"), dict)):
             return fit["fingerprint"], fit["mapping"]
 
-    def find(self, fingerprints):
+    def find(self, fingerprints, *, required=False):
         """Probe exact geometries without changing which fit owns corrections."""
         candidates = [fit_geometry(fp) for fp in fingerprints]
-        fit = next((item for item in self._fits(self._document())
+        fit = next((item for item in self._fits(self._document(required=required))
                     if fit_geometry(item["fingerprint"]) in candidates), None)
         if fit:
             return fit["fingerprint"], fit["mapping"], self._offset(fit), fit.get("suspect", False) is not False
 
     def select(self, fingerprints):
-        """Select an exact geometry, including quarantined fits for independent rechecking only."""
-        saved = self.find(fingerprints)
+        """Select an exact geometry, including quarantined fits for independent rechecking only.
+        Raises OSError when the file cannot be opened right now, which says nothing about its fits."""
+        self._selection = ()
+        saved = self.find(fingerprints, required=True)
         if saved:
             self.bind(*saved[:2])
-        else:
-            self._selection = ()
         return saved
 
     def prefer(self, fingerprint, mapping, offset):
@@ -130,7 +135,7 @@ class CalibrationStore:
         except (ValueError, RecursionError) as error:
             raise OSError("Cannot write invalid profile data") from error
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_json(self.path, document)
+        write_json(self.path, document)
 
     def _write_fits(self, document, fits):
         for key in (*self.FIT_FIELDS, "fits"):
@@ -219,3 +224,47 @@ class CalibrationStore:
 
     def delete(self):
         self.path.unlink(missing_ok=True)
+
+
+class Quarantines:
+    """Marks saved fits as doubtful after the glasses moved. While the disk
+    refuses, it keeps trying, so that a restart cannot trust those fits."""
+    RETRY_SECONDS = 1
+
+    def __init__(self, on_unsaved: Callable[[CalibrationStore, OSError], None]):
+        self._on_unsaved = on_unsaved
+        self._unsaved = {}
+        self._next_try = 0.0
+
+    @staticmethod
+    def _key(store, eyes):
+        return store.path, tuple(eyes["left_eye"]), tuple(eyes["right_eye"])
+
+    def add(self, store: CalibrationStore, eyes: dict) -> bool:
+        """Doubt every fit saved for these two eye cameras. False when that could not be written."""
+        try:
+            store.quarantine(eyes)
+        except OSError as error:
+            if not self._unsaved:
+                self._next_try = time.monotonic() + self.RETRY_SECONDS
+            self._unsaved[self._key(store, eyes)] = store, eyes
+            self._on_unsaved(store, error)
+            return False
+        self._unsaved.pop(self._key(store, eyes), None)
+        return True
+
+    def settled(self, store: CalibrationStore, eyes: dict) -> bool:
+        """True when no mark for these cameras is waiting, after one more try if one is."""
+        return self._key(store, eyes) not in self._unsaved or self.add(store, eyes)
+
+    def waiting_for(self, store: CalibrationStore) -> bool:
+        return any(path == store.path for path, *_ in self._unsaved)
+
+    def retry(self) -> None:
+        self._next_try = time.monotonic() + self.RETRY_SECONDS
+        for store, eyes in tuple(self._unsaved.values()):
+            self.add(store, eyes)
+
+    def retry_when_due(self) -> None:
+        if self._unsaved and time.monotonic() >= self._next_try:
+            self.retry()

@@ -97,10 +97,6 @@ def device_key(device_id, platform):
     return hashlib.sha256(_identity(device_id, platform).encode()).hexdigest()[:24]
 
 
-# calibration_store.py and app_controller.py still import the old names.
-_atomic_json, _device_key = write_json, device_key
-
-
 def _profile_key(profile):
     return hashlib.sha256(json.dumps(
         [asdict(config) for config in profile], sort_keys=True).encode()).hexdigest()

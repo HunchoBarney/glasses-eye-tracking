@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -159,6 +160,22 @@ void selection() {
     expect(!excluded_device("usb\\fixture", "Eye Camera"), "Ordinary device excluded");
 }
 
+void camera_entries() {
+    using eyetrack::capture::camera_info;
+    const auto entry = camera_info(ET_BACKEND_MEDIA_FOUNDATION, "id", "Eye Camera");
+    expect(entry && entry->struct_size == sizeof(*entry) && entry->backend == ET_BACKEND_MEDIA_FOUNDATION &&
+           std::string_view(entry->device_id) == "id" && std::string_view(entry->name) == "Eye Camera",
+           "Camera entry incomplete");
+    const std::string ending = "\xc3\xa9"; // One character of two bytes.
+    const std::string fits(ET_CAMERA_NAME_CAPACITY - 1 - ending.size(), 'n');
+    expect(camera_info(ET_BACKEND_MEDIA_FOUNDATION, "id", fits + ending)->name == fits + ending, "A name that fits was cut");
+    expect(camera_info(ET_BACKEND_MEDIA_FOUNDATION, "id", fits + "n" + ending)->name == fits + "n",
+           "A long name was cut inside a character");
+    expect(!camera_info(ET_BACKEND_MEDIA_FOUNDATION, std::string(ET_CAMERA_ID_CAPACITY, 'i'), "Camera"),
+           "A camera was listed under an ID that cannot open it");
+    expect(!camera_info(ET_BACKEND_MEDIA_FOUNDATION, "id", ""), "A camera without a name was listed");
+}
+
 void timing() {
     State state(config(), ET_SOURCE_SIMULATED);
     Consumer consumer;
@@ -207,6 +224,7 @@ int main(int argc, char** argv) {
         else if (name == "buffers") buffers();
         else if (name == "failure") failure();
         else if (name == "selection") selection();
+        else if (name == "camera_entries") camera_entries();
         else if (name == "timing") timing();
         else if (name == "overflow") overflow();
 #ifdef _WIN32

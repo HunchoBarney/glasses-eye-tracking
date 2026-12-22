@@ -10,6 +10,7 @@ import test_guided_setup as setup
 import test_tray_app as rig
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
+from eyetrack_sdk.fit_screens import FitScreens
 from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 
@@ -100,26 +101,26 @@ class ShellRecoveryTests(unittest.TestCase):
         shell._next_displays = time.monotonic() + 30
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with patch.object(controller, "displays", (first, second)):
+        with patch.object(controller, "screens", FitScreens((first, second))):
             self.assertEqual(controller.fit_displays, (first,))
             self.assertTrue(rig.pump(shell.can_point, 4))
-            shell.start_motion()
-            motion = shell.head_motion()
+            shell.head_movement.start()
+            motion = shell.head_movement.current()
             self.assertEqual(motion.displays, (first,))
-            shell._align_until = 0
-            self.assertTrue(rig.pump(lambda: not motion.thread.is_alive() and shell.alignment is None, 4))
+            shell.head_movement.deadline = 0
+            self.assertTrue(rig.pump(lambda: not motion.thread.is_alive() and shell.head_movement.alignment is None, 4))
             self.assertTrue(motion.error)
             motion.displays = controller.displays
-            shell.realign_motion()
-            self.assertIsNone(shell.alignment)
-            self.assertIs(shell.head_motion(), motion)
+            shell.head_movement.realign()
+            self.assertIsNone(shell.head_movement.alignment)
+            self.assertIs(shell.head_movement.current(), motion)
             motion.displays = controller.fit_displays
-            shell.realign_motion()
-            self.assertIsNotNone(shell.alignment)
-            self.assertIsNot(shell.head_motion(), motion)
-            self.assertEqual(shell.head_motion().displays, (first,))
+            shell.head_movement.realign()
+            self.assertIsNotNone(shell.head_movement.alignment)
+            self.assertIsNot(shell.head_movement.current(), motion)
+            self.assertEqual(shell.head_movement.current().displays, (first,))
             self.assertFalse(shell.can_point())
-            shell.alignment.close()
+            shell.head_movement.alignment.close()
             self.assertTrue(rig.pump(shell.can_point, 4))
 
     def test_recovering_the_old_layout_dismisses_only_an_automatic_prompt(self):
@@ -236,7 +237,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell = self.everyday()
         window = shell.open_setup("screen")
         self.assertTrue(rig.pump(window.next.isEnabled, 5))
-        with (patch.object(shell.controller, "run", side_effect=CommandError("Need fresh tracking")),
+        with (patch.object(shell.controller, "start_screen_fit", side_effect=CommandError("Need fresh tracking")),
               patch.object(shell.stage, "open") as open_stage):
             window.next.click()
             open_stage.assert_not_called()
@@ -255,7 +256,9 @@ class ShellRecoveryTests(unittest.TestCase):
             settings = shell.open_settings()
             settings.dynamic["fit"].click()
             window = shell.setup_window
-            self.assertTrue(rig.pump(window.next.isEnabled, 5))
+            self.assertTrue(rig.pump(window.next.isEnabled, 5), {
+                "confirmed": shell.assignment_confirmed(), "views": shell.views_ready(),
+                "readiness": controller.state["readiness"], "connection": controller.state["connection"]})
             self.assertFalse(window.scope.isVisible())
             self.assertTrue(window.method.isVisible())
             self.assertIn("5 dots", window.note.text())
@@ -264,10 +267,11 @@ class ShellRecoveryTests(unittest.TestCase):
             self.assertIn("10 dots", window.note.text())
             self.assertFalse(shell.stage.active)
             QTest.keyClick(window.method, rig.Qt.Key.Key_Left)
-            with (patch.object(controller, "run") as run, patch.object(shell, "has_mapping", return_value=False),
+            with (patch.object(controller, "start_screen_fit") as start,
+                  patch.object(shell, "has_mapping", return_value=False),
                   patch.object(shell, "screen_fit_state", return_value=("running", None))):
                 window.next.click()
-                run.assert_called_once_with("calibrate", scope="main", check=True)
+                start.assert_called_once_with("main", check=True)
             controller._full_retry = controller.fit_suspect = True
             with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
                 shell.stage.close()
@@ -285,10 +289,10 @@ class ShellRecoveryTests(unittest.TestCase):
         controller = shell.controller
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with (patch.object(controller, "displays", (first, second)),
+        with (patch.object(controller, "screens", FitScreens((first, second))),
               patch.object(type(controller), "fit_scope", "main"),
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
-              patch.object(controller, "run", side_effect=CommandError("Connection changed")) as run):
+              patch.object(controller, "use_saved_fit", side_effect=CommandError("Connection changed")) as switch):
             window = shell.open_setup("screen")
             QTest.keyClick(window.scope, rig.Qt.Key.Key_Right)
             self.assertEqual(window.next.text(), "Use saved fit")
@@ -297,7 +301,7 @@ class ShellRecoveryTests(unittest.TestCase):
             lookup.assert_called_once_with("all")
             lookup.side_effect = [True, False]
             window.next.click()
-            run.assert_called_once_with("use_saved_fit", scope="all")
+            switch.assert_called_once_with("all")
             self.assertIs(shell.setup_window, window)
             self.assertIn("Connection changed", window.pages["screen"]["message"].text())
             self.assertFalse(window.using_saved)
