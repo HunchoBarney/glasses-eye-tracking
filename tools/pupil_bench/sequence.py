@@ -68,6 +68,20 @@ def frames(name, count, seed, fps=30):
         yield rig_scene.render(scene, rng), rig_scene.truth(scene)
 
 
+def captured(image, index, fps):
+    """The image as the right eye camera would deliver it."""
+    height, width = image.shape
+    stamp = Timestamp(1_000_000_000 + index * 1_000_000_000 // fps, 7, ClockDomain.REPLAY, True)
+    metadata = FrameMetadata(1, index + 1, 1, width, height, PixelFormat.BGR24, Orientation.IDENTITY,
+                             CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
+    return CapturedFrame(bgr(image), metadata, width * 3, 0)
+
+
+def eye_tracker(sdk, detector):
+    return PupilTracker(sdk, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
+                        detector=make_detector(detector, sdk))
+
+
 def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_crop=False, tolerance=None):
     api = open_sdk(library)
     builds = {detector: (api, detector) for detector in detectors}
@@ -77,9 +91,7 @@ def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_c
     for name in names:
         trackers = {}
         for detector_name, (sdk, detector) in builds.items():
-            trackers[detector_name] = PupilTracker(
-                sdk, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
-                detector=make_detector(detector, sdk))
+            trackers[detector_name] = eye_tracker(sdk, detector)
             results[name, detector_name] = dict(correct=0, wrong=0, missed=0, present=0,
                                                false_positive=0, ms=[], errors=[], recovery_ms=[])
         was_present = None
@@ -89,11 +101,7 @@ def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_c
                 image = image[120:360, 160:480]
                 truth = replace(truth, x=truth.x - 160, y=truth.y - 120,
                                 present=truth.present and 160 <= truth.x < 480 and 120 <= truth.y < 360)
-            height, width = image.shape
-            stamp = Timestamp(1_000_000_000 + index * 1_000_000_000 // fps, 7, ClockDomain.REPLAY, True)
-            metadata = FrameMetadata(1, index + 1, 1, width, height, PixelFormat.BGR24, Orientation.IDENTITY,
-                                     CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
-            frame = CapturedFrame(bgr(image), metadata, width * 3, 0)
+            frame = captured(image, index, fps)
             if truth.present and was_present is False:
                 reopened = index
                 for detector_name in trackers:
@@ -104,7 +112,7 @@ def run(library, detectors, names, count, seed, fps=30, *, baseline=None, fast_c
                 tracker = trackers[detector_name]
                 row = results[name, detector_name]
                 start = time.perf_counter()
-                feature = tracker.process(frame, stamp).feature
+                feature = tracker.process(frame, frame.metadata.received_time).feature
                 row["ms"].append((time.perf_counter() - start) * 1000)
                 row["present"] += truth.present
                 if not feature.valid:
