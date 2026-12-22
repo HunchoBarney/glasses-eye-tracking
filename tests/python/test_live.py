@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
+from eyetrack_sdk.desktop_dot import DesktopDot
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import Fault, FaultCode, FaultError
 from eyetrack_sdk.experimental import EyeFeature
@@ -1068,13 +1069,13 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.gaze((1.05, 0.5))
         self.gaze((1.05, 0.5))
         arguments = self.dot_marker.present.call_args
-        self.assertEqual(arguments[0][0][0], -1 - AppController.EDGE_INSET)
+        self.assertEqual(arguments[0][0][0], -1 - DesktopDot.EDGE_INSET)
         self.assertIsNone(arguments[1]["edge"])
         for _ in range(10):
             self.gaze((1.05, 0.5))
         arguments = self.dot_marker.present.call_args
         self.assertAlmostEqual(arguments[1]["edge"], 0.0)
-        self.assertEqual(arguments[1]["opacity"], AppController.OFFSCREEN_OPACITY)
+        self.assertEqual(arguments[1]["opacity"], DesktopDot.OFFSCREEN_OPACITY)
         self.assertTrue(self.dot()["edge"])
         self.gaze((0.5, 0.5))
         self.gaze((0.5, 0.5))

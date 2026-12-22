@@ -245,10 +245,10 @@ class TrayAppSimulationTests(unittest.TestCase):
                 previous = sequence
                 self.assertTrue(pump(lambda: sequence >= previous+3, 1))
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .5) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
             self.world.gaze_override = (.65 - 60/620, .5)
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .65) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
             self.assertIsNone(shell.pointer_actions.jump())
             self.assertIsNone(shell.pointer_actions.adjust())
