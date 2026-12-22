@@ -123,6 +123,23 @@ The engine is the part of the Python package without windows. Each part has one 
 
 One lock guards everything the threads share. [shared_tracking.py](bindings/python/eyetrack_sdk/shared_tracking.py) lists what that is and who may change it. Nothing may wait for a disk, a camera or a window while holding it, because the eyes would not be followed meanwhile.
 
+## Who does what in the tray app
+
+The tray app is everything in `shell/`, plus the steps of setup and the words of the tray. The windows read what `AppController` publishes, which [app_state.py](bindings/python/eyetrack_sdk/app_state.py) describes.
+
+| Part | Job |
+|---|---|
+| `TrayApp` | Puts the parts together, ticks them, runs the commands and opens the windows |
+| `SetupFlow` | Decides which step of setup comes next. It knows no windows |
+| `SetupHost` | What setup may ask of the app: cameras, eye sides, pictures and the dots |
+| `SetupWindow`, `SettingsWindow` | Turn the pages. Each page is a class of its own |
+| `tray_status` | Turns the situation into one message and at most one fix |
+| `Wearers` | Who is selected, and the person being added until their fit passes |
+| `Cameras`, `CameraMode` | The saved pair and its sessions, and the way back to the mode a fit was made in |
+| `Preferences`, `Shortcuts` | Put a changed setting to work at once |
+| `ScreenFit` (in `shell/`), `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
+| `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
+
 ## What is not proven
 
 - Accuracy on a real wearer has not been measured. Simulation shows how the software behaves, not how well it sees.
