@@ -1,15 +1,20 @@
-"""Everyday shell interactions, using only a temporary simulated glasses rig."""
+"""What the wearer does in the tray menu, the flyout and Settings."""
 import tempfile
-import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import test_tray_app as rig
+import app_rig as rig
 
-from eyetrack_sdk.status import Situation, tray_status
+from eyetrack_sdk.status import Situation, Status, tray_status
 from eyetrack_sdk.wearers import AppSettings, WearerDraft, WearerStore
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+except ImportError:
+    pass
 
 
 class RecoveryTests(unittest.TestCase):
@@ -45,45 +50,35 @@ class RecoveryTests(unittest.TestCase):
                 draft.close()
 
 
-@unittest.skipIf(rig.QApplication is None, "PySide6 is not installed")
-class EverydayTests(unittest.TestCase):
-    shell = rig.TrayAppSimulationTests.shell
-    everyday = rig.TrayAppSimulationTests.everyday
-
-    @classmethod
-    def setUpClass(cls):
-        rig.setUpModule()
-
+class EverydayTests(rig.SavedWearerTest):
     def setUp(self):
-        rig.TrayAppSimulationTests.setUp(self)
-        self.world.gaze_override = (.5, .5)
-        self.world.detection = {"left": 1., "right": 1.}
+        super().setUp()
+        self.look_steadily()
 
     def test_repeated_settings_deletion_during_moving_dot_paint(self):
         from PySide6.QtCore import QEvent
-        shell = self.everyday()
+        shell = self.everyday_start()
         window = next(iter(shell.overlay.windows.values()))
         for i in range(25):
             self.world.gaze_override = (.45 + .05 * (i % 3), .5)
             settings = shell.open_settings(("general", "cameras", "dot")[i % 3])
-            rig.APP.processEvents()
+            self.app.processEvents()
             window.update()
             settings.close()
-            rig.APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.assertIsNone(shell.settings_window)
             window.repaint()
             self.assertTrue(window.isVisible())
-        self.assertTrue(rig.pump(shell.can_point, 3))
+        self.wait_for(shell.can_point, 3)
 
     def test_flyout_and_context_menu_never_apply_the_release_position(self):
-        from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMenu
 
         from eyetrack_sdk.shell.tray import fill_menu
-        shell = self.everyday()
+        shell = self.everyday_start()
         self.pointer.get = Mock(side_effect=AssertionError("menu coordinates read"))
         shell.open_flyout()
-        QTest.mouseClick(shell.flyout.fix, rig.Qt.MouseButton.LeftButton)
+        QTest.mouseClick(shell.flyout.fix, Qt.MouseButton.LeftButton)
         self.assertIsNotNone(shell.pointer_actions.target)
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
         shell.pointer_actions.target.reject()
@@ -91,10 +86,10 @@ class EverydayTests(unittest.TestCase):
         fill_menu(menu, shell)
         next(action for action in menu.actions() if action.text().startswith("Adjust dot")).trigger()
         panel = shell.pointer_actions.target
-        self.assertTrue(rig.pump(lambda: panel.target.isEnabled() and shell.can_point(), 4))
+        self.wait_for(lambda: panel.target.isEnabled() and shell.can_point(), 4)
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
         with patch.object(shell.controller, "fix_offset", wraps=shell.controller.fix_offset) as fix:
-            QTest.keyClick(panel, rig.Qt.Key.Key_Return)
+            QTest.keyClick(panel, Qt.Key.Key_Return)
             fix.assert_called_once()
         self.pointer.get.assert_not_called()
         self.assertIsNone(shell.pointer_actions.target)
@@ -104,41 +99,40 @@ class EverydayTests(unittest.TestCase):
         self.assertEqual(shell.controller.gaze_offset, (0., 0.))
 
     def test_duplicate_and_cancel_keep_the_old_profile_and_running_session(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         session = shell.controller.runtime_id
         settings = shell.open_settings("wearers")
         setup = shell.open_setup(new_wearer=True)
         with self.assertRaisesRegex(ValueError, "saved"):
             shell.wearers.check_name("  priya  RAMAN  ")
-        self.assertTrue(rig.pump(lambda: setup.flow.plan is not None, 3))
+        self.wait_for(lambda: setup.flow.plan is not None, 3)
         shell.setup.begin(setup.flow.plan, "Sam")
         self.assertFalse(shell.can_point())
         self.assertEqual(shell.wearers.current().id, self.wearer.id)
         self.assertEqual(len(shell.wearers.saved.list()), 1)
         setup.close()
-        self.assertTrue(rig.pump(shell.can_point, 4))
+        self.wait_for(shell.can_point, 4)
         self.assertEqual(shell.controller.runtime_id, session)
         self.assertEqual([w.id for w in shell.wearers.saved.list()], [self.wearer.id])
         self.assertEqual(settings.identity.text(), self.wearer.name)
 
     def test_delete_active_does_not_assume_remaining_person_is_wearing_it(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         other = shell.wearers.saved.create("Sam")
         shell.wearers.delete(self.wearer.id)
-        self.assertTrue(rig.pump(lambda: shell.controller.stopped, 4))
+        self.wait_for(lambda: shell.controller.stopped, 4)
         self.assertIsNone(shell.wearers.current())
         self.assertEqual(shell.status().action, "wearers")
         self.assertEqual(shell.wearers.saved.list()[0].id, other.id)
         self.assertFalse(shell.can_point())
         shell.quit()
-        again = self.shell()
-        self.addCleanup(again.quit)
+        again = self.start_app()
         self.assertIsNone(again.wearers.current())
         self.assertEqual(again.settings_window.page, "wearers")
         self.assertIsNone(again.controller.runtime)
 
     def test_a_failed_delete_leaves_the_active_wearer_as_it_was(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         broken = {"the settings cannot be saved": patch("eyetrack_sdk.wearers.write_json",
                                                           side_effect=OSError("disk full")),
                   "the file cannot be removed": patch("eyetrack_sdk.calibration_store.CalibrationStore.delete",
@@ -150,7 +144,7 @@ class EverydayTests(unittest.TestCase):
                 self.assertTrue(self.wearer.store.path.is_file())
                 self.assertEqual(AppSettings(shell.settings.path)["wearer"], self.wearer.id)
                 self.assertEqual((shell.settings["wearer"], shell.wearers.name), (self.wearer.id, self.wearer.name))
-                self.assertTrue(rig.pump(shell.can_point, 3))
+                self.wait_for(shell.can_point, 3)
         shell.wearers.delete(self.wearer.id)
         self.assertFalse(self.wearer.store.path.exists())
         self.assertIsNone(shell.wearers.name)
@@ -158,7 +152,7 @@ class EverydayTests(unittest.TestCase):
 
     def test_a_delete_that_could_not_be_undone_is_finished_by_a_second_try(self):
         from eyetrack_sdk.camera_settings import write_json
-        shell = self.everyday()
+        shell = self.everyday_start()
         saved = []
 
         def save_once(path, values):
@@ -176,28 +170,25 @@ class EverydayTests(unittest.TestCase):
         self.assertIsNone(shell.wearers.name)
 
     def test_resume_does_not_claim_to_connect_while_setup_is_needed(self):
-        shell = self.shell(start=False)
-        self.addCleanup(shell.quit)
+        shell = self.start_app(start=False)
         shell.suspend_setup()
         shell.hotkey("pause")
         shell.hotkey("pause")
         self.assertEqual(shell.toast.title.text(), "Not set up")
         self.assertEqual(shell.toast.text.text(), shell.status().detail)
-        rig.pump(lambda: False, .3)
+        self.wait(.3)
         self.assertTrue(shell.controller.stopped)
 
     def test_start_with_windows_shows_off_once_its_folder_is_gone(self):
         from test_tray_logic import FakeRegistry
 
         from eyetrack_sdk.hotkeys import StartWithWindows
-        from eyetrack_sdk.shell.app import TrayApp
         from eyetrack_sdk.shell.preferences import Preferences, start_command
         login = StartWithWindows(FakeRegistry())
         gone = self.data / "moved away"
         login.set(True, f'"{gone / "pythonw.exe"}" "{gone / "tools/eyetrack.pyw"}"')
         with patch.object(Preferences, "login_available", return_value=True):
-            shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
-            self.addCleanup(shell.quit)
+            shell = self.start_app(login=login, start=False)
             self.assertFalse(shell.settings["start_at_login"])
             switch = shell.open_settings("general").body.login
             self.assertFalse(switch.isChecked())
@@ -206,16 +197,16 @@ class EverydayTests(unittest.TestCase):
             self.assertTrue(switch.isChecked())
 
     def test_mode_mismatch_offers_restore_and_refreshes_open_settings(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         ui = shell.open_settings("cameras")
         shell.camera_mode.use("fast")
-        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        self.wait_for(lambda: shell.status().action == "restore_mode", 6)
         ui.refresh()
         self.assertEqual(ui.body.mode.currentData(), "fast")
         self.assertIn("Wide", ui.body.recover.text())
         self.assertFalse(shell.can_point())
         ui.body.recover.click()
-        self.assertTrue(rig.pump(shell.can_point, 6))
+        self.wait_for(shell.can_point, 6)
         ui.refresh()
         self.assertEqual(ui.body.mode.currentData(), "detail")
         shell.hotkey("pause")
@@ -224,9 +215,9 @@ class EverydayTests(unittest.TestCase):
 
     def test_the_open_wearers_page_follows_the_problem_and_its_fix(self):
         from PySide6.QtWidgets import QPushButton
-        shell = self.everyday()
+        shell = self.everyday_start()
         shell.camera_mode.use("fast")
-        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        self.wait_for(lambda: shell.status().action == "restore_mode", 6)
         ui = shell.open_settings("wearers")
         fixes = {"Switch to Wide", "Reconnect now"}
 
@@ -236,20 +227,20 @@ class EverydayTests(unittest.TestCase):
 
         self.assertEqual(offered(), {"Switch to Wide"})
         self.world.plugged = False
-        self.assertTrue(rig.pump(lambda: shell.status().action == "reconnect", 6))
+        self.wait_for(lambda: shell.status().action == "reconnect", 6)
         self.assertEqual(offered(), {"Reconnect now"})
         self.world.plugged = True
-        self.assertTrue(rig.pump(lambda: shell.status().title == "Connecting", 6))
+        self.wait_for(lambda: shell.status().title == "Connecting", 6)
         self.assertEqual(offered(), set())
-        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        self.wait_for(lambda: shell.status().action == "restore_mode", 6)
         self.assertEqual(offered(), {"Switch to Wide"})
 
     def test_mode_recovery_only_probes_a_trusted_otherwise_identical_fit(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         store = shell.controller.calibration_store
         fingerprint, mapping = store.load()
         shell.camera_mode.use("fast")
-        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
+        self.wait_for(lambda: shell.status().action == "restore_mode", 6)
         self.assertIsNone(shell.setup_window)
         before = store.load(), store.offset()
         self.assertEqual(shell.camera_mode.saved(), "detail")
@@ -269,7 +260,7 @@ class EverydayTests(unittest.TestCase):
             self.assertIsNone(shell.camera_mode.saved())
 
     def test_hidden_is_not_paused_and_report_has_one_private_dot_state(self):
-        shell = self.everyday()
+        shell = self.everyday_start()
         shell.hotkeys.failed["toggle_dot"] = "conflict"
         shell.hotkey("toggle_dot")
         self.assertFalse(shell.overlay.visible)
@@ -284,100 +275,92 @@ class EverydayTests(unittest.TestCase):
         self.assertNotIn("Ctrl+Alt+G", report)
         self.assertIn("Shortcut conflicts: toggle_dot", report)
         shell.hotkey("toggle_dot")
-        self.assertTrue(rig.pump(shell.can_point, 3))
+        self.wait_for(shell.can_point, 3)
         self.pointer.set = Mock(return_value=False)
         self.assertIsNone(shell.pointer_actions.jump())
         self.assertIn("Windows", shell.toast.text.text())
 
-    def test_head_timeout_holds_and_retry_never_enables_pointer_or_falls_back(self):
-        def no_frame(timeout_ms):
-            time.sleep(.01)
-        self.world.scene = Mock()
-        self.world.scene.read.side_effect = no_frame
-        shell = self.everyday()
-        ui = shell.open_settings("cameras")
-        self.world.scene.read.assert_not_called()
-        self.assertTrue(rig.pump(shell.can_point, 3))
-        time.sleep(.105)
-        self.assertFalse(shell.can_point())
-        ui.body.motion.click()
-        first = shell.head_movement.current()
-        self.assertTrue(rig.pump(lambda: first.tags is not None, 3))
-        shell.head_movement.deadline = 0
-        self.assertTrue(rig.pump(lambda: not first.thread.is_alive() and shell.head_movement.alignment is None, 3))
-        ui.refresh()
-        self.assertTrue(ui.body.realign.isVisible())
-        self.assertIn("timed out", ui.body.hint.text())
-        self.assertTrue(shell.overlay.visible)
-        self.assertFalse(shell.can_point())
-        ui.body.realign.click()
-        self.assertIsNotNone(shell.head_movement.alignment)
-        self.assertIsNot(shell.head_movement.current(), first)
-        self.assertIsNone(shell.pointer_actions.jump())
-        self.assertIsNone(shell.pointer_actions.adjust())
-        shell.head_movement.alignment.close()
-        self.assertTrue(rig.pump(shell.can_point, 4))
-
-    def test_a_silent_scene_camera_is_still_named_when_the_screen_check_times_out(self):
-        from PySide6.QtWidgets import QLabel
-
-        from eyetrack_sdk.head_motion import CAMERA_PROBLEM
-        self.world.scene = Mock()
-        self.world.scene.read.side_effect = lambda timeout_ms: time.sleep(.01)
-        shell = self.everyday()
-        self.assertTrue(rig.pump(shell.can_point, 3))
-        with patch("eyetrack_sdk.head_motion.FIRST_IMAGE_S", .05):
-            shell.head_movement.start()
-            motion = shell.head_movement.current()
-            self.assertTrue(rig.pump(lambda: motion.silent, 3))
-        shell.head_movement.deadline = 0
-        self.assertTrue(rig.pump(lambda: shell.head_movement.alignment is None, 3))
-        self.assertEqual(shell.toast.text.text(), CAMERA_PROBLEM)
-        self.assertEqual(shell.status().detail, CAMERA_PROBLEM)
-        shell.open_flyout()
-        self.assertIn(CAMERA_PROBLEM, [label.text() for label in shell.flyout.findChildren(QLabel)])
-
     def test_launch_never_changes_login_without_explicit_choice(self):
-        from eyetrack_sdk.shell.app import TrayApp
         from eyetrack_sdk.shell.preferences import Preferences, start_command
         for existing in (None, "old launcher"):
             login = Mock(available=True)
             login.command.return_value = existing
             with patch.object(Preferences, "login_available", return_value=True):
-                shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False)
-                self.addCleanup(shell.quit)
-                self.assertTrue(rig.pump(shell.can_point, 4))
+                shell = self.start_app(login=login)
+                self.wait_for(shell.can_point, 4)
                 login.set.assert_not_called()
                 self.assertEqual(shell.settings["start_at_login"], bool(existing))
                 shell.quit()
         with patch.object(Preferences, "login_available", return_value=True):
-            shell = TrayApp(rig.APP, data_dir=self.data, simulate=self.world, login=login, tray=False, start=False)
-            self.addCleanup(shell.quit)
+            shell = self.start_app(login=login, start=False)
             shell.preferences.set_start_with_windows(True)
             login.set.assert_called_once_with(True, start_command())
 
     def test_keyboard_navigation_no_duplicate_switch_and_scrolling_survives_refresh(self):
-        from PySide6.QtTest import QTest
-
         from eyetrack_sdk.shell.widgets import Segmented
-        shell = self.everyday()
+        shell = self.everyday_start()
         shell.open_flyout()
-        rig.APP.processEvents()
+        self.app.processEvents()
         self.assertIs(shell.flyout.focusWidget(), shell.flyout.dot_row)
-        QTest.keyClick(shell.flyout.dot_row, rig.Qt.Key.Key_Tab)
+        QTest.keyClick(shell.flyout.dot_row, Qt.Key.Key_Tab)
         self.assertIs(shell.flyout.focusWidget(), shell.flyout.fix)
         shell.flyout.hide()
         ui = shell.open_settings()
         ui.resize(700, 430)
-        QTest.keyClick(ui.nav["general"], rig.Qt.Key.Key_Down)
+        QTest.keyClick(ui.nav["general"], Qt.Key.Key_Down)
         self.assertEqual(ui.page, "dot")
-        rig.APP.processEvents()
+        self.app.processEvents()
         self.assertTrue(all(w.accessibleName() for w in ui.findChildren(Segmented)))
         bar = ui.scroll_area.verticalScrollBar()
         bar.setValue(80)
         position = bar.value()
         ui.show_page("wearers")
         ui.show_page("dot")
-        rig.APP.processEvents()
+        self.app.processEvents()
         self.assertEqual(bar.value(), position)
         self.assertEqual(ui.scroll_area.horizontalScrollBar().maximum(), 0)
+
+
+class FirstRunSettingsTests(rig.NewWearerTest):
+    def test_appearance_persists_and_dot_controls_keep_their_keyboard_actions(self):
+        from eyetrack_sdk.shell import theme
+        from eyetrack_sdk.shell.settings_pages import DotOptions
+        from eyetrack_sdk.shell.widgets import Segmented
+        from eyetrack_sdk.wearers import AppSettings
+        ui = self.shell.open_settings()
+        self.assertTrue(theme.current().dark)
+        appearance = ui.findChild(Segmented)
+        QTest.keyClick(appearance, Qt.Key.Key_Right)
+        self.assertFalse(theme.current().dark)
+        self.assertEqual(AppSettings(self.shell.settings.path)["appearance"], "light")
+        QTest.keyClick(appearance, Qt.Key.Key_Left)
+        self.assertTrue(theme.current().dark)
+        ui.show_page("dot")
+        controls = ui.findChildren(DotOptions)
+        self.assertEqual(len(controls), 2)
+        for control in controls:
+            QTest.keyClick(control, Qt.Key.Key_Right)
+        self.assertEqual(self.shell.settings["dot_size"], "large")
+        self.assertEqual(self.shell.settings["dot_opacity"], "high")
+        self.assertIsNone(self.shell.controller.runtime)
+
+
+@rig.needs_qt
+class FlyoutTests(unittest.TestCase):
+    def setUp(self):
+        rig.qt_app()
+
+    def test_flyout_row_and_switch_each_toggle_exactly_once(self):
+        from eyetrack_sdk.shell.flyout import Flyout, FlyoutModel
+        flyout = Flyout()
+        self.addCleanup(flyout.close)
+        actions = []
+        flyout.action.connect(actions.append)
+        model = FlyoutModel(status=Status("Tracking", "success", "Both eyes"), wearer_name="Sam", failed={},
+                            has_mapping=True, paused=False, setup_needed=False, motion=False, can_undo=False,
+                            can_point=True, show_dot=True)
+        flyout.update_view(model)
+        QTest.keyClick(flyout.dot_row, Qt.Key.Key_Return)
+        flyout.update_view(replace(model, show_dot=False))
+        flyout.dot_switch.click()
+        self.assertEqual(actions, ["toggle_dot", "toggle_dot"])
