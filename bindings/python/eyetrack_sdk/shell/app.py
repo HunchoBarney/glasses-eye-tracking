@@ -21,11 +21,8 @@ import time
 
 PROCESS_START_NS = time.monotonic_ns()
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
-
+# The engine comes before PySide6, which reads the source of every module imported after it.
+# Python then keeps that text in memory for as long as the app runs.
 from .. import Feature, Sdk, load_camera_profile
 from ..app_controller import AppController, CommandError
 from ..calibration_store import app_data_dir
@@ -40,6 +37,12 @@ from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import tray_status
 from ..wearers import AppSettings, WearerDraft, WearerStore
+
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
+
 from . import theme
 from .flyout import Flyout, FlyoutModel, Toast
 from .head_movement import HeadMovement
