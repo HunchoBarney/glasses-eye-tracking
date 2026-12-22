@@ -6,8 +6,9 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status, _ImageView
+from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status
 from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
+from eyetrack_sdk.native import ImageView
 
 
 class ExperimentalFeatureTests(unittest.TestCase):
@@ -24,10 +25,10 @@ class ExperimentalFeatureTests(unittest.TestCase):
 
     def test_immutable_frames_are_borrowed_and_writable_views_are_snapshotted(self):
         pixels = bytes(range(256))
-        view = _ImageView.from_pixels(pixels, 16, 16, 16, PixelFormat.GRAY8)
+        view = ImageView.from_pixels(pixels, 16, 16, 16, PixelFormat.GRAY8)
         self.assertEqual(ct.cast(view.data, ct.c_void_p).value, ct.cast(pixels, ct.c_void_p).value)
         writable = bytearray(pixels)
-        view = _ImageView.from_pixels(memoryview(writable).cast("H"), 16, 16, 16, PixelFormat.GRAY8)
+        view = ImageView.from_pixels(memoryview(writable).cast("H"), 16, 16, 16, PixelFormat.GRAY8)
         writable[5] = 0
         self.assertEqual(view.data_size, 256)
         self.assertEqual(view.data[5], 5)
@@ -327,7 +328,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
         pixels = (ct.c_uint8 * (120 * 80))(*([195] * (120 * 80)))
         feature = _Feature.from_buffer(pixels)
         feature.struct_size = ct.sizeof(_Feature)
-        source = _ImageView(ct.sizeof(_ImageView), pixels, len(pixels), 120, 80, 120, PixelFormat.GRAY8)
+        source = ImageView(ct.sizeof(ImageView), pixels, len(pixels), 120, 80, 120, PixelFormat.GRAY8)
         region = _Roi(ct.sizeof(_Roi), 0, 0, 120, 80)
         before = bytes(pixels)
         status = self.sdk._native.et_detect_eye_feature(
@@ -336,7 +337,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
         self.assertEqual(bytes(pixels), before)
 
     def test_a_source_of_another_size_is_rejected_before_its_fields_are_used(self):
-        source = _ImageView.from_pixels(bytes(16 * 16), 16, 16, 16, PixelFormat.GRAY8)
+        source = ImageView.from_pixels(bytes(16 * 16), 16, 16, 16, PixelFormat.GRAY8)
         source.struct_size = ct.sizeof(ct.c_uint32)
         region = _Roi(ct.sizeof(_Roi), 0, 0, 16, 16)
         feature = _Feature()
