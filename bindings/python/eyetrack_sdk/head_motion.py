@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
-from . import CameraConfig, Orientation, SdkError
+from . import CameraConfig, Orientation, SdkError, Status
 from .capture import CameraCapture, CapturedFrame
 from .desktop import Display, display_normalized, display_pixel, virtual_normalized, virtual_pixel
 from .onboarding import excluded
@@ -36,9 +36,10 @@ Prediction = tuple[Point, Timestamp, float]  # Where one eye looks, when it was 
 CAMERA_PROBLEM = "Scene camera unavailable. Check the 720p rig camera and try again."
 INTERNAL_PROBLEM = "Head movement stopped unexpectedly. Try again or use eyes only."
 
-# et_status 1-7 and 10 (sdk.h): we called the SDK wrongly, or it broke. Any
-# other failed status comes from the camera or its driver.
-INTERNAL_STATUSES = frozenset((1, 2, 3, 4, 5, 6, 7, 10))
+# We called the SDK wrongly, or it broke. Any other failed status comes from the camera or its driver.
+INTERNAL_STATUSES = frozenset((
+    Status.INVALID_ARGUMENT, Status.BUFFER_TOO_SMALL, Status.UNSUPPORTED_ORIENTATION, Status.UNSUPPORTED_PIXEL_FORMAT,
+    Status.OVERLAPPING_BUFFERS, Status.INVALID_SAMPLE, Status.OUT_OF_MEMORY, Status.INTERNAL_ERROR))
 
 # USB vendor and product of the rig's two camera models. Both eyes use one, the scene camera the other.
 RIG_CAMERA_MODELS = {"0c456366", "32e49230"}
