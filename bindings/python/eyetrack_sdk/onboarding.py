@@ -13,8 +13,8 @@ import math
 from pathlib import Path
 
 from . import Orientation
-from .app_controller import _Steady
-from .camera_settings import _atomic_json, excluded
+from .camera_settings import excluded, write_json
+from .steady import Steady
 
 EYE_ROLES = ("right_eye", "left_eye")
 SIDES = {"right_eye": "right", "left_eye": "left"}
@@ -140,7 +140,7 @@ def write_profile(path, plan, platform="windows", saved=None):
         cameras.append(entry)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_json(path, {"schema_version": 3, "platform": platform, "cameras": cameras})
+    write_json(path, {"schema_version": 3, "platform": platform, "cameras": cameras})
 
 
 class WinkMatcher:
@@ -213,7 +213,7 @@ class EyeFit:
     def __init__(self, role):
         self.role, self.side = role, SIDES[role]
         self.samples = deque()
-        self.good = _Steady()
+        self.good = Steady()
         self.label = None
         self._candidate = self._candidate_since = None
         self.hits = [0] * SECTORS
@@ -430,6 +430,10 @@ class SetupFlow:
         self.screen_phase, self.return_to = "intro", None
         self.plan, self._polled_ns = plan, None
         self.error = "The camera connections changed. Start to check the new pair."
+
+    def rescan(self):
+        """Look for the cameras again on the next tick."""
+        self.plan = self._polled_ns = None
 
     def reset_camera_evidence(self, *, restarting_swap=False):
         self.matcher.reset()

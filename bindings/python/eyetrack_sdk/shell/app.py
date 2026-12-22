@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import ctypes as ct
 import getpass
 import json
 import logging
@@ -23,7 +22,7 @@ import time
 PROCESS_START_NS = time.monotonic_ns()
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPointF, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
@@ -40,13 +39,13 @@ from ..onboarding import EYE_ROLES, plan_cameras, write_profile
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import tray_status
-from ..tracking import CalibrationSession
 from ..wearers import AppSettings, WearerDraft, WearerStore
 from . import theme
 from .flyout import Flyout, Toast
-from .overlay import AlignScreen, DotOverlay, OffsetTarget, ScreenFitStage, physical_rect
+from .overlay import AlignScreen, DotOverlay, ScreenFitStage, physical_rect
+from .pointer import PhysicalPointer, PointerActions
 from .settings_window import SettingsWindow
-from .setup_window import SetupWindow
+from .setup_window import CAMERAS_STOPPED, SetupWindow
 from .widgets import app_image, draw_icon
 
 logger = logging.getLogger(__name__)
@@ -74,34 +73,6 @@ class _Idle:
 
     def after_idle(self, function):
         QTimer.singleShot(0, function)
-
-
-class _Pointer:
-    """Physical mouse pointer position (per-monitor DPI aware under Qt)."""
-
-    def __init__(self):
-        self.user32 = None
-        if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
-            from ctypes import wintypes as wt
-            self.user32 = ct.WinDLL("user32", use_last_error=True)
-            self.user32.GetCursorPos.argtypes = [ct.POINTER(wt.POINT)]
-            self.user32.SetCursorPos.argtypes = [ct.c_int, ct.c_int]
-            self._point = wt.POINT
-
-    def get(self):
-        if self.user32 is not None:
-            point = self._point()
-            if self.user32.GetCursorPos(ct.byref(point)):
-                return (point.x, point.y)
-            raise OSError("Windows could not locate the pointer. Try Adjust dot from the tray.")
-        position = QCursor.pos()
-        return (position.x(), position.y())
-
-    def set(self, point):
-        if self.user32 is not None:
-            return bool(self.user32.SetCursorPos(int(round(point[0])), int(round(point[1]))))
-        QCursor.setPos(int(round(point[0])), int(round(point[1])))
-        return True
 
 
 class _HotkeyFilter(QAbstractNativeEventFilter):
@@ -175,18 +146,17 @@ class TrayApp(QObject):
         if pointer is None and self.sim is not None:
             from ..sim import SimPointer
             pointer = SimPointer()
-        self.pointer = _Pointer() if pointer is None else pointer
+        self.pointer_actions = PointerActions(self, PhysicalPointer() if pointer is None else pointer)
         self.hotkeys = hotkeys or GlobalHotkeys()
         self.login = login or StartWithWindows()
         if not self.settings["login_applied"]:
             self.settings.values["start_at_login"] = self.start_at_login()
         self.paused = False
-        self._adding_wearer = False
-        self._draft = None
+        self.adding_wearer = False
+        self.draft = None
         self._setup_suspended = False
         self.setup_window = self.settings_window = None
         self.alignment = None
-        self.offset_target = self._offset_undo = None
         self.toast = Toast()
         self.toast.action.connect(self.do)
         self.flyout = Flyout()
@@ -342,8 +312,7 @@ class TrayApp(QObject):
                                feature_log=feature_log, detector=self.detector)
 
     def _start_cameras(self):
-        if (self.paused or self.setup_needed or self.controller.runtime is not None or
-                self.controller._closing_worker is not None):
+        if self.paused or self.setup_needed or not self.controller.stopped:
             return
         try:
             self.controller.start()
@@ -401,7 +370,7 @@ class TrayApp(QObject):
             elif not self.controller.fit_suspect:
                 fix = self.menu.addAction("Adjust dot…", lambda: self.do("fix_offset"))
                 fix.setEnabled(self.can_point())
-                if self.can_undo_offset():
+                if self.pointer_actions.can_undo():
                     self.menu.addAction("Undo adjustment", lambda: self.do("undo_offset"))
                 self.menu.addAction("Head movement preview…", lambda: self.do("motion"))
         if not self.setup_needed and not self.paused:
@@ -433,10 +402,10 @@ class TrayApp(QObject):
 
     def flyout_model(self):
         return {"status": self.status(),
-                "wearer_name": self._draft.wearer.name if self._draft else self.selected_name,
+                "wearer_name": self.draft.wearer.name if self.draft else self.selected_name,
                 "has_mapping": self.has_mapping(),
                 "motion": bool(self.head_motion()),
-                "can_undo": self.can_undo_offset(),
+                "can_undo": self.pointer_actions.can_undo(),
                 "can_point": self.can_point(), "failed": self.hotkey_failures(),
                 "paused": self.paused, "show_dot": self.settings["show_dot"],
                 "setup_needed": self.setup_needed}
@@ -452,9 +421,9 @@ class TrayApp(QObject):
         if action not in ("toggle_dot",):
             self.flyout.hide()
         if action == "fix_offset":
-            self.adjust_dot()
+            self.pointer_actions.choose_target()
         elif action == "undo_offset":
-            self.undo_offset()
+            self.pointer_actions.undo()
         elif action in ("toggle_dot", "jump_pointer"):
             self.hotkey(action)
         elif (action == "resume" and self.paused) or (action == "pause" and not self.paused):
@@ -504,114 +473,36 @@ class TrayApp(QObject):
         elif action == "pause":
             self.paused = not self.paused
             if self.paused:
-                if self.offset_target:
-                    self.offset_target.reject()
+                self.pointer_actions.close_target()
                 self.stop_motion()
                 self.controller.stop()
                 self.notify("Tracking paused", "Closing the cameras. Resume from the tray.", seconds=2.5)
             else:
-                if self.controller._closing_worker is not None and not self.setup_needed:
+                if self.controller.connection_state == "stopping" and not self.setup_needed:
                     self.controller.stop(restart=True)
                 else:
                     self._start_cameras()
                 self.notify("Connecting to the glasses", seconds=2.0)
         elif action == "fix_offset":
-            self.fix_offset()
+            self.pointer_actions.adjust()
         elif action == "jump_pointer":
-            self.jump_pointer()
+            self.pointer_actions.jump()
         self._status = None
 
-    def _fit_key(self):
-        runtime = self.controller.runtime
-        if runtime is not None:
-            with runtime.lock:
-                return self.controller.runtime_id, self.controller.calibration_store, runtime.session.calibration_id
-
-    def _pointer_problem(self):
+    def pointer_problem(self):
         if self.head_motion():
             return "Use eyes only to enable pointer actions."
         if not self.settings["show_dot"]:
             return "Show the gaze dot to enable pointer actions."
-        if self._draft:
+        if self.draft:
             return "Finish setting up this wearer first."
         status = tray_status(self.status_context(time.monotonic_ns()))
         return status["detail"] if status["action"] else "Look steadily at the screen and try again."
 
-    def adjust_dot(self):
-        if not self.can_point():
-            self.notify("Dot unchanged", self._pointer_problem(), kind="warning")
-            return
-        if self.offset_target is None:
-            key = self._fit_key()
-            panel = self.offset_target = OffsetTarget()
-            panel.chosen.connect(lambda point: self.fix_offset(point) if self._fit_key() == key else
-                                 self.notify("Dot unchanged", "Your setup changed. Try again.", kind="warning"))
-            panel.finished.connect(lambda _: setattr(self, "offset_target", None))
-            panel.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.offset_target.show()
-        self.offset_target.raise_()
-        self.offset_target.activateWindow()
-
-    def fix_offset(self, target=None):
-        if not self.can_point():
-            self.notify("Dot unchanged", self._pointer_problem(), kind="warning")
-            return None
-        old = tuple(self.controller.gaze_offset)
-        try:
-            offset = self.controller.fix_offset(self.pointer.get() if target is None else target)
-        except (CommandError, OSError) as error:
-            self.notify("Dot unchanged", str(error), kind="warning")
-            return None
-        self._offset_undo = self._fit_key(), old, offset
-        self._save_offset(offset, "Dot adjusted", (("undo_offset", "Undo"),))
-        return offset
-
-    def _save_offset(self, offset, title, actions=()):
-        store = self.controller.calibration_store
-        saved = store.load() if store else None
-        try:
-            if not saved or saved[1].get("calibration_id") != self._fit_key()[2]:
-                raise OSError("No matching saved fit")
-            store.save_offset(offset)
-        except OSError:
-            logger.warning("Could not save the dot adjustment", exc_info=True)
-            self.notify(title, "Only for now. Could not save this change.", kind="warning", actions=actions)
-            return
-        self.notify(title, "Saved for this wearer.", kind="success", actions=actions, seconds=8 if actions else 3)
-
-    def can_undo_offset(self):
-        return bool(self._offset_undo and self._offset_undo[0] == self._fit_key()
-                    and self.controller.gaze_offset == self._offset_undo[2] and not self.head_motion()
-                    and self.has_mapping())
-
-    def undo_offset(self):
-        if not self.can_undo_offset():
-            self.notify("Cannot undo", "Your setup changed.", kind="warning")
-            return
-        _, old, _ = self._offset_undo
-        self._offset_undo = None
-        self.controller.gaze_offset = old
-        self.controller._last_dot = self.controller._dot_sequence = None
-        self.controller.dot_presenter.reset()
-        self._save_offset(old, "Adjustment undone")
-
-    def jump_pointer(self):
-        if not self.settings["jump_pointer"]:
-            self.notify("Jump pointer is off", "Turn it on in Settings, Shortcuts", seconds=2.5)
-            return None
-        target = self.controller.gaze_pixel() if self.can_point() else None
-        if target is None:
-            self.notify("Pointer not moved", self._pointer_problem(), kind="warning", seconds=2.5)
-            return None
-        if not self.pointer.set(target):
-            self.notify("Pointer not moved", "Windows could not move the pointer.", kind="warning")
-            return None
-        return target
-
     def _restart_cameras(self):
         if self.paused or self.camera_settings is None:
             return
-        if self.controller.runtime is None and self.controller._closing_worker is None:
+        if self.controller.stopped:
             self._start_cameras()
         else:
             try:
@@ -625,7 +516,7 @@ class TrayApp(QObject):
         self._discovery.shutdown(wait=True, cancel_futures=True)
         self.hotkeys.unregister_all()
         self.stage.close()
-        for window in (self.setup_window, self.settings_window, self.offset_target):
+        for window in (self.setup_window, self.settings_window, self.pointer_actions.target):
             if window is not None:
                 window.close()
         self.controller.close()
@@ -653,34 +544,34 @@ class TrayApp(QObject):
     def _begin_wearer(self, name):
         name = self.wearer_name(name)
         current = self.current_wearer()
-        if self._adding_wearer or (current and not self.wearers.find(name)):
-            if self._draft is None:
+        if self.adding_wearer or (current and not self.wearers.find(name)):
+            if self.draft is None:
                 self._before_add = (self.controller.calibration_store, self.paused, self._setup_suspended)
-            if self._draft is None or self._draft.wearer.name != name:
+            if self.draft is None or self.draft.wearer.name != name:
                 draft = WearerDraft(self.wearers, name)
-                if self._draft:
-                    self._draft.close()
-                self._draft = draft
-            wearer = self._draft.wearer
+                if self.draft:
+                    self.draft.close()
+                self.draft = draft
+            wearer = self.draft.wearer
         else:
-            if self._draft:
-                self._draft.close()
-                self._draft = None
+            if self.draft:
+                self.draft.close()
+                self.draft = None
             wearer = self.wearers.create(name)
             self.settings.set(wearer=wearer.id)
             self.selected_name = wearer.name
             self.wearers.touch(wearer.id)
         if (self.controller.calibration_store is None or self.controller.calibration_store.wearer != wearer.id
-                or self._draft and self.controller.calibration_store is not wearer.store):
+                or self.draft and self.controller.calibration_store is not wearer.store):
             self.controller.use_calibration_store(wearer.store)
         self._status = None
         return wearer
 
     def _end_wearer_setup(self, window):
-        self._adding_wearer = False
-        if self._draft is None:
+        self.adding_wearer = False
+        if self.draft is None:
             return False
-        draft, self._draft = self._draft, None
+        draft, self.draft = self.draft, None
         committed = False
         try:
             if (window.flow.step == "done" and self.controller.calibration_store is draft.wearer.store
@@ -815,32 +706,12 @@ class TrayApp(QObject):
         return self.camera_settings.eye_mode if self.camera_settings else "detail"
 
     def saved_mode(self):
-        """Probe the opposite mode without rebinding the active fit or its correction."""
-        controller = self.controller
-        store, runtime = controller.calibration_store, controller.runtime
-        if (not store or self._draft or not self.assignment_confirmed() or controller.has_mapping
-                or controller.fit_suspect):
-            return None
-        with runtime.lock:
-            if runtime.session.stage != "align" or runtime.session.mapping_suspect:
-                return None
-            candidate = CalibrationSession(runtime.session.api, source_kind=runtime.session.source_kind)
-        other = "fast" if runtime.eye_mode == "detail" else "detail"
-        probe = self.wearers.store(store.wearer)
-        candidates = controller.fit_fingerprints(runtime)
-        saved = probe.select([{**fp, "eye_mode": other} for fp in candidates])
-        if not saved or saved[3]:
-            return None
-        fingerprint, mapping, _, _ = saved
-        if fingerprint.get("eye_mode") != other or mapping.get("world_mode") is not False:
-            return None
-        current = {**fingerprint, "eye_mode": runtime.eye_mode}
-        if controller._matching_display(current, mapping) is not None and candidate.restore(mapping):
-            return other
+        """The other camera mode, when this wearer has a trusted fit for it. A draft has none yet."""
+        return None if self.draft else self.controller.saved_fit_mode()
 
     def _offered_mode(self):
         controller = self.controller
-        if (not self.assignment_confirmed() or self._draft or controller.has_mapping or controller.fit_suspect
+        if (not self.assignment_confirmed() or self.draft or controller.has_mapping or controller.fit_suspect
                 or (controller.state.get("calibration") or {}).get("stage") != "align"):
             self._mode_offer = None
             return None
@@ -880,17 +751,16 @@ class TrayApp(QObject):
     def start_motion(self):
         if self.head_motion():
             return
-        if (self.paused or self.setup_window or self._draft or self.controller.fit_suspect
+        if (self.paused or self.setup_window or self.draft or self.controller.fit_suspect
                 or not self.settings["show_dot"]):
             self.notify("Preview unavailable", "Finish setup, resume tracking and show the dot first.", kind="warning")
             return
-        if self.offset_target:
-            self.offset_target.reject()
+        self.pointer_actions.close_target()
         try:
             if self.controller.connection_state == "connected" and not self.can_point():
                 self.controller.tick()
                 if not self.can_point():
-                    self.notify("Preview not started", self._pointer_problem(), kind="warning")
+                    self.notify("Preview not started", self.pointer_problem(), kind="warning")
                     return
             motion, self._scene_key = self.controller.start_motion()
         except CommandError as error:
@@ -899,34 +769,15 @@ class TrayApp(QObject):
         self._show_alignment(self.controller.runtime, motion)
 
     def realign_motion(self):
-        runtime = self.controller.runtime
-        if (not runtime or self.alignment or self.paused or self.controller.connection_state != "connected"
-                or self.controller.fit_suspect):
+        if self.alignment or self.paused:
             return
-        displays = self.controller.fit_displays
-        with runtime.lock:
-            motion = runtime.session.motion
-            if (motion is None or not runtime.ready or runtime.stop_event.is_set() or not runtime.assignment_confirmed
-                    or runtime.session.mapping_suspect or runtime.session.stage != "live"
-                    or runtime.session.calibration_id != self._scene_key["fit"]
-                    or motion.displays != tuple(displays)):
-                return
-            if motion.error:
-                if motion.thread.is_alive():
-                    self.notify("Camera still closing", "Try again in a moment.", kind="warning")
-                    return
-                from ..head_motion import HeadMotion
-                config = next(item for item in runtime.profile if item.role == "world")
-                motion = HeadMotion(displays, self.controller.gaze_offset)
-                runtime.session.set_motion(motion)
-                runtime.scene_worker = motion
-                motion.start(runtime, config)
-            elif not motion.registering:
-                motion.realign()
-            else:
-                return
-            runtime.dot.clear()
-        self._show_alignment(runtime, motion)
+        try:
+            motion = self.controller.realign_motion()
+        except CommandError:
+            self.notify("Camera still closing", "Try again in a moment.", kind="warning")
+            return
+        if motion:
+            self._show_alignment(self.controller.runtime, motion)
 
     def _show_alignment(self, runtime, motion):
         self.toast.hide()
@@ -1066,8 +917,7 @@ class TrayApp(QObject):
     # Windows -------------------------------------------------------------------
 
     def open_setup(self, mode="setup", new_wearer=False, *, automatic=False):
-        if self.offset_target:
-            self.offset_target.reject()
+        self.pointer_actions.close_target()
         self.stop_motion()
         if self.stage.active:
             self.stage.focus()
@@ -1088,7 +938,7 @@ class TrayApp(QObject):
                 mode = "setup"
         wearer = self.current_wearer()
         name = "" if new_wearer or wearer is None else wearer.name
-        self._adding_wearer = new_wearer
+        self.adding_wearer = new_wearer
         window = SetupWindow(self, mode=mode, name=name, automatic=automatic,
                              saved_fit=bool(wearer and wearer.has_mapping and not new_wearer))
         window.closed.connect(lambda w=window: self._setup_closed(w))
@@ -1184,7 +1034,7 @@ class TrayApp(QObject):
             self._offered_pair = None
             self._pair_missing = False
             return
-        if controller.connection_state not in ("error", "stopped") or controller._closing_worker is not None:
+        if controller.connection_state not in ("error", "stopped"):
             return
         now = time.monotonic()
         if (controller.connection_state == "error" and now >= self._recovery_scan_at and
@@ -1285,7 +1135,7 @@ class TrayApp(QObject):
                 "fault": fault.code if fault else None,
                 "confirmed": getattr(runtime, "assignment_confirmed", True) if runtime else True,
                 "calibrating": stage in ("calibrate", "validate"),
-                "checking_fit": bool(self.setup_window and self.setup_window._checking),
+                "checking_fit": bool(self.setup_window and self.setup_window.checking),
                 "has_mapping": controller.has_mapping,
                 "dot_state": dot_state, "dot_hidden": not self.settings["show_dot"],
                 "motion": self.head_motion() is not None,
@@ -1364,7 +1214,7 @@ class TrayApp(QObject):
         name = self.wearers.clean_name(name)
         existing = self.wearers.find(name)
         current = self.current_wearer()
-        if existing and (self._adding_wearer or current is None or current.id != existing.id):
+        if existing and (self.adding_wearer or current is None or current.id != existing.id):
             raise ValueError("That name is saved. Choose it in Wearers or add a different name.")
         return name
 
@@ -1391,7 +1241,7 @@ class TrayApp(QObject):
             self._open_camera_settings()
         self._setup_suspended = False
         self.paused = False
-        if self.controller.runtime is None and self.controller._closing_worker is None:
+        if self.controller.stopped:
             self._start_cameras()
         elif changed or self.controller.connection_state in ("error", "stopping"):
             self.controller.stop(restart=True)
@@ -1486,7 +1336,7 @@ class TrayApp(QObject):
         return self.controller.fit_suspect
 
     def can_point(self):
-        return (not self.paused and self.settings["show_dot"] and self._draft is None
+        return (not self.paused and self.settings["show_dot"] and self.draft is None
                 and not self.controller.fit_suspect
                 and self.controller.gaze_pixel() is not None)
 
@@ -1508,7 +1358,7 @@ class TrayApp(QObject):
         runtime = self.controller.runtime
         if runtime is None or self.controller.connection_state != "connected":
             self.stage.close()
-            return "failed", "The eye cameras stopped. Start again when they are back."
+            return "failed", CAMERAS_STOPPED
         with runtime.lock:
             stage, message = runtime.session.stage, runtime.session.message
         if stage in ("calibrate", "validate"):

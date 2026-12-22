@@ -288,7 +288,7 @@ class HeadMotion:
         for eye, (point, stamp, quality) in predictions.items():
             match = self._at(stamp, now)
             if match is None:
-                self.problem = "Waiting for synchronized gaze."
+                self.problem = "Hold still while the cameras catch up."
                 self.pending_pair = self.poses[-1][0].value_ns, tuple(row[1] for row in predictions.values())
                 return None
             quad, pose_stamp = match

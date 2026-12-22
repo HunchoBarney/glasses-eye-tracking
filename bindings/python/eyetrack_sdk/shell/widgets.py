@@ -45,7 +45,7 @@ _ICONS = {
 
 
 @lru_cache(maxsize=128)
-def _path(spec):
+def vector_path(spec):
     path = QPainterPath()
     tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", spec)
     index, command, start = 0, None, QPointF()
@@ -127,7 +127,7 @@ def draw_icon(painter, name, rect, color, stroke=1.5):
             _, x, y, r = part
             painter.drawEllipse(QPointF(x, y), r, r)
         else:
-            painter.drawPath(_path(part))
+            painter.drawPath(vector_path(part))
     painter.restore()
 
 
