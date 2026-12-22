@@ -19,13 +19,20 @@ class BuildPlan:
     configuration: str
 
 
-def build_plan(system: str, configuration: str) -> BuildPlan:
+def build_plan(system: str, configuration: str, compiler: str = "auto") -> BuildPlan:
     if configuration not in ("Debug", "Release"):
-        raise ValueError(f"Unsupported build configuration: {configuration}")
+        raise ValueError("Unsupported build configuration")
+    if compiler not in ("auto", "msvc", "clangcl"):
+        raise ValueError("Unsupported compiler selection")
     if system == "Windows":
-        return BuildPlan("windows-msvc", ("-G", "Visual Studio 17 2022", "-A", "x64"), configuration)
-    if system not in ("Darwin", "Linux"):
-        raise ValueError(f"Unsupported operating system: {system}")
+        clang = compiler == "clangcl"
+        return BuildPlan(
+            "windows-clangcl" if clang else "windows-msvc",
+            ("-G", "Visual Studio 17 2022", "-A", "x64") + (("-T", "ClangCL") if clang else ()),
+            configuration,
+        )
+    if system not in ("Darwin", "Linux") or compiler != "auto":
+        raise ValueError("This compiler/platform combination is not supported")
     return BuildPlan(f"posix-{configuration.lower()}", ("-G", "Unix Makefiles"), configuration)
 
 
@@ -91,10 +98,11 @@ def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("Debug", "Release"), default="Release")
+    parser.add_argument("--compiler", choices=("auto", "msvc", "clangcl"), default="auto")
     args = parser.parse_args()
     system = platform.system()
     try:
-        plan = build_plan(system, args.configuration)
+        plan = build_plan(system, args.configuration, args.compiler)
         check_dependencies(system)
         cmake = discover_cmake(system)
         print(f"Verification host: {system} {platform.machine()}, Python {platform.python_version()}", flush=True)

@@ -21,10 +21,17 @@
       }
     },
     {
+      "name": "windows-clangcl",
+      "inherits": "windows-msvc",
+      "toolset": "ClangCL"
+    },
+    {
       "name": "posix",
-      "hidden": true,
       "inherits": "base",
       "generator": "Unix Makefiles",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      },
       "condition": {
         "type": "notEquals",
         "lhs": "${hostSystemName}",
@@ -33,10 +40,7 @@
     },
     {
       "name": "posix-debug",
-      "inherits": "posix",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+      "inherits": "posix"
     },
     {
       "name": "posix-release",
@@ -44,6 +48,44 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-debug",
+      "configurePreset": "windows-msvc",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "posix",
+      "configurePreset": "posix"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-debug",
+      "configurePreset": "windows-msvc",
+      "configuration": "Debug",
+      "output": {"outputOnFailure": true},
+      "execution": {"noTestsAction": "error"}
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release",
+      "output": {"outputOnFailure": true},
+      "execution": {"noTestsAction": "error"}
+    },
+    {
+      "name": "posix",
+      "configurePreset": "posix",
+      "output": {"outputOnFailure": true},
+      "execution": {"noTestsAction": "error"}
     }
   ]
 }

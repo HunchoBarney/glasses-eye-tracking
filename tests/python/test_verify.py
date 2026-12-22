@@ -14,10 +14,11 @@ spec.loader.exec_module(verifier)
 
 
 class PortableVerificationTests(unittest.TestCase):
-    def test_windows_builds_for_x64(self):
-        plan = verifier.build_plan("Windows", "Debug")
-        self.assertEqual(plan.preset, "windows-msvc")
-        self.assertEqual(plan.generator[-2:], ("-A", "x64"))
+    def test_windows_compiler_plans(self):
+        self.assertEqual(verifier.build_plan("Windows", "Debug").preset, "windows-msvc")
+        clang = verifier.build_plan("Windows", "Release", "clangcl")
+        self.assertEqual(clang.preset, "windows-clangcl")
+        self.assertEqual(clang.generator[-2:], ("-T", "ClangCL"))
 
     def test_macos_uses_native_architecture_and_configuration(self):
         for configuration in ("Debug", "Release"):
@@ -27,9 +28,12 @@ class PortableVerificationTests(unittest.TestCase):
             self.assertNotIn("x64", plan.generator)
 
     def test_unsupported_plans_fail(self):
-        for system, configuration in (("Windows", "Fast"), ("Unknown", "Debug")):
+        for system, configuration, compiler in (
+            ("Darwin", "Debug", "msvc"), ("Windows", "Fast", "auto"),
+            ("Unknown", "Debug", "auto"), ("Linux", "Debug", "untrusted"),
+        ):
             with self.subTest(system=system), self.assertRaises(ValueError):
-                verifier.build_plan(system, configuration)
+                verifier.build_plan(system, configuration, compiler)
 
     def test_argv_preserves_spaces_and_selects_installed_package(self):
         for system in ("Windows", "Darwin"):
