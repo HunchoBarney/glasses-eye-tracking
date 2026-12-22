@@ -134,5 +134,18 @@ class BusySettingsTests(rig.SavedWearerTest):
         self.assertFalse(json.loads(self.saved["settings.json"].read_text())["show_dot"])
 
 
+@rig.needs_qt
+class SingleInstanceTests(unittest.TestCase):
+    def test_two_starts_at_the_same_moment_leave_one_running(self):
+        from eyetrack_sdk.shell import app
+        rig.qt_app()
+        name = f"EyeTrack-test-{id(self)}"
+        with patch.object(app.QLocalSocket, "waitForConnected", return_value=False):  # Neither one listens yet.
+            first, second = app._single_instance(name), app._single_instance(name)
+        self.addCleanup(first.close)
+        self.assertTrue(first.isListening())
+        self.assertIsNone(second)
+
+
 if __name__ == "__main__":
     unittest.main()

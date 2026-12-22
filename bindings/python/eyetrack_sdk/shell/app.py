@@ -42,7 +42,7 @@ from .situation import SituationReader
 from .wearers import Wearers
 
 # isort: split
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QSharedMemory, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
@@ -506,6 +506,11 @@ def _single_instance(name: str) -> QLocalServer | None:
         socket.disconnectFromServer()
         return None
     server = QLocalServer()
+    # Windows lets two servers share a name, so a start at this same moment could still slip through.
+    # Only one of them can create this memory, which Windows frees when the process ends.
+    claim = QSharedMemory(name, server)
+    if not claim.create(1) and claim.error() == QSharedMemory.SharedMemoryError.AlreadyExists:
+        return None
     QLocalServer.removeServer(name)
     server.listen(name)
     return server
