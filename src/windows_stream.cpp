@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <optional>
 
 namespace eyetrack::capture {
 namespace {
@@ -76,9 +77,8 @@ void request_bgrx(IMFSourceReader* reader, const Mode& mode) {
     check(reader->SetCurrentMediaType(video_stream, nullptr, type.Get()));
 }
 
-// Checks that decoded frames have the promised layout and returns the distance
-// in bytes from one row to the next, negative when rows run upwards.
-LONG decoded_stride(IMFSourceReader* reader, const et_capture_info& info) {
+// The type of the decoded frames, checked to have the promised layout.
+ComPtr<IMFMediaType> decoded_type(IMFSourceReader* reader, const et_capture_info& info) {
     ComPtr<IMFMediaType> type;
     check(reader->GetCurrentMediaType(video_stream, &type));
     UINT32 width = 0, height = 0;
@@ -88,12 +88,22 @@ LONG decoded_stride(IMFSourceReader* reader, const et_capture_info& info) {
     if (width != info.width || height != info.height || subtype != MFVideoFormat_RGB32) {
         throw CaptureError{ET_UNSUPPORTED_MODE};
     }
-    UINT32 stored = 0;
-    if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stored))) {
-        return static_cast<LONG>(stored);
+    return type;
+}
+
+// Bytes from one row to the next, negative when rows run upwards. Types may
+// leave it out.
+std::optional<LONG> stated_stride(IMFMediaType* type) {
+    UINT32 stride = 0;
+    if (FAILED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) {
+        return {};
     }
+    return static_cast<LONG>(stride);
+}
+
+LONG usual_stride(uint32_t width) {
     LONG stride = 0;
-    check(MFGetStrideForBitmapInfoHeader(subtype.Data1, width, &stride));
+    check(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &stride));
     return stride;
 }
 
@@ -204,9 +214,11 @@ class FrameReceiver final : public Microsoft::WRL::RuntimeClass<
             // A camera has no last frame. Its stream ends when it is unplugged.
             throw CaptureError{ET_DEVICE_NOT_FOUND};
         }
-        if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0 &&
-            decoded_stride(reader, state_->info) != stride_) {
-            throw CaptureError{ET_UNSUPPORTED_MODE};
+        if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0) {
+            const auto type = decoded_type(reader, state_->info);
+            if (stated_stride(type.Get()).value_or(stride_) != stride_) {
+                throw CaptureError{ET_UNSUPPORTED_MODE};
+            }
         }
         if (sample != nullptr) {
             LockedFrame(sample, stride_, state_->info.height)
@@ -303,7 +315,8 @@ void stream_frames(IMFMediaSource* source, const std::shared_ptr<State>& state,
     const auto mode = select_mode(reader.Get(), state->config);
     request_bgrx(reader.Get(), mode);
     auto& info = state->info;
-    const LONG stride = decoded_stride(reader.Get(), info);
+    const auto stated = stated_stride(decoded_type(reader.Get(), info).Get());
+    const LONG stride = stated ? *stated : usual_stride(info.width);
     info.backend = ET_BACKEND_MEDIA_FOUNDATION;
     info.fps_numerator = mode.fps_numerator;
     info.fps_denominator = mode.fps_denominator;
