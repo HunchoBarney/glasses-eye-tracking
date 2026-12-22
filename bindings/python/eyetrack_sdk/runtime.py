@@ -204,7 +204,7 @@ class TrackingRuntime:
                                    detector=make_detector(self.detector, self.experimental))
             tracker_generation = None
             next_stats = time.monotonic() + 0.5
-            presence = EyePresence()
+            presence, presence_works = EyePresence(), True
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -227,11 +227,15 @@ class TrackingRuntime:
                         "invalid_input_time" if input_age_ms is None else "stale_input",
                         now_ns=checked_at.value_ns)
                 feature = result.feature
-                try:
-                    presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
-                                     metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
-                except (AttributeError, TypeError, ValueError):
-                    pass  # Presence is optional evidence; never stop the eye pipeline for it.
+                seen_ns = metadata.received_time.value_ns
+                if presence_works:
+                    try:
+                        presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
+                                         metadata.pixel_format, feature.valid, seen_ns)
+                    except Exception:
+                        logger.exception("Could not tell whether the %s camera sees an eye. The dot will not "
+                                         "hide when the glasses come off.", EYE_LABELS[role].lower())
+                        presence_works = False
                 point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
                 observation = EyeObservation(
                     metadata.sequence, metadata.received_time, metadata.source_kind,
@@ -257,7 +261,7 @@ class TrackingRuntime:
                     performance["detection_ms"] = detection_ms
                     performance["input_age_ms"] = input_age_ms
                     performance["last_input_time"] = metadata.received_time
-                    self.presence[role] = presence.last_eye_like_ns
+                    self.presence[role] = presence.last_eye_like_ns if presence_works else seen_ns
                     performance["tracking_state"], performance["tracking_reason"] = result.state, result.reason
                     if result.reason and result.reason != "click_pupil":
                         reasons = performance.setdefault("reasons", {})
