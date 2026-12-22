@@ -862,7 +862,7 @@ class AppController:
             session = runtime.session
             motion = getattr(session, "motion", None)
             hold = motion and not motion.current(now)
-            reason = (motion.error or motion.problem or "Waiting for synchronized gaze.") if hold else ""
+            reason = (motion.error or motion.problem or "Hold still while the cameras catch up.") if hold else ""
             generation = runtime.generation
             if simulated:
                 sample_ns = min((item[2] for item in session.eye_estimates.values()), default=None)
