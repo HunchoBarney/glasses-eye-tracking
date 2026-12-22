@@ -1,21 +1,14 @@
 #include <eyetrack/experimental.h>
 
+#include "test_cases.hpp"
+
 #include <cmath>
-#include <iostream>
 #include <limits>
-#include <stdexcept>
-#include <string_view>
 #include <vector>
 
 namespace {
 
 using Points = std::vector<et_calibration_point>;
-
-void expect(bool value, const char* message) {
-    if (!value) {
-        throw std::runtime_error(message);
-    }
-}
 
 // A curved relation the six terms can represent exactly.
 et_point2d target_for(double x, double y) {
@@ -107,16 +100,10 @@ void damaged_model() {
 }
 
 int main(int argc, char** argv) {
-    try {
-        const std::string_view name = argc == 2 ? argv[1] : "";
-        if (name == "recovers_curve") recovers_curve();
-        else if (name == "extrapolation") extrapolation();
-        else if (name == "undetermined") undetermined();
-        else if (name == "damaged_model") damaged_model();
-        else return 2;
-        return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+    return run_case(argc, argv, {
+        {"recovers_curve", recovers_curve},
+        {"extrapolation", extrapolation},
+        {"undetermined", undetermined},
+        {"damaged_model", damaged_model},
+    });
 }

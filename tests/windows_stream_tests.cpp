@@ -1,11 +1,11 @@
 #include "windows_stream.hpp"
 
 #include "fake_camera.hpp"
+#include "test_cases.hpp"
 
 #include <chrono>
+#include <format>
 #include <future>
-#include <iostream>
-#include <string_view>
 
 // Runs the Windows streaming path on Media Foundation's real reader and a fake
 // camera. No device is opened.
@@ -14,12 +14,6 @@ namespace {
 using eyetrack::capture::CaptureError;
 using eyetrack::capture::State;
 using std::chrono::steady_clock;
-
-void expect(bool value, const char* message) {
-    if (!value) {
-        throw std::runtime_error(message);
-    }
-}
 
 et_capture_config config() {
     et_capture_config value{};
@@ -178,32 +172,28 @@ void closing() {
     }
 }
 
+// Runs a case, then checks that Media Foundation let go of its cameras.
+template <void (*run)()>
+void released() {
+    try {
+        const eyetrack::capture::MediaFoundation media_foundation;
+        run();
+    } catch (const CaptureError& error) {
+        throw std::runtime_error(std::format("{} {:#x}", et_status_message(error.status), error.platform_code));
+    }
+    expect(fake::alive == 0, "Media Foundation still holds the camera");
+}
+
 }
 
 int main(int argc, char** argv) {
-    try {
-        if (argc != 2) {
-            return 2;
-        }
-        {
-            const eyetrack::capture::MediaFoundation media_foundation;
-            const std::string_view name(argv[1]);
-            if (name == "frames") frames();
-            else if (name == "busy") busy();
-            else if (name == "unplugged") unplugged();
-            else if (name == "unsupported_mode") unsupported_mode();
-            else if (name == "format_change") format_change();
-            else if (name == "silent") silent();
-            else if (name == "closing") closing();
-            else return 2;
-        }
-        expect(fake::alive == 0, "Media Foundation still holds the camera");
-        return 0;
-    } catch (const CaptureError& error) {
-        std::cerr << et_status_message(error.status) << " 0x" << std::hex << error.platform_code << '\n';
-        return 1;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+    return run_case(argc, argv, {
+        {"frames", released<frames>},
+        {"busy", released<busy>},
+        {"unplugged", released<unplugged>},
+        {"unsupported_mode", released<unsupported_mode>},
+        {"format_change", released<format_change>},
+        {"silent", released<silent>},
+        {"closing", released<closing>},
+    });
 }
