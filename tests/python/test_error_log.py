@@ -116,6 +116,11 @@ class ErrorLogTests(unittest.TestCase):
         self.logger.warning("The next error")
         self.assertIn("The next error", self.text())
 
+    def test_a_log_file_that_cannot_be_opened_never_stops_the_app(self):
+        (self.folder / error_log.FILE_NAME).mkdir()
+        with patch("sys.stderr", io.StringIO()):
+            self.logger.warning("Nowhere to write this")
+
     def test_the_log_does_not_load_network_modules(self):
         loaded = subprocess.run(
             [sys.executable, "-c", "import sys, eyetrack_sdk.error_log; print('socket' in sys.modules)"],
