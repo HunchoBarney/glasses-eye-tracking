@@ -62,7 +62,7 @@ The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profil
 .\.venv\Scripts\python tools\verify.py --configuration Release
 ```
 
-This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs.
+This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs. On Windows, `--compiler clangcl` builds with Clang instead, as a second opinion on the C++.
 
 To run one Python test file after a build:
 
