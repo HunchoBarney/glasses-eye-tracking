@@ -9,6 +9,7 @@ from unittest.mock import patch
 import test_guided_setup as setup
 import test_tray_app as rig
 from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 
@@ -153,6 +154,34 @@ class ShellRecoveryTests(unittest.TestCase):
         self.assertIn("may have moved", window.pages["screen"]["message"].text())
         self.assertFalse(shell.can_point())
         self.assertFalse(shell.stage.active)
+
+    def test_a_camera_that_cannot_open_says_why_in_the_tray_and_in_setup(self):
+        cases = (
+            (FaultCode.CAMERA_BUSY, "Camera is busy", "Eye camera in use", "Another app is using a camera."),
+            (FaultCode.CAMERA_DENIED, "Camera permission is required", "Camera access is off",
+             "Windows is blocking the cameras. Turn on camera access for desktop apps in Windows settings."),
+        )
+        for code, native_text, title, lead in cases:
+            fault = FaultError(code, f"Right eye camera could not open: {native_text}. "
+                                     "Check Camera connections in Setup.")
+            with self.subTest(code=code), patch.object(CameraSettings, "check_eye_pair", side_effect=fault):
+                shell = self.shell()
+                self.addCleanup(shell.quit)
+                rig.pump(lambda: shell.status()["title"] == title, 4)
+                self.assertEqual(shell.status()["title"], title)
+                shell.open_setup("fit")
+                page = shell.setup_window.pages["fit"]
+                rig.pump(lambda: page["lead"].text() == lead, 2)
+                self.assertEqual(page["lead"].text(), lead)
+                shell.quit()
+
+    def test_a_missing_pair_says_the_glasses_are_not_connected(self):
+        self.world.plugged = False
+        shell = self.shell()
+        self.addCleanup(shell.quit)
+        rig.pump(lambda: shell.status()["title"] == "Glasses not connected", 4)
+        self.assertEqual(shell.status()["title"], "Glasses not connected")
+        self.assertEqual(shell.controller.fault.code, FaultCode.CAMERA_MISSING)
 
     def test_reconnected_pair_retires_the_fault_action_before_matching(self):
         shell = self.everyday()

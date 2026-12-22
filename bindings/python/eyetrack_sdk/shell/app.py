@@ -1272,7 +1272,7 @@ class TrayApp(QObject):
             other = averages.get(EYE_ROLES[1 - EYE_ROLES.index(role)])
             if average < 0.6 and other is not None and other >= 0.8:
                 weak = role
-        error = (state.get("connection") or {}).get("error") or ""
+        fault = controller.fault
         saved_mode = self._offered_mode()
         return {"setup_needed": self.setup_needed, "paused": self.paused,
                 "choose_wearer": self.setup_needed and self.settings["wearer"] == "" and bool(self.wearer_list()),
@@ -1282,8 +1282,7 @@ class TrayApp(QObject):
                                if saved_mode != self.eye_mode() else None),
                 "shortcut_failures": self.hotkey_failures(),
                 "connection": controller.connection_state, "retrying": not self.paused,
-                "no_cameras": "could not open" in error.lower() and "found" in error.lower(),
-                "camera_busy": "in use" in error.lower(),
+                "fault": fault.code if fault else None,
                 "confirmed": getattr(runtime, "assignment_confirmed", True) if runtime else True,
                 "calibrating": stage in ("calibrate", "validate"),
                 "checking_fit": bool(self.setup_window and self.setup_window._checking),
@@ -1294,8 +1293,7 @@ class TrayApp(QObject):
                 "aligning": bool(self.alignment),
                 "can_point": self.can_point() if self.settings["show_dot"] else controller.gaze_pixel() is not None,
                 "offscreen": bool(dot.get("edge")), "one_eye": one_eye, "weak_eye": weak,
-                "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0,
-                "overlay_error": state.get("overlay_error")}
+                "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0}
 
     def status(self):
         if self._status is None:
@@ -1527,8 +1525,6 @@ class TrayApp(QObject):
                 return "failed", "Your setup changed. Check the glasses before using the dot."
             self.measure.setdefault("screen_fit_done_ns", time.monotonic_ns())
             return "passed", None
-        if "cancel" in (message or "").lower():
-            return "failed", "Stopped. Start again when you are ready."
         return "failed", message or "The fit did not pass. Start again when you are ready."
 
     def _cancel_screen_fit(self):
