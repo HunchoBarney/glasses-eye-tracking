@@ -85,7 +85,8 @@ et_eye_feature to_feature(const std::optional<pupil::Pupil>& found, const et_eye
 // Detects without a prior, refines with one.
 et_status find_feature(const et_image_view* source, et_orientation orientation, const et_eye_roi* roi,
                        const et_eye_feature* prior, et_eye_feature* output) noexcept {
-    if (source == nullptr || roi == nullptr || roi->struct_size < sizeof(*roi) ||
+    if (source == nullptr || source->struct_size < sizeof(*source) ||
+        roi == nullptr || roi->struct_size < sizeof(*roi) ||
         output == nullptr || output->struct_size < sizeof(*output)) {
         return ET_INVALID_ARGUMENT;
     }
