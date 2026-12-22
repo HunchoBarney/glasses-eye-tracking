@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from . import Orientation, PixelFormat
 from .capture import CameraInfo
+from .errors import Fault, FaultCode
 from .experimental import EyeFeature
 from .gaze_dot import DotState
 from .samples import ClockDomain, SourceKind, Timestamp
@@ -227,7 +228,7 @@ class SimRuntime:
         self.camera_connections = camera_connections or {}
         self.lock = threading.RLock()
         self.stop_event, self.input_event = threading.Event(), threading.Event()
-        self.ready, self.error, self.model_only = False, None, False
+        self.ready, self.fault, self.model_only = False, None, False
         self.generation = 1
         self.previews, self.observations, self.selected_regions = {}, {}, set()
         self.session = CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED)
@@ -261,7 +262,8 @@ class SimRuntime:
                 continue
             if not self.world.plugged:
                 with self.lock:
-                    self.error = "The eye cameras stopped sending images. Check the cables."
+                    self.fault = Fault(FaultCode.CAMERA_DISCONNECTED,
+                                       "The eye cameras stopped sending images. Check the cables.")
                 self.input_event.set()
                 return
             with self.lock:
@@ -331,7 +333,8 @@ class SimRuntime:
             for role in ("right_eye", "left_eye"):
                 if now_ns - self._last_image.get(role, self._started_ns) < 500_000_000:
                     return None
-            return "The eye cameras stopped sending images. Check the cables, then choose Reconnect."
+            return Fault(FaultCode.STREAM_STALE,
+                         "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
 
     def glasses_off(self, now_ns):
         with self.lock:
@@ -345,7 +348,7 @@ class SimRuntime:
 
     def camera_views_ready(self):
         with self.lock:
-            return self.ready and not self.error and {"right_eye", "left_eye"} <= set(self.previews)
+            return self.ready and not self.fault and {"right_eye", "left_eye"} <= set(self.previews)
 
     def confirm_camera_assignment(self):
         with self.lock:
@@ -421,7 +424,7 @@ class SimRuntime:
     def snapshot(self):
         with self.lock:
             return (self.session.stage, self.session.target, self.session.message, self.session.metrics,
-                    dict(self.previews), self.error, self.session.collection(now_ts().value_ns), {})
+                    dict(self.previews), self.fault, self.session.collection(now_ts().value_ns), {})
 
     def performance_snapshot(self):
         result = {}
