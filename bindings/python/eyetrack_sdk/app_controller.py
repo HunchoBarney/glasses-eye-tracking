@@ -145,7 +145,7 @@ class AppController:
 
     def tick(self) -> None:
         self._check_owner()
-        self.fit.retry_quarantines()
+        self.fit.retry_saving()
         if self.cameras.finish_closing():
             if self.cameras.state == "error" and self.cameras.fault is not None:
                 self.notice = self.cameras.fault.message

@@ -20,8 +20,9 @@ from . import CameraConfig, Orientation, SdkError, Status
 from .camera_settings import excluded
 from .capture import CameraCapture, CapturedFrame
 from .desktop import Display, display_normalized, display_pixel, virtual_normalized, virtual_pixel
+from .eye_stream import is_fresh
 from .fit_checks import MAX_DISAGREEMENT
-from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS, CameraRole, SourceKind, Timestamp
+from .samples import MAX_PAIR_GAP_NS, CameraRole, SourceKind, Timestamp
 
 # screen_pose is imported where it is used: it loads OpenCV, which only a started preview needs.
 if TYPE_CHECKING:
@@ -106,15 +107,12 @@ class ScenePoses:
 
     def accepts(self, stamp: Timestamp, now: Timestamp) -> bool:
         """Whether an image time is usable: on our clock, recent, and following the last one."""
-        if not stamp.valid or not now.valid or not stamp.clock_id or not _same_clock(stamp, now):
-            return False
         if self._poses and not (_same_clock(stamp, self.newest) and stamp.value_ns > self.newest.value_ns):
             return False
-        return 0 <= now.value_ns - stamp.value_ns <= MAX_POSE_AGE_NS
+        return is_fresh(stamp, now, MAX_POSE_AGE_NS)
 
     def fresh(self, now: Timestamp) -> bool:
-        return bool(self._poses and now.valid and _same_clock(self.newest, now)
-                    and 0 <= now.value_ns - self.newest.value_ns <= MAX_POSE_AGE_NS)
+        return bool(self._poses) and is_fresh(self.newest, now, MAX_POSE_AGE_NS)
 
     def at(self, moment: Timestamp, now: Timestamp) -> tuple[Quad, Timestamp] | None:
         """The display's position at a moment, and the oldest image time that answer rests on.
@@ -334,8 +332,7 @@ class HeadMotion:
 
     def current(self, now: Timestamp) -> bool:
         """Whether the dot may be shown as live."""
-        return (self.fresh and self.ready(now) and self.sample_pose is not None and
-                0 <= now.value_ns - self.sample_pose.value_ns <= MAX_INPUT_AGE_NS)
+        return self.fresh and self.ready(now) and is_fresh(self.sample_pose, now)
 
     def retry_ready(self, pair: Sequence[EyeObservation | None], now: Timestamp) -> bool:
         """Whether a scene image has since arrived that fits the pair last turned away for lack of one."""

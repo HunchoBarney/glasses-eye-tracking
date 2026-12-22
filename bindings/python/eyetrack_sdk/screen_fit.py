@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,7 @@ class ScreenFit:
 
     The session holds the fit itself and moves it on. This class knows which screens it covers,
     which file it belongs to, and whether it can be trusted after what has happened since."""
+    RETRY_SECONDS = 1
 
     def __init__(self, cameras: CameraSession, output: DesktopOutput, store: CalibrationStore | None,
                  say: Callable[[str], None]):
@@ -46,7 +48,8 @@ class ScreenFit:
 
     def forget(self) -> None:
         """Another wearer or another camera session: nothing known about the last fit holds."""
-        self.saved = True  # False when the last passed fit could not be written to disk.
+        self.saved = True  # False while the fit in use could not be written to disk.
+        self._next_save = 0.0
         self.failure: str | None = None
         self.surface: FitSurface | None = None  # The screens of the fit in use or being made.
         self._previous: _PreviousFit | None = None
@@ -175,6 +178,7 @@ class ScreenFit:
         """The cameras are about to close, and the fit in use ends with them."""
         self.take_warning()
         self._quarantines.retry()
+        self._save_again()
         self._previous = self.failure = self.surface = None
 
     # Following it.
@@ -220,14 +224,31 @@ class ScreenFit:
 
     def _save(self, store: CalibrationStore, mapping: dict[str, Any]) -> bool:
         fingerprint = self.screens.fingerprint(self._cameras.open_runtime, self._scope)
+        self._next_save = time.monotonic() + self.RETRY_SECONDS
         try:
             if not self._quarantines.settled(store, fingerprint["eyes"]):
                 raise OSError("Could not mark the old screen fits for checking.")
-            store.save(fingerprint, mapping)
+            store.save(fingerprint, mapping, self.offset)
         except OSError as error:
             self._say(f"The screen mapping works but could not be saved: {error}")
             return False
         return True
+
+    def _save_again(self) -> None:
+        """Try once more to write the fit in use, with what the wearer has adjusted since."""
+        if self.saved or self.store is None or not self.usable:
+            return
+        mapping = self._export()
+        if mapping is not None:
+            self.saved = self._save(self.store, mapping)
+            if self.saved:
+                self._say("The screen mapping is saved now.")
+
+    def retry_saving(self) -> None:
+        """Try again, now and then, to write what the disk has refused: marks of doubt, and the fit in use."""
+        self._quarantines.retry_when_due()
+        if time.monotonic() >= self._next_save:
+            self._save_again()
 
     def _export(self) -> dict[str, Any] | None:
         """The active fit as it is saved, with the monitors it was made on."""
@@ -250,10 +271,6 @@ class ScreenFit:
         if self.store is not None:
             self._quarantines.add(self.store, self.screens.fingerprint(runtime, "all")["eyes"])
             self._look_for_short_check(self.store)
-
-    def retry_quarantines(self) -> None:
-        """Try again, now and then, to save the marks of doubt that the disk has refused."""
-        self._quarantines.retry_when_due()
 
     def _look_for_short_check(self, store: CalibrationStore) -> None:
         """Whether the saved main-screen fit can prove itself with a few dots."""
