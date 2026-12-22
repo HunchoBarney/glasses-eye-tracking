@@ -14,6 +14,7 @@ from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.desktop_dot import DesktopDot
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.dot_presenter import EyePresence
 from eyetrack_sdk.errors import Fault, FaultCode, FaultError
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
@@ -456,6 +457,45 @@ class LiveWorkerTests(unittest.TestCase):
         self.runtime.performance["left_eye"] = stream  # It shows no eye either.
         self.runtime.stop_event.clear()
         self.assertFalse(self.runtime.glasses_off(seen_ns))
+
+    def test_presence_works_again_after_one_bad_frame(self):
+        runtime, first = self.runtime, self.runtime.capture_api.now()
+        times = [replace(first, value_ns=first.value_ns + step * 100_000_000) for step in range(22)]
+        frames = iter(times)
+        shown, answers = [], []
+        observe = EyePresence.observe
+
+        def fail_first(presence, *arguments):
+            if len(shown) == 1:
+                raise ValueError("bad frame")
+            observe(presence, *arguments)
+
+        def read(timeout_ms=0):
+            if shown:
+                answers.append(runtime.glasses_off(shown[-1].value_ns))
+            stamp = next(frames, None)
+            if stamp is None:
+                runtime.stop_event.set()
+                return None
+            shown.append(stamp)
+            runtime.performance["left_eye"] = {"last_input_time": stamp}  # It has never shown an eye.
+            return SimpleNamespace(data=bytes(320 * 240 * 3), row_stride=960, metadata=SimpleNamespace(
+                sequence=len(shown), width=320, height=240, pixel_format=PixelFormat.BGR24,
+                received_time=stamp, source_kind=SourceKind.SIMULATED))
+
+        capture = SimpleNamespace(read=read, stats=lambda: SimpleNamespace(received_frames=1, sdk_skipped_frames=0))
+        runtime.regions["right_eye"] = (0, 0, 320, 240)
+        runtime.performance["right_eye"] = {
+            "processed": RateMeter(), "supported": RateMeter(), "last_stats_at": time.monotonic(),
+            "last_received": 0, "valid_total": 0}
+        runtime.ready, runtime._streams_since_ns = True, first.value_ns - 5_000_000_000
+        with patch.object(EyePresence, "observe", autospec=True, side_effect=fail_first), \
+                patch.object(runtime.capture_api, "now", side_effect=lambda: shown[-1]), \
+                self.assertLogs("eyetrack_sdk.runtime", "ERROR") as log:
+            runtime._eye_loop("right_eye", capture, Orientation.IDENTITY)
+        self.assertIsNone(runtime.fault)
+        self.assertEqual(answers, [False] * 20 + [True] * 2, "off two seconds after the bad frame, not before")
+        self.assertEqual(len(log.records), 1)
 
     def test_clock_mismatch_and_future_time_have_no_comparable_input_age(self):
         stamp = self.runtime.capture_api.now()
