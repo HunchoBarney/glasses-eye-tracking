@@ -9,6 +9,7 @@ from unittest.mock import patch
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status
 from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
 from eyetrack_sdk.native import ImageView
+from orientation import turned_point
 
 
 class ExperimentalFeatureTests(unittest.TestCase):
@@ -53,7 +54,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
         self.assertEqual(bytes(data), original)
         for orientation in Orientation:
             transformed = self.api.detect(data, 120, 80, 120, PixelFormat.GRAY8, orientation)
-            expected = self.sdk.map_point(120, 80, orientation, feature.x, feature.y)
+            expected = turned_point(120, 80, orientation, feature.x, feature.y)
             self.assertAlmostEqual(transformed.x, expected[0], delta=0.5)
             self.assertAlmostEqual(transformed.y, expected[1], delta=0.5)
 
@@ -290,7 +291,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
                 feature = self.api.refine(
                     reflected, 180, 130, 180, PixelFormat.GRAY8, orientation, prior=prior)
                 self.assertTrue(feature.valid)
-                x, y = self.sdk.map_point(180, 130, orientation, center[0], center[1])
+                x, y = turned_point(180, 130, orientation, center[0], center[1])
                 self.assertAlmostEqual(feature.x, x, delta=1)
                 self.assertAlmostEqual(feature.y, y, delta=1)
                 self.assertAlmostEqual(feature.radius_x, center[2], delta=1)

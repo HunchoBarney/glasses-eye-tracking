@@ -15,6 +15,7 @@ from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, NativeDetec
 from eyetrack_sdk.pupil_tracking import PupilTracker
 from eyetrack_sdk.pure_detector import PureDetector, oriented_gray
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
+from orientation import turned_point
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pupil_bench"))
 import rig_scene  # noqa: E402
@@ -145,7 +146,7 @@ class PureDetectorTests(unittest.TestCase):
         raw = eye((210.0, 170.0), size=(320, 240), axes=(18.0, 15.0))
         for orientation in Orientation:
             feature = self.detector.detect(raw.tobytes(), 320, 240, 320, PixelFormat.GRAY8, orientation)
-            expected = self.sdk.map_point(320, 240, orientation, 210.0, 170.0)
+            expected = turned_point(320, 240, orientation, 210.0, 170.0)
             self.assertTrue(feature.valid, orientation)
             self.assertAlmostEqual(feature.x, expected[0], delta=1.0, msg=orientation)
             self.assertAlmostEqual(feature.y, expected[1], delta=1.0, msg=orientation)

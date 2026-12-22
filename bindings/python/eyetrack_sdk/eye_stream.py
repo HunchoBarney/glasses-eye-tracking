@@ -7,10 +7,9 @@ from dataclasses import dataclass, field
 from .capture import CaptureStats
 from .performance import RateMeter
 from .pupil_tracking import PupilTrackingResult
-from .samples import Timestamp
+from .samples import MAX_INPUT_AGE_NS, Timestamp
 
-# Older than this, a frame no longer says where the eye is.
-MAX_INPUT_AGE_MS = 100
+MAX_INPUT_AGE_MS = MAX_INPUT_AGE_NS / 1e6
 STATS_SECONDS = 0.5
 
 

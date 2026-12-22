@@ -17,6 +17,11 @@ import math
 from dataclasses import dataclass
 
 from . import PixelFormat
+from .fit_checks import MAX_DISAGREEMENT
+from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS
+
+Point = tuple[float, float]
+EyeEstimate = tuple[Point, float, int]  # Where one eye looks, its quality, and when it was seen.
 
 PARK_NS = 2_000_000_000
 
@@ -58,9 +63,6 @@ class DotPresenter:
     TREND_S = 0.060
     RELEASE_S = 0.050
     SETTLE_NS = 220_000_000
-    PAIR_SKEW_NS = 40_000_000
-    MAX_AGE_NS = 100_000_000
-    AGREE = 0.08
     OFFSET_RATE = 0.05
     HOLD_NS = 70_000_000
     BLINK_NS = 400_000_000
@@ -72,12 +74,12 @@ class DotPresenter:
     ONE_EYE_HALO = 1.3
     MIN_HALO_PX, MAX_HALO_PX = 16.0, 160.0
 
-    def __init__(self, surface_px=(2560, 1440)):
+    def __init__(self, surface_px: tuple[int, int] = (2560, 1440)):
         self.surface_px = surface_px
         self.base_error_px = self.DEFAULT_ERROR_PX
         self.reset()
 
-    def reset(self):
+    def reset(self) -> None:
         self._raw = self._raw_ns = None
         self._land(None, 0)
         self._noise_sq = 0.0
@@ -90,35 +92,35 @@ class DotPresenter:
         self._parked_ns = None
 
     @property
-    def has_point(self):
+    def has_point(self) -> bool:
         return self._anchor is not None
 
     @property
-    def confirming_move(self):
+    def confirming_move(self) -> bool:
         """An unconfirmed jump or a large visible lag is never a pointer target."""
         return (self._fast_step or self._pending_saccade or
                 (self._shown is not None and
                  self._px(self._raw, self._shown) > self.SACCADE_CONFIRM_DEG * self.PIXELS_PER_DEGREE))
 
-    def _land(self, point, sample_ns):
+    def _land(self, point: Point | None, sample_ns: int) -> None:
         self._anchor = self._filtered = self._trend = point
         self._fast_step = self._pending_saccade = False
         self._step = self._innovation = None
         self._gain = 0.0
         self._follow_until = sample_ns + self.SETTLE_NS
 
-    def _px(self, a, b):
+    def _px(self, a: Point, b: Point) -> float:
         return math.hypot(*self._delta(a, b))
 
-    def _delta(self, point, previous):
+    def _delta(self, point: Point, previous: Point) -> Point:
         return ((point[0] - previous[0]) * self.surface_px[0],
                 (point[1] - previous[1]) * self.surface_px[1])
 
     @staticmethod
-    def _blend(a, b, weight):
+    def _blend(a: Point, b: Point, weight: float) -> Point:
         return a[0] + weight * (b[0] - a[0]), a[1] + weight * (b[1] - a[1])
 
-    def _measure_noise(self, point, dt):
+    def _measure_noise(self, point: Point, dt: float) -> None:
         """Residual of the middle sample from a straight path at its actual time."""
         dx, dy = self._delta(point, self._raw)
         if self._step is not None:
@@ -130,7 +132,7 @@ class DotPresenter:
             self._noise_sq += self.NOISE_RATE * (min(variance, limit) - self._noise_sq)
         self._step = dx, dy, dt
 
-    def _follow(self, point, sample_ns, confirm):
+    def _follow(self, point: Point, sample_ns: int, confirm: float) -> None:
         """Use one gain on both axes. Only accelerate on repeated evidence in the same direction."""
         dt = (sample_ns - self._raw_ns) / 1e9
         dx, dy = self._delta(point, self._filtered)
@@ -160,7 +162,7 @@ class DotPresenter:
             return
         self._smooth(point, sample_ns, dt, noise, support, travel)
 
-    def _smooth(self, point, sample_ns, dt, noise, support, travel):
+    def _smooth(self, point: Point, sample_ns: int, dt: float, noise: float, support: float, travel: float) -> None:
         """Blend fixation and pursuit cutoffs. The slower trend sets gain, never position."""
         zone = self.DEAD_ZONE_DEG * self.PIXELS_PER_DEGREE
         scale = max(zone / 6, noise)
@@ -178,18 +180,18 @@ class DotPresenter:
             self._anchor = self._filtered
 
     @staticmethod
-    def _usable(estimate, now_ns):
+    def _usable(estimate: EyeEstimate, now_ns: int) -> bool:
         try:
             (x, y), quality, time_ns = estimate
             return (math.isfinite(x) and math.isfinite(y) and 0.15 <= quality <= 1 and
-                    type(time_ns) is int and 0 <= now_ns - time_ns <= DotPresenter.MAX_AGE_NS)
+                    type(time_ns) is int and 0 <= now_ns - time_ns <= MAX_INPUT_AGE_NS)
         except (TypeError, ValueError, OverflowError):
             return False
 
-    def _fuse(self, eyes):
+    def _fuse(self, eyes: dict[int, EyeEstimate]) -> tuple[Point, str, float, int]:
         """(point, state, spread px, sample ns) from usable per-eye estimates."""
         ox, oy = self._offset
-        if len(eyes) == 2 and abs(eyes[0][2] - eyes[1][2]) > self.PAIR_SKEW_NS:
+        if len(eyes) == 2 and abs(eyes[0][2] - eyes[1][2]) > MAX_PAIR_GAP_NS:
             newer = 0 if eyes[0][2] > eyes[1][2] else 1
             eyes = {newer: eyes[newer]}
         if len(eyes) == 1:
@@ -200,7 +202,7 @@ class DotPresenter:
         (right, right_quality, right_ns), (left, left_quality, left_ns) = eyes[0], eyes[1]
         residual = (right[0] - left[0] - ox, right[1] - left[1] - oy)
         disagreement = math.dist(right, left)
-        if disagreement <= self.AGREE:
+        if disagreement <= MAX_DISAGREEMENT:
             dt = (max(right_ns, left_ns) - self._raw_ns) / 1e9 if self._raw_ns is not None else 1 / 30
             rate = 1 - (1 - self.OFFSET_RATE) ** min(2, dt * 30)
             self._offset_weight += rate * (1 - self._offset_weight)
@@ -211,12 +213,12 @@ class DotPresenter:
         total = right_quality + left_quality
         point = tuple((right_quality * (r - o / 2) + left_quality * (l + o / 2)) / total
                       for r, l, o in zip(right, left, (ox, oy)))
-        excess = max(0.0, disagreement - self.AGREE)
+        excess = max(0.0, disagreement - MAX_DISAGREEMENT)
         spread = 0.5 * excess * math.hypot(*self.surface_px) / math.sqrt(2)
         return (point, "tracking" if excess == 0 else "uncertain", spread,
                 max(right_ns, left_ns))
 
-    def update(self, now_ns, estimates):
+    def update(self, now_ns: int, estimates: dict[int, EyeEstimate] | None) -> None:
         """Feed one gaze update: {0: right eye, 1: left eye}, each
         ((x, y) screen-normalized, quality, sample time ns). An empty update
         changes nothing; time since the last good one drives blink and lost."""
@@ -250,7 +252,7 @@ class DotPresenter:
         self._parked_ns = self._lost_from = None
         self._state, self._spread_px = state, spread
 
-    def _point(self, now_ns):
+    def _point(self, now_ns: int) -> Point:
         if self._ease is None:
             return self._anchor
         start, started_ns = self._ease
@@ -262,10 +264,10 @@ class DotPresenter:
         weight = progress * progress * (3 - 2 * progress)
         return self._blend(start, self._anchor, weight)
 
-    def _clamp(self, halo):
+    def _clamp(self, halo: float) -> float:
         return max(self.MIN_HALO_PX, min(self.MAX_HALO_PX, halo))
 
-    def _animate(self, now_ns, target):
+    def _animate(self, now_ns: int, target: float) -> float:
         """Move the halo toward target, settling in about HALO_ANIMATION_NS."""
         if self._halo is None or self._halo_ns is None:
             self._halo = target
@@ -275,7 +277,8 @@ class DotPresenter:
         self._halo_ns = now_ns
         return self._halo
 
-    def render(self, now_ns, *, glasses_off=False, fault=None, hold=None):
+    def render(self, now_ns: int | None, *, glasses_off: bool = False, fault: str | None = None,
+               hold: str | None = None) -> DotView:
         """What the dot shows now."""
         if self._anchor is None:
             return DotView("error" if fault else "waiting", None,
@@ -322,7 +325,8 @@ _CHANNEL = {PixelFormat.GRAY8: (1, 0), PixelFormat.RGB24: (3, 1), PixelFormat.BG
             PixelFormat.RGBA32: (4, 1), PixelFormat.BGRA32: (4, 1)}
 
 
-def thumbnail(data, width, height, stride, pixel_format, *, columns=16, rows=12):
+def thumbnail(data: bytes, width: int, height: int, stride: int, pixel_format: PixelFormat, *, columns: int = 16,
+              rows: int = 12) -> list[int] | None:
     """Coarse green-channel block sums of a frame from a sparse lattice of
     about 3,000 samples, or None for an unsupported or undersized frame."""
     try:
@@ -345,7 +349,8 @@ def thumbnail(data, width, height, stride, pixel_format, *, columns=16, rows=12)
     return cells
 
 
-def correlation(first, second, weights=None):
+def correlation(first: list[float] | None, second: list[float] | None,
+                weights: list[float] | None = None) -> float | None:
     """Weighted normalized cross-correlation of two thumbnails: gain and
     offset invariant, None when either is flat."""
     if first is None or second is None or len(first) != len(second):
@@ -384,7 +389,8 @@ class EyePresence:
         self.match = None
         self._next_ns = None
 
-    def observe(self, data, width, height, stride, pixel_format, tracked, now_ns):
+    def observe(self, data: bytes, width: int, height: int, stride: int, pixel_format: PixelFormat, tracked: bool,
+                now_ns: int) -> None:
         if tracked:
             self.last_eye_like_ns = now_ns
         if self._next_ns is not None and now_ns < self._next_ns:

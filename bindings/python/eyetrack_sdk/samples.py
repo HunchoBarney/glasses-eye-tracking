@@ -11,6 +11,12 @@ from enum import IntEnum
 from .native import Feature, Orientation, PixelFormat, Sdk, Status, boolean as _boolean, integer as _integer
 
 
+# Older than this, an input no longer says where the eye is.
+MAX_INPUT_AGE_NS = 100_000_000
+# Further apart than this, the images of the two eyes show different moments.
+MAX_PAIR_GAP_NS = 40_000_000
+
+
 class ClockDomain(IntEnum):
     UNKNOWN = 0
     HOST_MONOTONIC = 1
@@ -95,6 +101,9 @@ class Timestamp:
     @classmethod
     def _from_native(cls, value: _Timestamp) -> Timestamp:
         return cls(value.value_ns, value.clock_id, ClockDomain(value.domain), bool(value.valid))
+
+
+_NO_TIME = Timestamp()  # Shared by every sample, because most leave several times unset. All zero, as in C.
 
 
 class _FrameMetadata(ct.Structure):
@@ -201,10 +210,10 @@ class GazeSample:
     calibration_id: int = 0
     mapping_id: int = 0
     source_time_semantics: TimeSemantics = TimeSemantics.UNKNOWN
-    source_time: Timestamp = field(default_factory=Timestamp)
-    publish_time: Timestamp = field(default_factory=Timestamp)
-    original_sample_time: Timestamp = field(default_factory=Timestamp)
-    prediction_time: Timestamp = field(default_factory=Timestamp)
+    source_time: Timestamp = _NO_TIME
+    publish_time: Timestamp = _NO_TIME
+    original_sample_time: Timestamp = _NO_TIME
+    prediction_time: Timestamp = _NO_TIME
 
     def _native(self) -> _GazeSample:
         result = _GazeSample()
@@ -219,7 +228,9 @@ class GazeSample:
         result.x, result.y = self.x, self.y
         result.confidence = math.nan if self.confidence is None else self.confidence
         for name in _GAZE_TIMES:
-            setattr(result, name, getattr(self, name)._native())
+            time = getattr(self, name)
+            if time is not _NO_TIME:
+                setattr(result, name, time._native())
         return result
 
     @classmethod
@@ -296,7 +307,7 @@ class SampleApi:
         self.sdk.call("et_validate_gaze_sample", ct.byref(value))
 
     def evaluate(self, sample: GazeSample | None, now: Timestamp,
-                 max_age_ns: int = 100_000_000) -> GazeEvaluation:
+                 max_age_ns: int = MAX_INPUT_AGE_NS) -> GazeEvaluation:
         value = sample._native() if sample is not None else None
         timestamp = now._native()
         result = _Evaluation()

@@ -101,7 +101,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell._next_displays = time.monotonic() + 30
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with patch.object(controller, "screens", FitScreens((first, second))):
+        with patch.object(controller.fit, "screens", FitScreens((first, second))):
             self.assertEqual(controller.fit_displays, (first,))
             self.assertTrue(rig.pump(shell.can_point, 4))
             shell.head_movement.start()
@@ -148,7 +148,7 @@ class ShellRecoveryTests(unittest.TestCase):
         now = time.monotonic_ns()
         window.tick(now)
         self.assertTrue(window.flow.successful)
-        shell.controller.fit_suspect = True
+        shell.controller.fit.suspect = True
         window.tick(now + 3_000_000_000)
         self.assertFalse(window.flow.successful)
         self.assertNotEqual(shell.screen_fit.result()[0], "passed")
@@ -272,7 +272,7 @@ class ShellRecoveryTests(unittest.TestCase):
                   patch.object(shell.screen_fit, "result", return_value=("running", None))):
                 window.next.click()
                 start.assert_called_once_with("main", check=True)
-            controller._full_retry = controller.fit_suspect = True
+            controller.fit.needs_full = controller.fit.suspect = True
             with patch.object(shell.screen_fit, "result", return_value=("failed", "Check failed")):
                 shell.stage.close()
                 window.tick(time.monotonic_ns())
@@ -289,7 +289,7 @@ class ShellRecoveryTests(unittest.TestCase):
         controller = shell.controller
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with (patch.object(controller, "screens", FitScreens((first, second))),
+        with (patch.object(controller.fit, "screens", FitScreens((first, second))),
               patch.object(type(controller), "fit_scope", "main"),
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
               patch.object(controller, "use_saved_fit", side_effect=CommandError("Connection changed")) as switch):

@@ -64,6 +64,8 @@ The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profil
 
 This builds the library, runs every C++ and Python test, installs the C package under `.build/` and builds a small program against it. It installs nothing on the system. CI runs the same command in Debug and Release on Windows, Apple Silicon and Intel Macs. On Windows, `--compiler clangcl` builds with Clang instead, as a second opinion on the C++.
 
+After changing C++, also run `.\.venv\Scripts\python tools\verify.py --memory-check`: it runs the C++ and C tests with AddressSanitizer and fails on any memory error. CI does this on Windows.
+
 To run one Python test file after a build:
 
 ```powershell

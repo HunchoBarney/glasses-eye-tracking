@@ -1,19 +1,21 @@
-"""Guides a screen fit dot by dot, and turns pupil positions into gaze with the result."""
+"""Guides a screen fit dot by dot, checks it, and gives gaze with the result."""
 from __future__ import annotations
 
 import math
 import secrets
 import statistics
-from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
 
 from . import SdkError
 from .experimental import ExperimentalApi
 from .fit_checks import MAX_DISAGREEMENT, MAX_ERROR, MAX_RMS, MIN_SAMPLES, FitChecks, passed
-from .pupil_tracking import OneEuro
-from .samples import (
-    ClockDomain, CoordinateSpace, EstimateKind, GazeSample, InvalidReason, SourceKind, Timestamp,
-)
+from .hold import MIN_SPREAD, Features, Hold
+from .live_gaze import EyePair, LiveGaze, Point, clock_known, finite_point, pair_usable
+from .samples import CoordinateSpace, EstimateKind, GazeSample, InvalidReason, SourceKind, Timestamp
 from .screen_map import MAX_TRAINING_RMS, fit_eye_maps
+
+if TYPE_CHECKING:
+    from .head_motion import HeadMotion
 
 
 TRAIN_TARGETS = (
@@ -29,41 +31,35 @@ RECHECK_TARGETS = ((0.19, 0.21), (0.81, 0.21), (0.81, 0.79), (0.19, 0.79))
 QUICK_MODEL_ID, FULL_MODEL_ID = 0x41464631, 0x45585436
 
 
-@dataclass(frozen=True)
-class EyeObservation:
-    """One eye's pupil in one frame, as a fraction of its camera image."""
-    sequence: int
-    timestamp: Timestamp
-    source_kind: SourceKind
-    point: tuple[float, float] | None
-    quality: float
+class FitProgress(NamedTuple):
+    """What to show the wearer about a fit now."""
+    stage: str
+    target: Point | None
+    message: str
+    metrics: dict | None
+    collection: dict
 
 
 class CalibrationSession:
+    """One wearer's fit, from the first dot to live gaze. Has no lock of its own: a runtime shares it
+    under its own lock, and says there who may call what.
+
+    ``tick`` moves the dots on and ``estimate`` turns pupils into gaze, both once per frame.
+    ``stage`` goes from align to calibrate, validate, and live or failed."""
     SETTLE_NS = 1_200_000_000
-    COLLECT_NS = 1_200_000_000
+    COLLECT_NS = Hold.DURATION_NS
+    HESITANT_NS = 800_000_000  # Added to the settle time for a wearer who arrives late at a dot.
     FEEDBACK_NS = 600_000_000
     START_NS = 2_400_000_000
     VALIDATION_START_NS = 1_800_000_000
-    MIN_SUPPORT_SPAN_NS = 800_000_000
-    BLINK_GRACE_NS = 400_000_000
-    MAX_INPUT_AGE_NS = 100_000_000
-    MAX_PAIR_GAP_NS = 40_000_000
-    MIN_QUALITY = 0.15
-    CONFLICT_NS = 250_000_000
     RECHECK_ERROR = 0.04
     RECENTER_MIN = 0.012
     MAX_ATTEMPTS = 3
     WAIT_LIMIT_NS = 3_000_000_000
-    # Screen-normalized One-Euro settings for the live dot: fixation jitter
-    # is filtered, a move larger than 5% of the surface snaps through, and a
-    # gap longer than SMOOTHING_GAP_NS restarts the filter at the new point.
-    SMOOTHING = {"min_cutoff": 1.0, "beta": 12.0, "d_cutoff": 1.0, "jump": 0.05}
-    SMOOTHING_GAP_NS = 200_000_000
     # A hold is a fixation when its per-axis median absolute deviation is
-    # within 2.5x this wearer's typical hold spread, between these bounds in
-    # eye-image-normalized units (0.012 is ~8 px at 640 px, ~4 px at 320 px).
-    MIN_SPREAD, MAX_SPREAD = 0.012, 0.02
+    # within 2.5x this wearer's typical hold spread, between MIN_SPREAD and
+    # this, in eye-image-normalized units.
+    MAX_SPREAD = 0.02
     # Written with every saved fit. Fits from the removed head-free and 3D eye
     # model modes carry other values, and older versions check these too.
     SAVED_FORMAT = {"feature_mode": "pupil_center", "world_mode": False}
@@ -77,22 +73,21 @@ class CalibrationSession:
         if self.source_kind not in (SourceKind.LIVE, SourceKind.SIMULATED):
             raise ValueError("This experimental session requires live input or explicitly simulated test input")
         self.width, self.height = 1, 1
-        self.sequence = 0
         self.run_id = 0
-        self.motion = None
-        self.fit_warning_pending = False
+        self.gaze = LiveGaze(self.source_kind)
+        self.fit_warning_pending = False  # The glasses may have moved, and the app has not heard of it yet.
         self.reset()
 
-    def set_motion(self, motion):
-        if self.motion is not None:
-            self.motion.stop.set()
-        self.motion = motion
-        self.eye_estimates, self.eye_estimates_ns = {}, None
-        self.unfiltered_point = self._smoothed_ns = None
-        self._smoother = OneEuro(**self.SMOOTHING)
+    @property
+    def motion(self) -> HeadMotion | None:
+        """The running head-movement preview."""
+        return self.gaze.motion
 
-    def reset(self, message="Check both eye views, then choose Calibrate screen when ready."):
-        self.set_motion(None)
+    def set_motion(self, motion: HeadMotion | None) -> None:
+        self.gaze.set_motion(motion)
+
+    def reset(self, message: str = "Check both eye views, then choose Calibrate screen when ready.") -> None:
+        self.gaze.reset()
         self.stage, self.message = "align", message
         self.index = 0
         self.models = None
@@ -105,13 +100,11 @@ class CalibrationSession:
         self._prior = None
         self.rechecking = False
         self.check_only = self.recentered = False
-        self.unfiltered_point = None
         self.checks = FitChecks(self.width, self.height)
-        self._check_frames = []
         self.metrics = None
-        self.collect_start = self.collect_end = self.next_collect_at = None
+        self.next_collect_at = None
         self.settle_ns = self.SETTLE_NS
-        self._clear_hold()
+        self.hold = Hold()
         self.attempt = 0
         self.completed = 0
         self.retry_reason = None
@@ -128,28 +121,27 @@ class CalibrationSession:
         self.intro_end = None
         self.feedback_pending = False
         self.feedback_until = None
-        self._conflict_start = self._conflict_last = None
-        self._conflict = False
-        self.quarantined = False
+        self.quarantined = False  # The app has heard of it. The live fit gives no gaze until it is checked.
 
     @property
-    def mapping_suspect(self):
-        return self._displaced or self._conflict or self.fit_warning_pending or self.quarantined
+    def mapping_suspect(self) -> bool:
+        return self._displaced or self.gaze.disagreeing or self.fit_warning_pending or self.quarantined
 
-    def can_recheck(self):
+    def can_recheck(self) -> bool:
         return (self.mode == "quick" and
                 any(target == (0.5, 0.5) for _, target in self.training) and
                 not any(target in RECHECK_TARGETS for _, target in self.training))
 
-    def compare_previous(self, mapping, offset, *, recheck, prior_target=None, check_only=False):
+    def compare_previous(self, mapping: dict, offset: Point, *, recheck: bool, prior_target: Point | None = None,
+                         check_only: bool = False) -> bool:
         """Check a prior map at the first known target without activating it."""
         if self.stage != "calibrate" or self.index:
-            return
+            return False
         prior = CalibrationSession(self.api, source_kind=self.source_kind)
         if not prior.restore(mapping):
-            return
+            return False
         if prior_target is None and (prior.width, prior.height) != (self.width, self.height):
-            return
+            return False
         quick = (recheck and prior_target is None and prior.can_recheck() and self.mode == "quick" and
                  self.train_targets[0] == (0.5, 0.5) and self.validation_targets == QUICK_VALIDATION_TARGETS)
         self._prior = prior, offset, quick, prior_target or self.target
@@ -159,7 +151,7 @@ class CalibrationSession:
             self.probe_index = None
         return quick
 
-    def _recenter(self, prior, points, center):
+    def _recenter(self, prior: CalibrationSession, points: list[Point], center: Features) -> bool:
         """Translate each affine map's input origin using only a labelled center hold."""
         error = max(math.dist(p, self.target) for p in points)
         if error > MAX_ERROR or math.dist(*points) > MAX_DISAGREEMENT:
@@ -180,11 +172,11 @@ class CalibrationSession:
         self.recentered = True
         return True
 
-    def _check_previous(self, center):
+    def _check_previous(self, center: Features) -> None:
         prior, offset, quick, target = self._prior
         self._prior = None
         points = prior._predict_eyes(center)
-        if points is None or any(not self._finite_point(p) for p in points):
+        if points is None or any(not finite_point(p) for p in points):
             self._displaced = self.fit_warning_pending = True
         else:
             corrected = [(x + offset[0], y + offset[1]) for x, y in points]
@@ -198,33 +190,33 @@ class CalibrationSession:
         if self.check_only and not self.rechecking:
             self._failed_check()
 
-    def _fail(self, message, *, moved=False):
+    def _fail(self, message: str, *, moved: bool = False) -> None:
         """End the fit. moved: the glasses are the likely cause, so the saved fits need a check too."""
         self.stage, self.message = "failed", message
         self.next_collect_at = None
         if moved:
             self._displaced = self.fit_warning_pending = True
 
-    def _failed_check(self):
+    def _failed_check(self) -> None:
         self._fail("The saved fit missed a check. Try again for a new screen fit.", moved=True)
 
     @property
-    def target(self):
+    def target(self) -> Point | None:
         points = self.train_targets if self.stage == "calibrate" else self.validation_targets
         return points[self.index] if self.stage in ("calibrate", "validate") else None
 
     @property
-    def target_token(self):
+    def target_token(self) -> tuple[int, str, int, int]:
         return (self.run_id, self.stage, self.index, self.presentation_generation)
 
-    def target_number(self):
+    def target_number(self) -> tuple[int, int] | None:
         if self.stage not in ("calibrate", "validate"):
             return None
         offset = len(self.train_targets) if self.stage == "validate" else 0
         return offset + self.index + 1, len(self.train_targets) + len(self.validation_targets)
 
-    def start(self, width: int, height: int, *, mode="full", require_presentation=False,
-              targets=None):
+    def start(self, width: int, height: int, *, mode: str = "full", require_presentation: bool = False,
+              targets: tuple[tuple[Point, ...], tuple[Point, ...]] | None = None) -> None:
         if type(width) is not int or type(height) is not int or width < 100 or height < 100:
             raise ValueError("Calibration surface is too small")
         if mode not in ("quick", "full"):
@@ -252,7 +244,8 @@ class CalibrationSession:
         self.message = "Get ready. Follow the marker and hold until it says Captured."
 
     @staticmethod
-    def _require_independent(train, validation, minimum, limits):
+    def _require_independent(train: tuple[Point, ...], validation: tuple[Point, ...], minimum: int,
+                             limits: tuple[float, float]) -> None:
         lower, upper = limits
         if any(len(point) != 2 or not all(math.isfinite(value) and lower <= value <= upper for value in point)
                for point in (*train, *validation)):
@@ -260,16 +253,12 @@ class CalibrationSession:
         if len(set(train)) < minimum or len(set(validation)) < 2 or set(train).intersection(validation):
             raise ValueError(f"Calibration needs {minimum} distinct training and 2 independent check targets")
 
-    def _clear_hold(self):
-        self.collected, self.collected_times, self.last_collected = [], [], None
-        self._check_frames = []
-
-    def _present_anew(self):
+    def _present_anew(self) -> None:
         """The marker changes, so the UI must acknowledge it before any timer runs."""
         self.presentation_generation += 1
         self.presented_token = None
 
-    def present_target(self, token, now_ns):
+    def present_target(self, token: tuple, now_ns: int) -> None:
         """The UI acknowledges a displayed marker before any settling/collection timer."""
         if (self.target is None or self.paused or token != self.target_token or
             self.presented_token == token):
@@ -283,17 +272,16 @@ class CalibrationSession:
             self.intro_end = now_ns + delay
             self.next_collect_at = self.intro_end + self.settle_ns
 
-    def pause(self, reason):
+    def pause(self, reason: str) -> None:
         if self.target is None or self.paused:
             return
         self.paused = True
-        self.collect_start = self.collect_end = self.next_collect_at = None
-        self.feedback_until = None
+        self.next_collect_at = self.feedback_until = None
         if not self.feedback_pending:
-            self._clear_hold()
+            self.hold = Hold()
         self.message = reason + " Resume when ready; completed points are kept."
 
-    def resume(self):
+    def resume(self) -> None:
         if not self.paused or self.target is None:
             return
         self.paused, self.attempt = False, 0
@@ -301,9 +289,12 @@ class CalibrationSession:
         self.intro_kind = self.intro_end = None
         self.message = "Follow the marker. Completed points are kept."
 
-    def collection(self, now_ns: int):
+    def progress(self, now_ns: int) -> FitProgress:
+        return FitProgress(self.stage, self.target, self.message, self.metrics, self.collection(now_ns))
+
+    def collection(self, now_ns: int) -> dict:
         common = {"attempt": self.attempt, "target": self.target_number(), "completed": self.completed,
-                  "token": self.target_token, "samples": len(self.collected),
+                  "token": self.target_token, "samples": len(self.hold.frames),
                   "rechecking": self.rechecking,
                   "required_samples": MIN_SAMPLES, "mode": self.mode,
                   "settle_ms": self.settle_ns / 1e6, "retry_reason": self.retry_reason}
@@ -320,45 +311,16 @@ class CalibrationSession:
         if self.intro_end is not None and now_ns < self.intro_end:
             return {**common, "phase": "countdown" if self.intro_kind == "start" else "validation_intro",
                     "remaining_ms": (self.intro_end - now_ns) / 1e6}
-        if self.collect_end is not None:
-            elapsed = max(0, min(now_ns, self.collect_end) - self.collect_start)
-            support = self.collected_times[-1] - self.collected_times[0] if self.collected_times else 0
-            progress = min(elapsed / self.COLLECT_NS, len(self.collected) / MIN_SAMPLES,
-                           support / self.MIN_SUPPORT_SPAN_NS)
-            if self.collect_end > self.collect_start + self.COLLECT_NS:
-                progress = min(progress, 0.98)
-            return {**common, "phase": "capture", "progress": progress}
+        if self.hold.active:
+            return {**common, "phase": "capture", "progress": self.hold.progress(now_ns)}
         remaining_ms = max(0, (self.next_collect_at - now_ns) / 1e6)
         return {**common, "phase": "settle" if remaining_ms else "waiting", "remaining_ms": remaining_ms}
 
-    @staticmethod
-    def _clock_known(now: Timestamp):
-        return now.valid and now.clock_id != 0 and now.domain in (ClockDomain.HOST_MONOTONIC, ClockDomain.REPLAY)
-
-    def _clock_usable(self, now: Timestamp):
-        return (self._clock_known(now) and
-                (self.source_kind != SourceKind.LIVE or now.domain == ClockDomain.HOST_MONOTONIC))
-
-    def _eye_usable(self, eye, now: Timestamp):
-        if eye is None:
-            return False
-        point = eye.point
-        return not (
-            eye.source_kind != self.source_kind or point is None or len(point) != 2 or
-            not math.isfinite(eye.quality) or not self.MIN_QUALITY <= eye.quality <= 1 or
-            not eye.timestamp.valid or eye.timestamp.domain != now.domain or
-            eye.timestamp.clock_id != now.clock_id or
-            not 0 <= now.value_ns - eye.timestamp.value_ns <= self.MAX_INPUT_AGE_NS or
-            not all(math.isfinite(value) and 0 <= value <= 1 for value in point))
-
-    def usable(self, pair, now: Timestamp):
+    def usable(self, pair: EyePair | None, now: Timestamp) -> bool:
         """Both eyes fresh and paired: required for calibration samples."""
-        if (pair is None or len(pair) != 2 or not self._clock_usable(now) or
-                not all(self._eye_usable(eye, now) for eye in pair)):
-            return False
-        return abs(pair[0].timestamp.value_ns - pair[1].timestamp.value_ns) <= self.MAX_PAIR_GAP_NS
+        return pair_usable(pair, now, self.source_kind)
 
-    def tick(self, pair, now: Timestamp):
+    def tick(self, pair: EyePair | None, now: Timestamp) -> None:
         """Move the fit on by one frame of both eyes."""
         if not self._follow_clock(now) or self.paused or self.target is None:
             return
@@ -370,16 +332,16 @@ class CalibrationSession:
             if self.feedback_until is not None and now.value_ns >= self.feedback_until:
                 self._advance_target()
             return
-        if self.collect_end is None:
+        if not self.hold.active:
             self._start_due_hold(pair, now)
-        if self.collect_end is not None:
+        if self.hold.active:
             if self.usable(pair, now):
                 self._add_sample(pair)
             self._end_due_hold(now.value_ns)
 
-    def _follow_clock(self, now):
+    def _follow_clock(self, now: Timestamp) -> bool:
         """Start over when time jumps back or another clock takes over. False when this frame is no use."""
-        if not self._clock_known(now):
+        if not clock_known(now):
             return False
         clock = now.domain, now.clock_id
         if self.clock is not None and self.clock != clock:
@@ -392,14 +354,13 @@ class CalibrationSession:
         self.last_tick_ns = now.value_ns
         return True
 
-    def _start_due_hold(self, pair, now):
+    def _start_due_hold(self, pair: EyePair | None, now: Timestamp) -> None:
         if now.value_ns < self.next_collect_at:
             return
         if self.usable(pair, now):
             self.next_collect_at = None
-            self.collect_start = now.value_ns
-            self.collect_end = self.collect_start + self.COLLECT_NS
-            self._clear_hold()
+            self.hold = Hold()
+            self.hold.begin(now.value_ns)
             self.retry_reason = None
             self.message = "Hold your gaze on the centre until the ring fills."
         elif now.value_ns - self.next_collect_at >= self.WAIT_LIMIT_NS:
@@ -407,65 +368,29 @@ class CalibrationSession:
         else:
             self.message = "Waiting for both pupils. The marker will stay here."
 
-    def _add_sample(self, pair):
-        """Keep a pair when both eyes are new and it was seen during the hold."""
-        sequence = tuple(eye.sequence for eye in pair)
-        times = tuple(eye.timestamp.value_ns for eye in pair)
-        time_ns = min(times)
-        if self.last_collected is not None and not all(
-                current > previous for current, previous in zip(sequence, self.last_collected)):
-            return
-        if (time_ns < self.collect_start or max(times) > self.collect_end or
-                (self.collected_times and time_ns <= self.collected_times[-1])):
-            return
-        features = (*pair[0].point, *pair[1].point)
-        self.collected.append(features)
-        self.collected_times.append(time_ns)
-        self.last_collected = sequence
-        if self.stage == "validate":
+    def _add_sample(self, pair: EyePair) -> None:
+        features = self.hold.add(pair)
+        if features is not None and self.stage == "validate":
             points = self._predict_eyes(features)
-            if points is not None and all(self._finite_point(p) for p in points):
-                self._check_frames.append(points)
+            if points is not None and all(finite_point(p) for p in points):
+                self.hold.looks.append(points)
 
-    def _end_due_hold(self, now_ns):
-        times, planned_end = self.collected_times, self.collect_start + self.COLLECT_NS
+    def _end_due_hold(self, now_ns: int) -> None:
         # A hold is extended to let the eyes come back, and ends with the first good frame after that.
-        came_back = self.collect_end > planned_end and bool(times) and times[-1] > planned_end
-        if came_back and len(times) >= 2 and times[-1] - times[-2] > self.BLINK_GRACE_NS:
-            self.collect_start = self.collect_end = None
+        hold = self.hold
+        if hold.interrupted:
             self._retry("Tracking stopped during this dot.")
-        elif now_ns >= self.collect_end:
-            if not self._extend_hold(now_ns):
+        elif now_ns >= hold.end:
+            if not hold.extend(now_ns):
                 self._finish_collection(now_ns)
-        elif came_back and len(times) >= MIN_SAMPLES:
-            self.collect_end = now_ns
+        elif hold.came_back and len(hold.times) >= MIN_SAMPLES:
+            hold.end = now_ns
             self._finish_collection(now_ns)
 
-    def _extend_hold(self, now_ns):
-        """One bounded continuation of a supported hold, never a fresh attempt."""
-        end = self.collect_end
-        times = self.collected_times
-        if (end != self.collect_start + self.COLLECT_NS or len(times) < MIN_SAMPLES // 2 or
-                times[-1] - times[0] < self.MIN_SUPPORT_SPAN_NS or
-                end - times[-1] >= self.BLINK_GRACE_NS):
-            return False
-        if len(times) < MIN_SAMPLES:
-            if max(b - a for a, b in zip(times, times[1:])) >= self.BLINK_GRACE_NS:
-                return False
-            extra = self.COLLECT_NS
-        elif end - times[-1] > self.MAX_INPUT_AGE_NS:
-            extra = self.BLINK_GRACE_NS
-        else:
-            return False
-        if now_ns >= end + extra:
-            return False
-        self.collect_end += extra
-        return True
-
-    def _retry(self, reason: str, *, mismatch=False):
+    def _retry(self, reason: str, *, mismatch: bool = False) -> None:
         """Ask for the same dot again. mismatch: the eyes were seen, but not where the map puts them."""
         self.retry_reason = reason
-        self._clear_hold()
+        self.hold = Hold()
         self.attempt += 1
         if self.attempt >= self.MAX_ATTEMPTS:
             if self.rechecking and mismatch:
@@ -477,24 +402,21 @@ class CalibrationSession:
         self.intro_kind = self.intro_end = self.next_collect_at = None
         self.message = f"{reason} The marker stays here for another attempt."
 
-    def _stable_center(self):
-        if len(self.collected) < MIN_SAMPLES:
+    def _stable_center(self) -> Features | None:
+        count = len(self.hold.frames)
+        if count < MIN_SAMPLES:
             return None
-        center = tuple(statistics.median(row[axis] for row in self.collected) for axis in range(4))
-        deviations = tuple(
-            statistics.median(abs(row[axis] - center[axis]) for row in self.collected)
-            for axis in range(4)
-        )
+        center, spread = self.hold.center()
         # Scale the gate to the jitter this wearer actually shows: the median
         # spread of earlier holds, accepted or not, so one hold that contains
         # a glance away cannot loosen it and steady noise cannot stall it.
         typical = statistics.median(self.hold_spreads) if len(self.hold_spreads) >= 2 else 0
-        limit = min(self.MAX_SPREAD, max(self.MIN_SPREAD, 2.5 * typical))
-        self.hold_spreads.append(max(deviations))
-        self._hold_spread = (deviations, len(self.collected))
-        return center if max(deviations) <= limit else None
+        limit = min(self.MAX_SPREAD, max(MIN_SPREAD, 2.5 * typical))
+        self.hold_spreads.append(max(spread))
+        self._hold_spread = spread, count
+        return center if max(spread) <= limit else None
 
-    def _slipped(self, center):
+    def _slipped(self, center: Features) -> bool:
         """Compare the probe hold with the first hold of the same target."""
         (first, _), (first_spread, first_count) = self.training[0], self.training_spreads[0]
         spread, count = self._hold_spread
@@ -506,18 +428,11 @@ class CalibrationSession:
                 return True
         return False
 
-    def _late_movement(self):
-        """Both eyes changed fixation during acquisition. Retry, allowing longer to arrive."""
-        n = max(3, len(self.collected) // 5)
-        start = tuple(map(statistics.median, zip(*self.collected[:n])))
-        end = tuple(map(statistics.median, zip(*self.collected[-n:])))
-        return all(math.dist(start[i:i + 2], end[i:i + 2]) > 2 * self.MIN_SPREAD for i in (0, 2))
-
-    def _finish_collection(self, now_ns: int):
-        problem = self._hold_problem(self.collect_end)
-        self.collect_start = self.collect_end = None
-        if problem is None and self._late_movement():
-            self.settle_ns = self.SETTLE_NS + self.MIN_SUPPORT_SPAN_NS
+    def _finish_collection(self, now_ns: int) -> None:
+        problem = self.hold.problem()
+        self.hold.stop()
+        if problem is None and self.hold.moved():
+            self.settle_ns = self.SETTLE_NS + self.HESITANT_NS
             problem = "Keep looking at this dot. Take a little more time."
         center = self._stable_center() if problem is None else None
         if center is None:
@@ -542,15 +457,7 @@ class CalibrationSession:
         if not self.presentation_required:
             self.present_target(self.target_token, now_ns)
 
-    def _hold_problem(self, end_ns):
-        if len(self.collected) < MIN_SAMPLES:
-            return "Too few fresh binocular samples."
-        if (self.collected_times[-1] - self.collected_times[0] < self.MIN_SUPPORT_SPAN_NS or
-                end_ns - self.collected_times[-1] > self.MAX_INPUT_AGE_NS):
-            return "Tracking did not cover the full hold."
-        return None
-
-    def _keep_training_hold(self, center):
+    def _keep_training_hold(self, center: Features) -> None:
         if self.index == self.probe_index and self._slipped(center):
             self._fail("The glasses moved on your face during calibration: the first point "
                        "now reads differently. Settle them and start again.", moved=True)
@@ -561,26 +468,26 @@ class CalibrationSession:
             self.training.append((center, self.target))
             self.training_spreads.append(self._hold_spread)
 
-    def _keep_check_hold(self, center):
+    def _keep_check_hold(self, center: Features) -> str | None:
         """Score this check dot. Returns the reason when the hold cannot be used."""
-        centers, frames = self._predict_eyes(center), self._check_frames
+        centers, frames = self._predict_eyes(center), self.hold.looks
         if centers is None:
             return "Validation feature is outside the calibrated range."
-        if len(frames) < MIN_SAMPLES or len(frames) / len(self.collected) < 0.8:
+        if len(frames) < MIN_SAMPLES or len(frames) / len(self.hold.frames) < 0.8:
             return "Too few consistent validation predictions."
         if math.dist(*centers) > MAX_DISAGREEMENT:
             return "The eyes disagree. Check that both cameras still see the pupils."
         self.checks.add(self.target, centers, frames)
         return None
 
-    def _advance_target(self):
+    def _advance_target(self) -> None:
         """Advance only after the captured cue was presented for its full duration."""
         self.feedback_pending = False
         self.feedback_until = None
         self.index += 1
         self._present_anew()
         self.intro_kind = self.intro_end = self.next_collect_at = None
-        self._clear_hold()
+        self.hold = Hold()
         training = self.stage == "calibrate"
         if self.index < len(self.train_targets if training else self.validation_targets):
             self.message = "Follow the marker."
@@ -589,7 +496,7 @@ class CalibrationSession:
         else:
             self._judge_checks()
 
-    def _fit_maps(self):
+    def _fit_maps(self) -> None:
         try:
             self.models = fit_eye_maps(self.api, self.mode, self.training)
         except (SdkError, ValueError):
@@ -604,7 +511,7 @@ class CalibrationSession:
         self.intro_kind = "validation"
         self.message = "Training complete. Independent checks start next."
 
-    def _judge_checks(self):
+    def _judge_checks(self) -> None:
         self.metrics = {"calibration_mode": self.mode, **self.checks.metrics(),
                         "hold_spread": statistics.median(self.hold_spreads)}
         if self.rechecking:
@@ -622,7 +529,7 @@ class CalibrationSession:
         self.calibration_id = secrets.randbits(64) or 1
         self.message = "Screen mapping passed. Keep your head in the same position."
 
-    def export(self):
+    def export(self) -> dict | None:
         """The fitted mapping's inputs as plain numbers, for saving per wearer."""
         if self.stage != "live" or self.mapping_suspect:
             return None
@@ -631,7 +538,7 @@ class CalibrationSession:
                 "training": [[*center, *target] for center, target in self.training],
                 "metrics": self.metrics}
 
-    def restore(self, mapping):
+    def restore(self, mapping: dict) -> bool:
         """Refit a saved mapping. Returns False, leaving the session unchanged,
         when the record is malformed or no longer fits."""
         try:
@@ -650,7 +557,7 @@ class CalibrationSession:
         self.metrics = mapping.get("metrics")
         return True
 
-    def _can_restore(self, mapping):
+    def _can_restore(self, mapping: dict) -> bool:
         """Whether a record from disk is whole and good enough. May raise when it is not."""
         metrics = mapping.get("metrics")
         if metrics is None:
@@ -666,7 +573,7 @@ class CalibrationSession:
                 all(len(row) == 6 and all(type(value) in (int, float) and 0 <= value <= 1 for value in row)
                     for row in mapping["training"]))
 
-    def _predict_eyes(self, feature):
+    def _predict_eyes(self, feature: Features) -> list[Point] | None:
         if self.models is None:
             return None
         points = [model.predict(*feature[axis:axis + 2]) for model, axis in zip(self.models, (0, 2))]
@@ -674,103 +581,20 @@ class CalibrationSession:
             return None
         return points
 
-    @staticmethod
-    def _finite_point(point):
-        return point is not None and len(point) == 2 and all(math.isfinite(v) for v in point)
+    def estimate(self, pair: EyePair | None, now: Timestamp) -> GazeSample:
+        """The gaze for one frame, as it is exported."""
+        gaze = self.gaze.look(self.models if self.stage == "live" else None, pair, now, doubted=self.quarantined)
+        if self.gaze.disagreeing and not self.quarantined:
+            self.fit_warning_pending = True
+        if isinstance(gaze, InvalidReason):
+            return self._sample(now, invalid_reason=gaze)
+        x, y = gaze.point
+        return self._sample(gaze.seen, valid=True, invalid_reason=InvalidReason.NONE, x=x, y=y,
+                            eye_mask=gaze.eye_mask, estimate_kind=EstimateKind.FILTERED)
 
-    def estimate(self, pair, now: Timestamp) -> GazeSample:
-        """The gaze for one frame. pair is (right eye, left eye); either may be
-        None. Each eye has its own map, so one fresh eye is enough."""
-        self.sequence += 1
-        self.eye_estimates, self.eye_estimates_ns = {}, now.value_ns
-        self.unfiltered_point = None
-        if self.motion is not None:
-            self.motion.fresh = False
-        if self.stage != "live":
-            return self._no_gaze(now, InvalidReason.NO_CALIBRATION)
-        eyes = pair if pair is not None and len(pair) == 2 and self._clock_usable(now) else ()
-        fresh = {index: eye for index, eye in enumerate(eyes) if self._eye_usable(eye, now)}
-        gazes = self._map_eyes(fresh)
-        self._show_eyes(gazes)
-        if not gazes:
-            return self._no_gaze(now, InvalidReason.LOW_CONFIDENCE if fresh else InvalidReason.NO_EYE)
-        gazes = self._from_one_moment(gazes)
-        if len(gazes) == 2 and not self._eyes_agree(gazes):
-            return self._no_gaze(now, InvalidReason.LOW_CONFIDENCE)
-        if self._conflict or self.quarantined:
-            self.eye_estimates.clear()
-            return self._no_gaze(now, InvalidReason.LOW_CONFIDENCE)
-        if self.motion is not None:
-            self.eye_estimates.clear()
-            gazes = self.motion.correct(gazes, now)
-            if not gazes:
-                return self._no_gaze(now, InvalidReason.LOW_CONFIDENCE)
-            self._show_eyes(gazes)
-        return self._gaze(gazes)
-
-    def _map_eyes(self, eyes):
-        """{0 right, 1 left: (screen point, when it was seen, pupil quality)} for each eye its map covers."""
-        points = {index: self.models[index].predict(*eye.point) for index, eye in eyes.items()}
-        return {index: (points[index], eye.timestamp, eye.quality) for index, eye in eyes.items()
-                if self._finite_point(points[index])}
-
-    def _show_eyes(self, gazes):
-        """Each eye's own estimate, for the on-screen dot only (dot_presenter).
-        The exported sample keeps its strict gates."""
-        self.eye_estimates = {index: (point, quality, stamp.value_ns)
-                              for index, (point, stamp, quality) in gazes.items()}
-
-    def _from_one_moment(self, gazes):
-        """Both eyes when they were seen together, else only the newer one."""
-        if len(gazes) < 2:
-            return gazes
-        right_ns, left_ns = (gazes[index][1].value_ns for index in (0, 1))
-        if abs(right_ns - left_ns) <= self.MAX_PAIR_GAP_NS:
-            return gazes
-        newer = 0 if right_ns > left_ns else 1
-        return {newer: gazes[newer]}
-
-    def _eyes_agree(self, gazes):
-        """False while the eyes point to different places. When that lasts, the fit is no longer trusted."""
-        (right, right_time, _), (left, left_time, _) = gazes[0], gazes[1]
-        if math.dist(right, left) <= MAX_DISAGREEMENT:
-            self._conflict_start = self._conflict_last = None
-            self._conflict = False
-            return True
-        if self.motion is not None:
-            self.eye_estimates.clear()
-            self.motion.problem = "Eyes disagree. Check the glasses and camera arms."
-        seen_ns = min(right_time.value_ns, left_time.value_ns)
-        if self._conflict_last is None or seen_ns - self._conflict_last > self.MAX_INPUT_AGE_NS:
-            self._conflict_start = seen_ns
-        self._conflict_last = seen_ns
-        if not self.quarantined and seen_ns - self._conflict_start >= self.CONFLICT_NS:
-            self._conflict = self.fit_warning_pending = True
-        return False
-
-    def _gaze(self, gazes):
-        point = tuple(sum(gaze[0][axis] for gaze in gazes.values()) / len(gazes) for axis in range(2))
-        seen = min((gaze[1] for gaze in gazes.values()), key=lambda stamp: stamp.value_ns)
-        if self.motion is not None and self.motion.sample_pose.value_ns < seen.value_ns:
-            seen = self.motion.sample_pose
-        self.unfiltered_point = point
-        x, y = self._smooth(point, sum(gaze[1].value_ns for gaze in gazes.values()) // len(gazes))
-        return self._sample(seen, valid=True, invalid_reason=InvalidReason.NONE, x=x, y=y,
-                            eye_mask=sum(1 << index for index in gazes), estimate_kind=EstimateKind.FILTERED)
-
-    def _smooth(self, point, time_ns):
-        if self._smoothed_ns is not None and not 0 < time_ns - self._smoothed_ns <= self.SMOOTHING_GAP_NS:
-            self._smoother = OneEuro(**self.SMOOTHING)
-        dt = None if self._smoothed_ns is None else (time_ns - self._smoothed_ns) / 1e9
-        self._smoothed_ns = time_ns
-        return self._smoother.update(point, dt)
-
-    def _no_gaze(self, now, reason):
-        return self._sample(now, invalid_reason=reason)
-
-    def _sample(self, seen, **result):
+    def _sample(self, seen: Timestamp, **result: object) -> GazeSample:
         return GazeSample(
-            stream_id=1, sequence=self.sequence, sample_time=seen,
+            stream_id=1, sequence=self.gaze.sequence, sample_time=seen,
             source_kind=self.source_kind, origin_kind=self.source_kind,
             coordinate_space=CoordinateSpace.SURFACE_NORMALIZED, space_id=self.space_id,
             model_id=QUICK_MODEL_ID if self.mode == "quick" else FULL_MODEL_ID,

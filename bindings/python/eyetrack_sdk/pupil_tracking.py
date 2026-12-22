@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from . import Orientation, SdkError
 from .capture import CapturedFrame
-from .experimental import EyeFeature
-from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, Timestamp, _integer
+from .experimental import ExperimentalApi, EyeFeature
+from .pupil_detector import PupilDetector
+from .samples import (MAX_INPUT_AGE_NS, CameraRole, ClockDomain, FrameMetadata, SampleApi, SourceKind, Timestamp,
+                      _integer)
+
+Roi = tuple[int, int, int, int]  # Left, top, width and height in the upright image.
 
 
 class OneEuro:
@@ -15,15 +20,15 @@ class OneEuro:
     still, almost raw positions during saccades. Positions and radii only; the
     detector's own gates still decide validity."""
 
-    def __init__(self, min_cutoff=1.2, beta=0.5, d_cutoff=1.0, jump=1.5):
+    def __init__(self, min_cutoff: float = 1.2, beta: float = 0.5, d_cutoff: float = 1.0, jump: float = 1.5):
         self.min_cutoff, self.beta, self.d_cutoff, self.jump = min_cutoff, beta, d_cutoff, jump
         self.x = self.dx = None
 
     @staticmethod
-    def _alpha(cutoff, dt):
+    def _alpha(cutoff: float, dt: float) -> float:
         return 1.0 / (1.0 + (1.0 / (2 * math.pi * cutoff)) / dt)
 
-    def update(self, values, dt):
+    def update(self, values: Sequence[float], dt: float | None) -> tuple[float, ...]:
         if dt is None or dt <= 0 or self.x is None:
             self.x, self.dx = list(values), [0.0] * len(values)
             return tuple(values)
@@ -46,7 +51,7 @@ class OneEuro:
 @dataclass(frozen=True)
 class PupilTrackingResult:
     feature: EyeFeature
-    roi: tuple[int, int, int, int]
+    roi: Roi
     state: str
     reason: str | None = None
     configuration_changed: bool = False
@@ -58,7 +63,6 @@ class PupilTracker:
 
     A pupil found by searching must be found a second time before it counts, so
     that one dark spot cannot become a gaze. All times come from the frames."""
-    MAX_INPUT_AGE_NS = 100_000_000
     # After this long without a pupil, its last known size no longer rules out others.
     FORGET_SIZE_NS = 400_000_000
     MIN_REGION = 16
@@ -67,8 +71,9 @@ class PupilTracker:
     # Below this elongation the fitted angle is numerically meaningless.
     ROUND_ELONGATION = 0.18
 
-    def __init__(self, api, *, orientation=Orientation.IDENTITY, source_kind=SourceKind.LIVE,
-                 camera_role=None, detector=None):
+    def __init__(self, api: ExperimentalApi, *, orientation: Orientation = Orientation.IDENTITY,
+                 source_kind: SourceKind = SourceKind.LIVE, camera_role: CameraRole | None = None,
+                 detector: PupilDetector | None = None):
         self.api, self.samples = api, SampleApi(api.sdk)
         self.detector = api if detector is None else detector
         self.orientation, self.source_kind = Orientation(orientation), SourceKind(source_kind)
@@ -77,7 +82,7 @@ class PupilTracker:
         self.camera_role = None if camera_role is None else CameraRole(camera_role)
         self.reset()
 
-    def reset(self, roi=None):
+    def reset(self, roi: Roi | None = None) -> None:
         if roi is not None:
             roi = tuple(_integer(value, 32) for value in roi)
             if len(roi) != 4 or min(roi[2:]) < self.MIN_REGION:
@@ -96,10 +101,10 @@ class PupilTracker:
                             "last_reacquisition_ms": None}
 
     @property
-    def statistics(self):
+    def statistics(self) -> dict[str, float | None]:
         return dict(self._statistics)
 
-    def _region(self, feature, velocity=(0.0, 0.0)):
+    def _region(self, feature: EyeFeature, velocity: tuple[float, float] = (0.0, 0.0)) -> Roi:
         # The region leads the measured per-frame velocity by up to a quarter of
         # its size: a saccade must not leave the search window between frames.
         width, height = self._size
@@ -113,7 +118,7 @@ class PupilTracker:
             region_width, region_height,
         )
 
-    def _expanded(self, roi):
+    def _expanded(self, roi: Roi) -> Roi:
         # Grow gradually: a search region that reaches full frame in ~4 frames
         # exposes every dark structure in the image to the candidate pool.
         width, height = self._size
@@ -125,7 +130,7 @@ class PupilTracker:
             expanded_width, expanded_height,
         )
 
-    def _lost(self, now_ns=None, *, keep_pending=False):
+    def _lost(self, now_ns: int | None = None, *, keep_pending: bool = False) -> None:
         if self._prior is not None:
             self._statistics["losses"] += 1
         if self._ever_tracked and self._loss_ns is None and now_ns is not None:
@@ -137,12 +142,13 @@ class PupilTracker:
         self._smoother = OneEuro()
         self.state = "lost"
 
-    def invalidate(self, reason, *, now_ns=None, configuration_changed=False):
+    def invalidate(self, reason: str, *, now_ns: int | None = None,
+                   configuration_changed: bool = False) -> PupilTrackingResult:
         self._lost(self._received if now_ns is None else now_ns)
         return PupilTrackingResult(EyeFeature.missing(), self.roi or (0, 0, 16, 16),
                                    self.state, reason, configuration_changed)
 
-    def _compatible(self, feature):
+    def _compatible(self, feature: EyeFeature) -> bool:
         if not feature.valid:
             return False
         if self._last_good is None:
@@ -152,7 +158,7 @@ class PupilTracker:
             (feature.radius_y, self._last_good.radius_y),
         ))
 
-    def _accept(self, feature, input_ns):
+    def _accept(self, feature: EyeFeature, input_ns: int) -> PupilTrackingResult:
         if self._ever_tracked and self._loss_ns is not None:
             self._statistics["reacquisitions"] += 1
             self._statistics["last_reacquisition_ms"] = (input_ns - self._loss_ns) / 1e6
@@ -194,7 +200,7 @@ class PupilTracker:
         was_tracking = self._prior is not None
         return self._refine(image, self._received) or self._search(image, self._received, was_tracking)
 
-    def _reject_input(self, metadata, now):
+    def _reject_input(self, metadata: FrameMetadata, now: Timestamp) -> PupilTrackingResult | None:
         """A result when this frame must not be used: wrong camera, wrong clock or too old."""
         stamp = metadata.received_time
         if metadata.source_kind != self.source_kind:
@@ -212,11 +218,11 @@ class PupilTracker:
         age = now.value_ns - stamp.value_ns
         if age < 0:
             return self.invalidate("future_input")
-        if age > self.MAX_INPUT_AGE_NS:
+        if age > MAX_INPUT_AGE_NS:
             return self.invalidate("stale_input", now_ns=now.value_ns)
         return None
 
-    def _reject_geometry(self, metadata):
+    def _reject_geometry(self, metadata: FrameMetadata) -> PupilTrackingResult | None:
         """A result when the stream changed or repeated itself. Otherwise the region fits the image."""
         stamp = metadata.received_time
         size = self.api.sdk.dimensions(metadata.width, metadata.height, self.orientation)
@@ -244,18 +250,18 @@ class PupilTracker:
             return self.invalidate("non_monotonic_input", now_ns=stamp.value_ns)
         return None
 
-    def _search_everywhere(self):
+    def _search_everywhere(self) -> None:
         self.roi = (0, 0, *self._size)
         self._base = tuple(map(min, self._size, self.TRACKING_REGION))
 
-    def _refine(self, image, seen_ns):
+    def _refine(self, image: tuple, seen_ns: int) -> PupilTrackingResult | None:
         """Follow the last pupil, or the candidate awaiting confirmation. None
         when it was not found, with the region grown for a search."""
         confirmed = self._prior is not None
         prior, prior_ns = (self._prior, self._prior_ns) if confirmed else (self._pending, self._pending_ns)
         if prior is None:
             return None
-        if seen_ns - prior_ns > self.MAX_INPUT_AGE_NS:
+        if seen_ns - prior_ns > MAX_INPUT_AGE_NS:
             # An expired confirmed prior must not erase an unconfirmed
             # candidate: it may be the pupil already found again and only
             # awaiting confirmation. An expired pending is dropped instead.
@@ -282,7 +288,7 @@ class PupilTracker:
         self.roi = self._expanded(self.roi)
         return None
 
-    def _search(self, image, seen_ns, was_tracking):
+    def _search(self, image: tuple, seen_ns: int, was_tracking: bool) -> PupilTrackingResult:
         """Look for a pupil without a prior. One found here must be confirmed by the next frame."""
         try:
             feature = self.detector.detect(*image, roi=self.roi)
