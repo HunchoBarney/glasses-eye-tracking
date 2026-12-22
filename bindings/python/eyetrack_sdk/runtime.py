@@ -204,7 +204,7 @@ class TrackingRuntime:
                                    detector=make_detector(self.detector, self.experimental))
             tracker_generation = None
             next_stats = time.monotonic() + 0.5
-            presence = EyePresence()
+            presence, presence_failed = EyePresence(), False
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -230,8 +230,13 @@ class TrackingRuntime:
                 try:
                     presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
                                      metadata.pixel_format, feature.valid, metadata.received_time.value_ns)
-                except (AttributeError, TypeError, ValueError):
-                    pass  # Presence is optional evidence; never stop the eye pipeline for it.
+                except Exception:
+                    # Not knowing is no reason to hide the dot: count this frame as one that shows an eye.
+                    presence.last_eye_like_ns = metadata.received_time.value_ns
+                    if not presence_failed:
+                        logger.exception("Could not tell whether the %s camera sees an eye",
+                                         EYE_LABELS[role].lower())
+                    presence_failed = True
                 point = (feature.x / (width - 1), feature.y / (height - 1)) if feature.valid else None
                 observation = EyeObservation(
                     metadata.sequence, metadata.received_time, metadata.source_kind,

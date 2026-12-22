@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, Orientation, Sdk
+from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.feature_log import (
     FeatureRecorder, SCHEMA_VERSION, read_feature_log, replay_observations, summarize)
@@ -359,7 +359,8 @@ class RuntimeHookTests(unittest.TestCase):
                     return None
                 stamps.append(runtime.capture_api.now())
                 return SimpleNamespace(data=b"", row_stride=320, metadata=SimpleNamespace(
-                    sequence=self.sequence, width=320, height=240, received_time=stamps[-1],
+                    sequence=self.sequence, width=320, height=240, pixel_format=PixelFormat.BGR24,
+                    received_time=stamps[-1],
                     source_kind=SourceKind.LIVE))
 
             def stats(self):
