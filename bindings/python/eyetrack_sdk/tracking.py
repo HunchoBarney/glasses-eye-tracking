@@ -662,34 +662,36 @@ class CalibrationSession:
         """Refit a saved mapping. Returns False, leaving the session unchanged,
         when the record is malformed or no longer fits."""
         try:
-            metrics = mapping.get("metrics") if isinstance(mapping, dict) else None
-            if metrics is not None and (not isinstance(metrics, dict) or not passed(metrics)):
-                return False
-            if self.source_kind == SourceKind.LIVE and metrics is None:
-                return False
-            width, height = mapping["width"], mapping["height"]
-            if (mapping["mode"] not in ("quick", "full") or
-                    any(mapping[key] != value for key, value in self.SAVED_FORMAT.items()) or
-                    type(width) is not int or type(height) is not int or min(width, height) < 100 or
-                    any(len(row) != 6 for row in mapping["training"]) or
-                    not all(type(value) in (int, float) and 0 <= value <= 1
-                            for row in mapping["training"] for value in row) or
-                    type(mapping["calibration_id"]) is not int or not 0 < mapping["calibration_id"] < (1 << 64)):
+            if not self._can_restore(mapping):
                 return False
             training = [(tuple(row[:4]), tuple(row[4:])) for row in mapping["training"]]
-            if mapping["mode"] == "full" and self.api is None:
-                return False
             models = fit_eye_maps(self.api, mapping["mode"], training)
-        except (KeyError, TypeError, ValueError, OverflowError, SdkError):
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, SdkError):
             return False
         if not all(0 <= model.training_rms <= MAX_TRAINING_RMS for model in models):
             return False
-        self.width, self.height = width, height
+        self.width, self.height = mapping["width"], mapping["height"]
         self.reset("Restored your saved screen mapping.")
         self.stage, self.mode, self.models, self.training = "live", mapping["mode"], models, training
         self.calibration_id = mapping["calibration_id"]
         self.metrics = mapping.get("metrics")
         return True
+
+    def _can_restore(self, mapping):
+        """Whether a record from disk is whole and good enough. May raise when it is not."""
+        metrics = mapping.get("metrics")
+        if metrics is None:
+            if self.source_kind == SourceKind.LIVE:
+                return False
+        elif not isinstance(metrics, dict) or not passed(metrics):
+            return False
+        width, height, calibration_id = mapping["width"], mapping["height"], mapping["calibration_id"]
+        return (mapping["mode"] in ("quick", "full") and (mapping["mode"] == "quick" or self.api is not None) and
+                all(mapping[key] == value for key, value in self.SAVED_FORMAT.items()) and
+                type(width) is int and type(height) is int and min(width, height) >= 100 and
+                type(calibration_id) is int and 0 < calibration_id < 1 << 64 and
+                all(len(row) == 6 and all(type(value) in (int, float) and 0 <= value <= 1 for value in row)
+                    for row in mapping["training"]))
 
     def _predict_eyes(self, feature):
         if self.models is None:

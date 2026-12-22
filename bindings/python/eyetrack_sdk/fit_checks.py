@@ -89,7 +89,7 @@ def _rms(values):
     return math.sqrt(sum(value * value for value in values) / len(values))
 
 
-def passed(metrics) -> bool:
+def passed(metrics: dict) -> bool:
     """Whether these metrics, new or read back from a file, belong to a fit good enough to use."""
     count = metrics["held_out_targets"]
     samples = metrics["validation_samples"]
@@ -98,13 +98,9 @@ def passed(metrics) -> bool:
             not all(type(n) is int and n >= MIN_SAMPLES for n in samples) or
             not all(0 <= row["error_normalized"] <= MAX_ERROR for row in errors)):
         return False
-    # Fits saved by older versions lack some of the fields below.
-    if "agreeing_samples" in metrics:
-        agreeing = metrics["agreeing_samples"]
-        if len(agreeing) != count or not all(
-                type(n) is int and max(MIN_SAMPLES, total / 2) <= n <= total
-                for n, total in zip(agreeing, samples)):
-            return False
+    # Fits saved by older versions lack the agreeing samples, the eyes and the maximum.
+    if "agreeing_samples" in metrics and not _mostly_agree(metrics["agreeing_samples"], samples):
+        return False
     eyes = metrics.get("eyes", [])
     if "eyes" in metrics and (not isinstance(eyes, list) or len(eyes) != 2):
         return False
@@ -112,3 +108,9 @@ def passed(metrics) -> bool:
     return all(0 <= result["normalized_rms"] <= MAX_RMS and
                0 <= result.get("normalized_max", worst) <= MAX_ERROR and
                0 <= result["normalized_scatter_rms"] <= MAX_SCATTER for result in (metrics, *eyes))
+
+
+def _mostly_agree(agreeing, samples):
+    """In at least half the frames of every dot, both eyes were on the same place."""
+    return len(agreeing) == len(samples) and all(
+        type(n) is int and max(MIN_SAMPLES, total / 2) <= n <= total for n, total in zip(agreeing, samples))
