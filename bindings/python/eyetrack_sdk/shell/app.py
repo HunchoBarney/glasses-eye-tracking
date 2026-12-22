@@ -21,10 +21,10 @@ import time
 
 PROCESS_START_NS = time.monotonic_ns()
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPointF, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
 
 from .. import Feature, Sdk, load_camera_profile
 from ..app_controller import AppController, CommandError
@@ -35,7 +35,7 @@ from ..dot_presenter import DotPresenter
 from ..error_log import start_error_log
 from ..feature_log import FeatureRecorder
 from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOTKEY
-from ..onboarding import EYE_ROLES, plan_cameras, write_profile
+from ..onboarding import EYE_ROLES, write_profile
 from ..presentation import ReferencePresenter
 from ..pupil_detector import DEFAULT_DETECTOR, DETECTORS
 from ..status import tray_status
@@ -44,9 +44,11 @@ from . import theme
 from .flyout import Flyout, Toast
 from .overlay import AlignScreen, DotOverlay, ScreenFitStage, physical_rect
 from .pointer import PhysicalPointer, PointerActions
+from .reconnect import Reconnect
 from .settings_window import SettingsWindow
 from .setup_window import CAMERAS_STOPPED, SetupWindow
-from .widgets import app_image, draw_icon
+from .tray import Tray, tray_place
+from .widgets import app_image
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +60,6 @@ LIBRARY_CANDIDATES = tuple(REPO / ".build" / preset / configuration / filename
 LEGACY_PROFILE = REPO / ".local" / "cameras.windows.json"
 MOTION = {"steady": (0.5, 0.6), "balanced": (DotPresenter.DEAD_ZONE_DEG, DotPresenter.SMOOTHING["min_cutoff"]),
           "responsive": (0.15, 2.0)}
-RECONNECT_BACKOFF_S = (1, 2, 4, 8, 10)
 
 
 def find_library(explicit=None):
@@ -92,32 +93,6 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
             QTimer.singleShot(0, lambda: self.shell.hotkey(action))
             return True, 0
         return False, 0
-
-
-def tray_icon_image(color, dark_taskbar):
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    draw_icon(painter, "eye", QRectF(4, 6, 52, 52), "#ffffff" if dark_taskbar else "#1b1b1b", 1.7)
-    p = theme.DARK if dark_taskbar else theme.LIGHT
-    painter.setPen(QPen(QColor("#202020" if dark_taskbar else "#f3f3f3"), 5))
-    painter.setBrush(QColor(theme.SIGNAL if color in ("danger", "warning") else p.status(color)))
-    painter.drawEllipse(QPointF(49, 49), 10, 10)
-    painter.end()
-    return QIcon(pixmap)
-
-
-def dark_taskbar():
-    if sys.platform != "win32":
-        return False
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
-            return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 0
-    except OSError:
-        return True
 
 
 class TrayApp(QObject):
@@ -162,16 +137,13 @@ class TrayApp(QObject):
         self.flyout = Flyout()
         self.flyout.action.connect(self.do)
         self.measure = {"start_ns": PROCESS_START_NS}
-        self._reconnect = {"attempt": 0, "at": None}
+        self.reconnect = Reconnect(self)
         self._lost_since = self._lost_notified = None
         self._fault_notified = False
         self._weak = {}
         self._prompted_session = None
         self._mode_offer = None
         self._notice_action = None
-        self._recovery_scan_at = 0
-        self._offered_pair = None
-        self._pair_missing = False
         self._fit_cancelled = False
         self._discovery = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eyetrack-discovery")
         self._scan = None
@@ -205,7 +177,7 @@ class TrayApp(QObject):
             signal.connect(lambda *_: QTimer.singleShot(200, self.update_displays))
         self.tray = None
         if tray and QSystemTrayIcon.isSystemTrayAvailable():
-            self._build_tray()
+            self.tray = Tray(self)
         self._hotkey_window = QWidget()
         self._hotkey_filter = None
         if not self._isolated and QGuiApplication.platformName() == "windows" and sys.platform == "win32":
@@ -346,59 +318,10 @@ class TrayApp(QObject):
 
     # Tray ----------------------------------------------------------------------
 
-    def _build_tray(self):
-        self.tray = QSystemTrayIcon(tray_icon_image("neutral", dark_taskbar()), self)
-        self.tray.setToolTip("EyeTrack")
-        self.tray.activated.connect(self._tray_activated)
-        self.menu = QMenu()
-        self.menu.aboutToShow.connect(self._fill_menu)
-        self.tray.setContextMenu(self.menu)
-        self.tray.show()
-
-    def _fill_menu(self):
-        self.menu.clear()
-        status = tray_status(self.status_context(time.monotonic_ns()))
-        if status.get("action"):
-            self.menu.addAction(status["action_label"], lambda: self.do(status["action"]))
-            self.menu.addSeparator()
-        if self.has_mapping() and not self.paused:
-            dot = self.menu.addAction("Show gaze dot", lambda: self.do("toggle_dot"))
-            dot.setCheckable(True)
-            dot.setChecked(self.settings["show_dot"])
-            if self.head_motion():
-                self.menu.addAction("Use eyes only", lambda: self.do("stop_motion"))
-            elif not self.controller.fit_suspect:
-                fix = self.menu.addAction("Adjust dot…", lambda: self.do("fix_offset"))
-                fix.setEnabled(self.can_point())
-                if self.pointer_actions.can_undo():
-                    self.menu.addAction("Undo adjustment", lambda: self.do("undo_offset"))
-                self.menu.addAction("Head movement preview…", lambda: self.do("motion"))
-        if not self.setup_needed and not self.paused:
-            if status["action"] == "reconnect":
-                self.menu.addAction("Check connection", lambda: self.do("setup"))
-            elif not status["action"] and not self.head_motion():
-                self.menu.addAction("Check eye views", lambda: self.do("check_fit"))
-            self.menu.addAction("Pause tracking", lambda: self.do("pause"))
-            self.menu.addSeparator()
-        self.menu.addAction("Wearers", lambda: self.do("wearers"))
-        self.menu.addAction("Settings", lambda: self.do("settings"))
-        self.menu.addAction("Quit EyeTrack", lambda: self.do("quit"))
-
-    def _tray_activated(self, reason):
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.open_flyout()
-
-    def _tray_screen(self):
-        anchor = self.tray.geometry() if self.tray else None
-        screen = (QGuiApplication.screenAt(anchor.center()) if anchor is not None and anchor.isValid() else None)
-        return anchor, screen or QGuiApplication.primaryScreen()
-
     def open_flyout(self):
         self._status = None
         self.flyout.update_view(self.flyout_model())
-        anchor, screen = self._tray_screen()
-        from PySide6.QtCore import QRect
-        self.flyout.open_at(anchor or QRect(), screen)
+        self.flyout.open_at(*tray_place(self.tray))
 
     def flyout_model(self):
         return {"status": self.status(),
@@ -412,8 +335,14 @@ class TrayApp(QObject):
 
     def notify(self, title, text="", kind="info", actions=(), seconds=4.0):
         self._notice_action = actions[0][0] if actions else None
-        _, screen = self._tray_screen()
+        _, screen = tray_place(self.tray)
         self.toast.notify(title, text, kind=kind, actions=actions, seconds=seconds, screen=screen)
+
+    def dismiss_notice(self, action):
+        """Hide the notice whose first button is this action, once the problem is over."""
+        if self._notice_action == action:
+            self.toast.hide()
+            self._notice_action = None
 
     # Commands ------------------------------------------------------------------
 
@@ -437,8 +366,8 @@ class TrayApp(QObject):
         elif action == "fit_screen":
             self.open_setup("screen")
         elif action == "reconnect":
-            self._reconnect = {"attempt": 0, "at": None}
-            self._restart_cameras()
+            self.reconnect.retry_from_start()
+            self.restart_cameras()
         elif action == "settings":
             self.open_settings()
         elif action == "motion":
@@ -496,10 +425,10 @@ class TrayApp(QObject):
             return "Show the gaze dot to enable pointer actions."
         if self.draft:
             return "Finish setting up this wearer first."
-        status = tray_status(self.status_context(time.monotonic_ns()))
+        status = self.fresh_status()
         return status["detail"] if status["action"] else "Look steadily at the screen and try again."
 
-    def _restart_cameras(self):
+    def restart_cameras(self):
         if self.paused or self.camera_settings is None:
             return
         if self.controller.stopped:
@@ -841,8 +770,6 @@ class TrayApp(QObject):
         if dot.get("state") != "lost":
             return None
         reason = dot.get("message") or "Waiting for the screen and both eyes."
-        if "Screen lock lost" in reason:
-            return "Lost the screen. Face all four edges and try again."
         if "synchronized" in reason:
             return "Keep still while the cameras catch up."
         return reason
@@ -901,7 +828,7 @@ class TrayApp(QObject):
         return f"{visibility} · {dot.get('state', 'off').replace('_', ' ')}"
 
     def report_text(self):
-        status = tray_status(self.status_context(time.monotonic_ns()))
+        status = self.fresh_status()
         lines = ["EyeTrack diagnostics (no images, names or device IDs)",
                  f"Connection: {self.controller.connection_state}",
                  f"Simulated: {self.sim is not None}",
@@ -1001,7 +928,7 @@ class TrayApp(QObject):
             self.controller.tick()
         except CommandError:
             pass
-        self._auto_reconnect()
+        self.reconnect.tick(time.monotonic())
         self._prompt_for_match()
         if self.alignment:
             self._update_alignment()
@@ -1020,45 +947,6 @@ class TrayApp(QObject):
         if time.monotonic() >= self._next_displays:
             self._next_displays = time.monotonic() + 2
             self.update_displays()
-
-    def _auto_reconnect(self):
-        controller = self.controller
-        if self.paused or controller.wants_quit or self.camera_settings is None or self.setup_needed:
-            return
-        if controller.connection_state == "connected":
-            if self._notice_action == "reconnect":
-                self.toast.hide()
-                self._notice_action = None
-            self._reconnect["attempt"] = 0
-            self._reconnect["at"] = None
-            self._offered_pair = None
-            self._pair_missing = False
-            return
-        if controller.connection_state not in ("error", "stopped"):
-            return
-        now = time.monotonic()
-        if (controller.connection_state == "error" and now >= self._recovery_scan_at and
-                (self.setup_window is None or self.setup_window.flow.step != "connect")):
-            cameras = self.cameras()
-            if cameras is not None:
-                self._recovery_scan_at = now + 1
-                plan = plan_cameras(cameras, self.camera_settings.profile)
-                if self._pair_missing and plan.from_profile:
-                    self._reconnect = {"attempt": 0, "at": now}
-                self._pair_missing = not plan.from_profile
-                if plan.found and not plan.from_profile and plan.eyes != self._offered_pair:
-                    self._offered_pair = plan.eyes
-                    window = self.setup_window or self.open_setup()
-                    window.flow.reconnect_pair(plan)
-                    window.show()
-        if self._reconnect["at"] is None:
-            delay = RECONNECT_BACKOFF_S[min(self._reconnect["attempt"], len(RECONNECT_BACKOFF_S) - 1)]
-            self._reconnect["at"] = now + delay
-            return
-        if now >= self._reconnect["at"]:
-            self._reconnect["attempt"] += 1
-            self._reconnect["at"] = None
-            self._restart_cameras()
 
     def _prompt_for_match(self):
         controller = self.controller
@@ -1145,9 +1033,16 @@ class TrayApp(QObject):
                 "offscreen": bool(dot.get("edge")), "one_eye": one_eye, "weak_eye": weak,
                 "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0}
 
+    def connecting_in_setup(self):
+        """Setup is already looking for the cameras itself."""
+        return self.setup_window is not None and self.setup_window.flow.step == "connect"
+
+    def fresh_status(self):
+        return tray_status(self.status_context(time.monotonic_ns()))
+
     def status(self):
         if self._status is None:
-            self._status = tray_status(self.status_context(time.monotonic_ns()))
+            self._status = self.fresh_status()
         return self._status
 
     def _refresh_status(self, now_ns):
@@ -1156,13 +1051,11 @@ class TrayApp(QObject):
         changed = status != self._status
         self._status = status
         if self.tray is not None and changed:
-            self.tray.setIcon(tray_icon_image(status["color"], dark_taskbar()))
-            self.tray.setToolTip(f"EyeTrack · {status['title']}")
+            self.tray.show_status(status)
         if self.flyout.isVisible():
             self.flyout.update_view(self.flyout_model())
-        if self._notice_action == "restore_mode" and status["action"] != "restore_mode":
-            self.toast.hide()
-            self._notice_action = None
+        if status["action"] != "restore_mode":
+            self.dismiss_notice("restore_mode")
         if (context["motion_problem"] and context["lost_for_s"] >= 2 and not self._lost_notified):
             self._motion_warning(context["motion_problem"])
         elif (not context["motion"] and not context["fit_suspect"] and context["dot_state"] == "lost" and
@@ -1172,9 +1065,7 @@ class TrayApp(QObject):
                         kind="warning", actions=(("check_fit", "Check eye views"),), seconds=8)
         elif context["dot_state"] != "lost":
             self._lost_notified = False
-            if self._notice_action == "check_fit":
-                self.toast.hide()
-                self._notice_action = None
+            self.dismiss_notice("check_fit")
         if context["connection"] == "error" and not self._fault_notified and not self.setup_needed:
             self._fault_notified = True
             if self.setup_window is None or not self.setup_window.isVisible():
