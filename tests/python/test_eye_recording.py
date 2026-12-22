@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -180,6 +181,26 @@ class RecordTests(Base):
         tool.delete_recording(out)
         self.assertFalse(out.exists())
 
+    def test_images_can_be_deleted_when_the_final_manifest_was_never_written(self):
+        out = self.root / "rec"
+        with patch.object(tool, "_write_json", side_effect=OSError("No space left on device")), \
+                self.assertRaisesRegex(OSError, "No space left"):
+            self.record(out)
+        self.assertEqual(tool.load_manifest(out)["frames"], [])
+        self.assertTrue(list((out / "frames").iterdir()))
+        tool.delete_recording(out)
+        self.assertFalse(out.exists())
+
+    def test_a_half_written_image_is_removed_and_never_listed(self):
+        out = self.root / "rec"
+        with patch.object(tool.cv2, "imencode", return_value=(True, "not image bytes")), \
+                self.assertRaises(RuntimeError):
+            self.record(out)
+        self.assertEqual(tool.load_manifest(out)["frames"], [])
+        self.assertEqual(list((out / "frames").iterdir()), [])
+        tool.delete_recording(out)
+        self.assertFalse(out.exists())
+
     def test_record_into_a_non_empty_folder_is_refused(self):
         (self.root / "x.txt").write_text("x")
         with self.assertRaisesRegex(ValueError, "not empty"):
@@ -219,6 +240,16 @@ class LabelTests(Base):
         with self.assertRaises(ValueError):
             tool.LabelStore(self.root)
         self.assertEqual([item.name for item in self.root.iterdir()], [tool.LABELS])
+
+    def test_an_interrupted_save_blocks_neither_later_labels_nor_deletion(self):
+        out = self.root / "rec"
+        self.record_two_frames(out)
+        (out / f"{tool.LABELS}.tmp").write_text('{"version": 1, "lab')
+        tool.LabelStore(out).set_none("frames/right_eye_00000000.png")
+        self.assertEqual(len(tool.LabelStore(out).labels), 1)
+        (out / f"{tool.LABELS}.tmp").write_text('{"version": 1, "lab')
+        tool.delete_recording(out)
+        self.assertFalse(out.exists())
 
     def test_keyboard_flow_in_the_tk_app(self):
         out = self.root / "rec"
