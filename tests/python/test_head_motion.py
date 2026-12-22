@@ -357,6 +357,34 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIn(str(busy), logs.output[0])
         self.assert_eyes_still_work()
 
+    def open_live(self, cameras, check=Mock()):
+        rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
+               "world": "usb#vid_32e4&pid_9230#c"}
+        self.session.source_kind = SourceKind.LIVE
+        self.runtime.profile = [SimpleNamespace(role=role, platform="windows", device_instance_id=device)
+                                for role, device in rig.items()]
+        self.config.device_instance_id = rig["world"]
+        self.runtime.capture_api.cameras = cameras
+        self.runtime.check_camera_connections = check
+
+    def test_cancelling_while_the_camera_opens_blames_nothing(self):
+        found = SimpleNamespace(device_id="usb#vid_32e4&pid_9230#c", name="HD USB Camera")
+        self.open_live(lambda: [found], check=self.motion.stop.set)
+        with self.assertNoLogs("eyetrack_sdk.head_motion"):
+            self.motion.start(self.runtime, self.config)
+            self.motion.thread.join(5)
+        self.assertFalse(self.motion.thread.is_alive())
+        self.assertIsNone(self.motion.error)
+
+    def test_replugging_while_the_camera_opens_is_a_camera_fault(self):
+        for error, problem in ((RuntimeError("Camera list changed repeatedly"), CAMERA_PROBLEM),
+                               (SdkError(10, "Internal error"), INTERNAL_PROBLEM)):
+            with self.subTest(error=error):
+                self.setUp()
+                self.open_live(Mock(side_effect=error))
+                self.run_preview()
+                self.assertEqual(self.motion.error, problem)
+
     def test_an_unusable_scene_image_is_a_camera_fault(self):
         self.config.orientation = Orientation.ROTATE_90_CW
         logs = self.run_preview()

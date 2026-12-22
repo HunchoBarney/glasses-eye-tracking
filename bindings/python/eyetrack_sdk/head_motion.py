@@ -86,14 +86,16 @@ class HeadMotion:
                 {families.get("left_eye"), families.get("world")} != {"0c456366", "32e49230"}):
             raise SceneCameraError("Not the configured glasses rig")
         device = config.device_instance_id
-        cameras = [c for c in runtime.capture_api.cameras()
-                   if c.device_id.casefold() == device.casefold()]
+        try:
+            cameras = [c for c in runtime.capture_api.cameras()
+                       if c.device_id.casefold() == device.casefold()]
+            runtime.check_camera_connections()
+        except SdkError:
+            raise
+        except RuntimeError as error:  # A camera was plugged in or out while we looked.
+            raise SceneCameraError(str(error)) from error
         if len(cameras) != 1 or excluded(cameras[0]):
             raise SceneCameraError("Scene camera not found")
-        try:
-            runtime.check_camera_connections()
-        except RuntimeError as error:
-            raise SceneCameraError(str(error)) from error
         if self.stop.is_set() or runtime.stop_event.is_set() or not runtime.assignment_confirmed:
             raise SceneCameraError("Cameras changed while the preview was starting")
         return CameraCapture(runtime.capture_api, device, CameraRole.WORLD, width=1280,
@@ -106,6 +108,8 @@ class HeadMotion:
             # The last stop for this thread. The preview is optional, so nothing
             # that goes wrong in it may reach eye tracking.
             camera = _is_camera_fault(error)
+            if camera and (self.stop.is_set() or runtime.stop_event.is_set()):
+                return  # The wearer cancelled, or the cameras are closing. Nothing is wrong with this one.
             log.log(logging.WARNING if camera else logging.ERROR, "Head movement preview stopped", exc_info=True)
             with runtime.lock:
                 self._fail(CAMERA_PROBLEM if camera else INTERNAL_PROBLEM)
