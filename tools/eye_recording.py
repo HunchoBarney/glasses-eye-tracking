@@ -36,7 +36,8 @@ from eyetrack_sdk import Orientation, PixelFormat, Sdk, load_camera_profile  # n
 from eyetrack_sdk.capture import CameraCapture, CaptureApi  # noqa: E402
 from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
 from eyetrack_sdk.feature_log import FeatureRecorder  # noqa: E402
-from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, PureDetector, make_detector, oriented_gray  # noqa: E402
+from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, make_detector  # noqa: E402
+from eyetrack_sdk.pure_detector import PureDetector, oriented_gray  # noqa: E402
 from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
 from eyetrack_sdk.samples import CameraRole, SourceKind  # noqa: E402
 

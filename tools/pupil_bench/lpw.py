@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "pytho
 
 from eyetrack_sdk import PixelFormat, Sdk  # noqa: E402
 from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
-from eyetrack_sdk.pupil_detector import PureDetector  # noqa: E402
+from eyetrack_sdk.pure_detector import PureDetector  # noqa: E402
 
 
 def frames(root, every):
