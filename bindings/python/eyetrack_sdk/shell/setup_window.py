@@ -806,7 +806,7 @@ class SetupWindow(QWidget):
             try:
                 if not self.env.controller.can_use_saved_fit(self.fit_scope):
                     raise ValueError("That fit is no longer available. Check the cameras and screens.")
-                self.env.controller.run("use_saved_fit", scope=self.fit_scope)
+                self.env.controller.use_saved_fit(self.fit_scope)
             except (ValueError, RuntimeError, OSError) as error:
                 self._plan_key = None
                 flow.error = str(error)

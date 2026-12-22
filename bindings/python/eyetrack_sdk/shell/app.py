@@ -671,7 +671,7 @@ class TrayApp(QObject):
             self.notify("Mode unchanged", "Finish setup or preview and resume tracking first.", kind="warning")
             return
         try:
-            self.controller.run("camera_mode", mode=mode)
+            self.controller.set_camera_mode(mode)
             self._status = None
         except (CommandError, ValueError, OSError) as error:
             self.notify("Camera mode not changed", str(error), kind="warning")
@@ -1100,7 +1100,7 @@ class TrayApp(QObject):
             raise ValueError("The cameras changed. Wait for both pictures, then choose again.")
         expected = {config.device_instance_id: runtime.camera_connections.get(config.role)
                     for config in runtime.profile if config.role in EYE_ROLES}
-        self.controller.run("swap_eyes")
+        self.controller.swap_eyes()
         return self.camera_settings.profile, expected
 
     def swap_matches(self, pending):
@@ -1112,7 +1112,7 @@ class TrayApp(QObject):
                     for config in runtime.profile if config.role in EYE_ROLES})
 
     def confirm_eyes(self):
-        self.controller.run("confirm_cameras")
+        self.controller.confirm_cameras()
 
     def view(self, role):
         views = self.controller.eye_views
@@ -1129,8 +1129,8 @@ class TrayApp(QObject):
         views = self.controller.eye_views
         if views is None or not view.fresh(views.runtime.capture_api.now(), limit_ms=150):
             raise ValueError("That image is out of date. Click the pupil in a new frame.")
-        self.controller.run("select_pupil", role=view.role, sequence=view.sequence, generation=view.generation,
-                            x=float(x), y=float(y))
+        self.controller.select_pupil(view.role, sequence=view.sequence, generation=view.generation,
+                                     x=float(x), y=float(y))
 
     def has_mapping(self):
         return self.controller.has_mapping
@@ -1147,9 +1147,8 @@ class TrayApp(QObject):
         if not self.views_ready():
             raise ValueError("The eye cameras are still starting. Try again in a moment.")
         scope = self.setup_window.fit_scope if self.setup_window else self.controller.fit_scope
-        options = {"check": True} if self.setup_window and self.setup_window.quick_check else {}
         self._fit_cancelled = False
-        self.controller.run("calibrate", scope=scope, **options)
+        self.controller.start_screen_fit(scope, check=bool(self.setup_window and self.setup_window.quick_check))
         try:
             self.stage.open()
         except (ValueError, RuntimeError, OSError):
@@ -1183,14 +1182,14 @@ class TrayApp(QObject):
     def _cancel_screen_fit(self):
         self._fit_cancelled = True
         try:
-            self.controller.run("cancel")
+            self.controller.cancel_screen_fit()
         except CommandError:
-            pass
+            pass  # Without cameras there is no fit left to stop.
         self.stage.close()
 
     def _resume_screen_fit(self):
         try:
-            self.controller.run("resume")
+            self.controller.resume_screen_fit()
         except CommandError:
             self._cancel_screen_fit()
 
