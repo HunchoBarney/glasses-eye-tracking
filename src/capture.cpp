@@ -45,7 +45,8 @@ void run_capture(const std::shared_ptr<eyetrack::capture::State>& state, std::pr
         }
     };
     try {
-        eyetrack::capture::run_camera(state, [&] { report(ET_OK); });
+        // An error can arrive from another thread while the camera still opens.
+        eyetrack::capture::run_camera(state, [&] { report(state->stats().last_status); });
     } catch (const eyetrack::capture::CaptureError& error) {
         state->fail(error.status, error.platform_code);
         report(error.status);
