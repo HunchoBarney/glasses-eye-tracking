@@ -1,10 +1,11 @@
-"""The guide every agent loads must stay short enough to load and must not send readers to missing files."""
+"""AGENTS.md must stay short enough to load, and no guide may send readers to a missing file."""
 import re
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
-GUIDES = ("AGENTS.md", "docs/history.md")
+GUIDES = ("AGENTS.md", "DESIGN.md", "README.md", "docs/history.md", "tools/portable/README.md")
 # Agent tools stop reading AGENTS.md at 32,000 characters without saying so.
 # Ten kilobytes also keeps it short enough for people to read in full.
 AGENTS_LIMIT_BYTES = 10_000
@@ -19,7 +20,7 @@ class GuideTests(unittest.TestCase):
             path = ROOT / guide
             for target in re.findall(r"\]\((?!https?://)([^)#]+)\)", path.read_text(encoding="utf-8")):
                 with self.subTest(guide=guide, target=target):
-                    self.assertTrue((path.parent / target).exists())
+                    self.assertTrue((path.parent / unquote(target)).exists())
 
 
 if __name__ == "__main__":
