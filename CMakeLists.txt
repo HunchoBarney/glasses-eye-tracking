@@ -87,6 +87,8 @@ if(BUILD_TESTING)
         CASES layouts clocks frames validity freshness predictions replay latest replay_errors concurrent_reads)
     eyetrack_test(calibration LIBRARIES eyetrack::sdk
         CASES recovers_curve extrapolation undetermined damaged_model)
+    eyetrack_test(detector LIBRARIES eyetrack::sdk
+        CASES every_layout corner_regions pupils_at_edges clutter refused_calls)
     eyetrack_test(capture SOURCES src/capture_state.cpp LIBRARIES eyetrack::sdk
         CASES rows ownership release_pixels latest buffers failure selection camera_entries timing overflow)
     # Contains the capture interface itself, so a made-up platform can stand in.
