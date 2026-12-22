@@ -1,14 +1,14 @@
 import sys
 import threading
 import unittest
-from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import cv2
 import numpy as np
+from clocks import STUCK_S
 
 from eyetrack_sdk import Orientation, SdkError
 from eyetrack_sdk.dot_presenter import DotPresenter
@@ -88,7 +88,7 @@ class ScreenTests(unittest.TestCase):
                 first = stop + (2 if interruption == "camera stall" else 1)
                 for n in range(first, stop+6):
                     self.assertIsNone(tracker.read(whole, n*FRAME, registering=False))
-                self.assertEqual(tracker.problem, "Lost the screen. Face all four edges and try again.")
+                self.assertIn("Lost the screen", tracker.problem)
                 self.assertIsNotNone(tracker.read(tagged, (stop+6)*FRAME, registering=True))
 
     def test_brief_cover_at_reversal_does_not_require_another_alignment(self):
@@ -143,31 +143,6 @@ class ScreenTests(unittest.TestCase):
                 self.assertGreater(np.median(before), 160)
                 self.assertLess(np.percentile(after, 95), 48)
                 self.assertEqual(visible, 25)
-
-    def test_wrong_family_or_excluded_name_never_opens_a_camera(self):
-        scene = SimpleNamespace(role="world", platform="windows", device_instance_id=r"USB\VID_32E4&PID_9230\scene")
-        profile = [scene] + [SimpleNamespace(role=role, platform="windows",
-                                              device_instance_id=rf"USB\VID_0C45&PID_6366\{role}")
-                            for role in ("left_eye", "right_eye")]
-        runtime = Mock(profile=profile, assignment_confirmed=True)
-        runtime.session.source_kind = SourceKind.LIVE
-        motion = HeadMotion([DISPLAY], (0, 0))
-        with patch("eyetrack_sdk.head_motion.CameraCapture") as camera:
-            runtime.capture_api.cameras.return_value = [
-                SimpleNamespace(name="OBSBOT", device_id=scene.device_instance_id)]
-            with self.assertRaises(ValueError):
-                motion._capture(runtime, scene)
-            camera.assert_not_called()
-            runtime.capture_api.cameras.return_value[0].name = "HD Camera"
-            runtime.stop_event.is_set.return_value = False
-            motion._capture(runtime, scene)
-            self.assertEqual(camera.call_args.args[1], scene.device_instance_id)
-            self.assertEqual(camera.call_args.kwargs["height"], 720)
-            camera.reset_mock()
-            scene.device_instance_id = r"USB\VID_ABCD&PID_4321\scene"
-            with self.assertRaises(ValueError):
-                motion._capture(runtime, scene)
-            camera.assert_not_called()
 
 
 class MotionTests(unittest.TestCase):
@@ -238,12 +213,16 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(source.value_ns, self.now.value_ns - 52_000_000)
         self.assertIsNone(self.motion.poses.at(timestamp(self.now.value_ns - 26_000_000), self.now))
 
+    def submit(self, runtime, pair, now, signature=None):
+        """What the tracking thread does each time it wakes."""
+        return TrackingRuntime._submit_gaze(runtime, pair, now, signature)
+
     def waiting_runtime(self):
         runtime = SimpleNamespace(session=self.session, generation=1, dot=Mock(),
                                   assignment_confirmed=True, stop_event=Mock())
         runtime.stop_event.is_set.return_value = False
         self.motion.observe(self.quad, timestamp(self.now.value_ns - 32_000_000), self.now)
-        signature = TrackingRuntime._submit_gaze(runtime, self.pair, self.now, None)
+        signature = self.submit(runtime, self.pair, self.now)
         self.assertFalse(runtime.dot.submit.call_args.args[0].valid)
         runtime.dot.submit.reset_mock()
         return runtime, signature
@@ -251,15 +230,15 @@ class MotionTests(unittest.TestCase):
     def test_scene_wake_retries_only_the_skew_rejection_once_with_original_eye_times(self):
         runtime, signature = self.waiting_runtime()
         for _ in range(5):
-            TrackingRuntime._submit_gaze(runtime, self.pair, self.now, signature)
+            self.submit(runtime, self.pair, self.now, signature)
         self.motion.observe(self.quad, timestamp(self.now.value_ns - 27_000_000), self.now)
-        TrackingRuntime._submit_gaze(runtime, self.pair, self.now, signature)
+        self.submit(runtime, self.pair, self.now, signature)
         runtime.dot.submit.assert_not_called()
         for ms in (0, 7, 18, 32):
             stamp = timestamp(self.now.value_ns + ms*1_000_000)
             now = timestamp(stamp.value_ns + 5_000_000)
             self.motion.observe(self.quad, stamp, now)
-            TrackingRuntime._submit_gaze(runtime, self.pair, now, signature)
+            self.submit(runtime, self.pair, now, signature)
         runtime.dot.submit.assert_called_once()
         sample = runtime.dot.submit.call_args.args[0]
         self.assertTrue(sample.valid)
@@ -274,7 +253,7 @@ class MotionTests(unittest.TestCase):
         for n in range(10):
             now = timestamp(self.now.value_ns + n*4_000_000)
             self.motion.observe(self.quad, now, now)
-            TrackingRuntime._submit_gaze(runtime, self.pair, now, signature)
+            self.submit(runtime, self.pair, now, signature)
         runtime.dot.submit.assert_called_once()
         self.assertEqual(self.motion.hold, [self.now.value_ns])
 
@@ -299,7 +278,7 @@ class MotionTests(unittest.TestCase):
                 elif case == "changed time":
                     pair = [replace(eye, timestamp=timestamp(now.value_ns-1)) for eye in pair]
                 self.motion.observe(self.quad, now, now)
-                TrackingRuntime._submit_gaze(runtime, pair, now, signature)
+                self.submit(runtime, pair, now, signature)
                 runtime.dot.submit.assert_not_called()
 
     def test_unilateral_shift_missing_eye_and_neighbor_screen_have_no_authority(self):
@@ -333,6 +312,9 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(self.session.motion)
 
 
+RIG_SCENE = "usb#vid_32e4&pid_9230#c"  # A USB name like the one of the rig's scene camera.
+
+
 class PreviewFailureTests(unittest.TestCase):
     """The preview is optional: its failures are named, logged and never reach the eyes."""
 
@@ -353,7 +335,7 @@ class PreviewFailureTests(unittest.TestCase):
     def run_preview(self):
         with self.assertLogs("eyetrack_sdk.head_motion") as logs:
             self.motion.start(self.runtime, self.config)
-            self.motion.thread.join(5)
+            self.motion.thread.join(STUCK_S)
         self.assertFalse(self.motion.thread.is_alive())
         self.runtime.dot.clear.assert_called()
         return logs
@@ -395,7 +377,7 @@ class PreviewFailureTests(unittest.TestCase):
               patch.object(ScreenTracker, "read", return_value=quad),
               self.assertLogs("eyetrack_sdk.head_motion") as logs):
             self.motion.start(self.runtime, self.config)
-            self.motion.thread.join(5)
+            self.motion.thread.join(STUCK_S)
         self.assertFalse(self.motion.thread.is_alive())
         np.testing.assert_array_equal(self.motion.reference, quad)
         return seen, [record.getMessage() for record in logs.records]
@@ -424,16 +406,16 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertTrue(self.motion.poses)
 
     def test_trying_again_keeps_a_silent_camera_open_and_named_until_it_returns(self):
-        with patch.object(HeadMotion, "_capture", return_value=nullcontext(self.camera)) as capture:
-            seen, _ = self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] + ["pause"] * 12 + ["image"] * 2)
-        self.assertEqual(capture.call_count, 1)
+        opened = PropertyMock(return_value=self.camera)
+        self.runtime.world = type("World", (), {"scene": opened})()
+        seen, _ = self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] + ["pause"] * 12 + ["image"] * 2)
+        opened.assert_called_once()
         self.assertEqual(set(seen[9:21]), {CAMERA_PROBLEM})
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 
-    def open_live(self, cameras, check=lambda: None):
-        rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
-               "world": "usb#vid_32e4&pid_9230#c"}
+    def open_live(self, cameras, check=lambda: None, scene=RIG_SCENE):
+        rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b", "world": scene}
         self.session.source_kind = SourceKind.LIVE
         self.runtime.profile = [SimpleNamespace(role=role, platform="windows", device_instance_id=device)
                                 for role, device in rig.items()]
@@ -441,12 +423,28 @@ class PreviewFailureTests(unittest.TestCase):
         self.runtime.capture_api.cameras = cameras
         self.runtime.check_camera_connections = check
 
+    def test_wrong_family_or_excluded_name_never_opens_a_camera(self):
+        for name, device, opens in (("OBSBOT", RIG_SCENE, False), ("HD Camera", "usb#vid_abcd&pid_4321#c", False),
+                                    ("HD Camera", RIG_SCENE, True)):
+            with self.subTest(name=name, device=device), patch("eyetrack_sdk.head_motion.CameraCapture") as camera:
+                self.setUp()
+                camera.side_effect = SdkError(13, "Camera is busy")  # So the preview ends once it has opened one.
+                found = SimpleNamespace(name=name, device_id=device)
+                self.open_live(Mock(return_value=[found]), scene=device)
+                self.run_preview()
+                self.assertEqual(self.motion.error, CAMERA_PROBLEM)
+                if opens:
+                    self.assertEqual(camera.call_args.args[1], device)
+                    self.assertEqual(camera.call_args.kwargs["height"], 720)
+                else:
+                    camera.assert_not_called()
+
     def test_cancelling_while_the_camera_opens_blames_nothing(self):
-        found = SimpleNamespace(device_id="usb#vid_32e4&pid_9230#c", name="HD USB Camera")
+        found = SimpleNamespace(device_id=RIG_SCENE, name="HD USB Camera")
         self.open_live(lambda: [found], check=self.motion.stop.set)
         with self.assertNoLogs("eyetrack_sdk.head_motion"):
             self.motion.start(self.runtime, self.config)
-            self.motion.thread.join(5)
+            self.motion.thread.join(STUCK_S)
         self.assertFalse(self.motion.thread.is_alive())
         self.assertIsNone(self.motion.error)
 

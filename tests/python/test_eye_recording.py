@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -214,7 +214,7 @@ class RecordTests(Base):
 
     def test_a_half_written_image_is_removed_and_never_listed(self):
         out = self.root / "rec"
-        with patch.object(recorder.cv2, "imencode", return_value=(True, "not image bytes")), \
+        with patch.object(recorder.cv2, "imencode", return_value=(True, Mock(tobytes=lambda: "not bytes"))), \
                 self.assertRaises(RuntimeError):
             self.record(out)
         self.assertEqual(storage.load_manifest(out)["frames"], [])

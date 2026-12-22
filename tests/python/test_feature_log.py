@@ -6,19 +6,21 @@ import os
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk
+from clocks import MS, STUCK_S, Clock
+from fake_cameras import PROFILE, IdleCameras, eye_image, fake_tracker, run_eye_loop
+
+from eyetrack_sdk import Orientation, Sdk
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_stream import EyeStream
 from eyetrack_sdk.feature_log import SCHEMA_VERSION, FeatureRecorder, read_feature_log, replay_observations, summarize
 from eyetrack_sdk.pupil_tracking import PupilTrackingResult
 from eyetrack_sdk.runtime import TrackingRuntime
-from eyetrack_sdk.samples import CameraRole, ClockDomain, SourceKind, Timestamp
+from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
 
 
 def stamp(ns):
@@ -48,11 +50,25 @@ class Base(unittest.TestCase):
         return recorder
 
 
-class FailingFile:
-    """A file on a disk that takes only half of what it is given, a few times."""
+class Disk:
+    """The disk under the log that is created inside `with disk:`. A failing write takes only half of its data."""
 
-    def __init__(self, file, failures, reports_them=True):
-        self.file, self.failures, self.reports_them = file, failures, reports_them
+    def __init__(self, failures=0, reports_them=True):
+        self.file, self.failures, self.reports_them = None, failures, reports_them
+        real_open = Path.open
+
+        def open_file(path, *args, **kwargs):
+            self.file = real_open(path, *args, **kwargs)
+            return self
+
+        self._patch = patch.object(Path, "open", open_file)
+
+    def __enter__(self):
+        self._patch.start()
+        return self
+
+    def __exit__(self, *_):
+        self._patch.stop()
 
     def __getattr__(self, name):
         return getattr(self.file, name)
@@ -119,19 +135,31 @@ class RecorderTests(Base):
         self.assertEqual(recorder.write_errors, 0)
 
     def test_write_failures_are_counted_never_raised_and_the_buffer_is_bounded(self):
-        recorder = FeatureRecorder(self.path, flush_rows=2, max_buffered=5)
-        recorder._file.close()
+        disk = Disk(failures=1000)
+        with disk:
+            recorder = FeatureRecorder(self.path, flush_rows=2, flush_seconds=0, max_buffered=5)
         for sequence in range(20):
             self.assertTrue(recorder.record("right_eye", sequence=sequence, timestamp=stamp(sequence),
                                             source_kind=SourceKind.LIVE, detector="v9", feature=feature(),
                                             confidence=0.5, state="tracking"))
         self.assertGreater(recorder.write_errors, 0)
-        self.assertEqual(len(recorder._buffer), 5)
-        self.assertEqual(recorder.dropped_rows, 15)
+        self.assertEqual((recorder.dropped_rows, recorder.rows_written), (15, 0))
         self.assertFalse(recorder.record("right_eye", sequence=1, timestamp=None, source_kind=SourceKind.LIVE,
                                          detector="v9", feature=feature(), confidence=0.5, state="x"))
+        disk.failures = 0
         recorder.close()
         recorder.close()
+        self.assertEqual([row["seq"] for row in read_feature_log(self.path).rows], list(range(15, 20)))
+
+    def test_a_file_closed_underneath_the_recorder_is_counted_not_raised(self):
+        disk = Disk()
+        with disk:
+            recorder = FeatureRecorder(self.path)
+        disk.file.close()
+        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING"):
+            self.fill(recorder, 1)
+            recorder.close()
+        self.assertEqual((recorder.write_errors, recorder.rows_written), (1, 0))
 
     def fill(self, recorder, count):
         for sequence in range(count):
@@ -142,8 +170,8 @@ class RecorderTests(Base):
         for reports_the_failure in (True, False):
             with self.subTest(reports_the_failure=reports_the_failure):
                 self.path = self.path.with_name(f"full-{reports_the_failure}.jsonl")
-                recorder = FeatureRecorder(self.path, flush_seconds=0)
-                recorder._file = FailingFile(recorder._file, failures=2, reports_them=reports_the_failure)
+                with Disk(failures=2, reports_them=reports_the_failure):
+                    recorder = FeatureRecorder(self.path, flush_seconds=0)
                 with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
                     self.fill(recorder, 8)
                     recorder.close()
@@ -152,28 +180,33 @@ class RecorderTests(Base):
                 self.assertEqual([row["seq"] for row in read_feature_log(self.path).rows], list(range(8)))
 
     def test_a_full_disk_is_not_tried_again_for_every_frame(self):
-        recorder = FeatureRecorder(self.path, flush_rows=2, flush_seconds=60)
-        recorder._file = FailingFile(recorder._file, failures=1000)
-        with self.assertLogs("eyetrack_sdk.feature_log", "WARNING"):
-            self.fill(recorder, 100)
-        self.assertEqual(recorder.write_errors, 1)
-        recorder._file.failures = 0
-        recorder.close()
-        self.assertEqual(len(read_feature_log(self.path).rows), 100)
+        clock, disk = Clock(), Disk(failures=1000)
+        with patch("eyetrack_sdk.feature_log.time", clock):
+            with disk:
+                recorder = FeatureRecorder(self.path, flush_rows=2, flush_seconds=60)
+            with self.assertLogs("eyetrack_sdk.feature_log", "WARNING"):
+                self.fill(recorder, 100)
+            self.assertEqual(recorder.write_errors, 1)
+            clock.ns += 60_000 * MS
+            self.fill(recorder, 1)
+            self.assertEqual(recorder.write_errors, 2, "time brings the next attempt")
+            disk.failures = 0
+            recorder.close()
+        self.assertEqual(len(read_feature_log(self.path).rows), 101)
 
     def test_a_failure_to_close_is_counted_not_raised(self):
-        recorder = FeatureRecorder(self.path)
-        file = recorder._file
-        self.addCleanup(file.close)
-        recorder._file = Mock(wraps=file)
-        recorder._file.close.side_effect = OSError(5, "Input/output error")
+        disk = Disk()
+        with disk:
+            recorder = FeatureRecorder(self.path)
+        self.addCleanup(disk.file.close)
+        disk.close = Mock(side_effect=OSError(5, "Input/output error"))
         with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
             recorder.close()
         self.assertEqual((recorder.write_errors, len(logs.records)), (1, 1))
 
     def test_a_refused_frame_does_not_hide_a_later_disk_failure(self):
-        recorder = FeatureRecorder(self.path)
-        recorder._file = FailingFile(recorder._file, failures=1)
+        with Disk(failures=1):
+            recorder = FeatureRecorder(self.path)
         with self.assertLogs("eyetrack_sdk.feature_log", "WARNING") as logs:
             self.assertFalse(recorder.record("right_eye", sequence=1, timestamp=None, source_kind=SourceKind.LIVE,
                                              detector="v9", feature=feature(), confidence=0.5, state="tracking"))
@@ -193,10 +226,13 @@ class RecorderTests(Base):
             FeatureRecorder(self.path)
 
     def test_periodic_flush_makes_rows_readable_while_open(self):
-        with FeatureRecorder(self.path, flush_rows=1000, flush_seconds=0.05) as recorder:
+        clock = Clock()
+        with (patch("eyetrack_sdk.feature_log.time", clock),
+              FeatureRecorder(self.path, flush_rows=1000, flush_seconds=0.05) as recorder):
             recorder.record("right_eye", sequence=1, timestamp=stamp(1), source_kind=SourceKind.LIVE,
                             detector="v9", feature=feature(), confidence=0.5, state="tracking")
-            time.sleep(0.08)
+            self.assertEqual(self.path.read_bytes(), b"")
+            clock.ns += 50 * MS
             recorder.record("right_eye", sequence=2, timestamp=stamp(2), source_kind=SourceKind.LIVE,
                             detector="v9", feature=feature(), confidence=0.5, state="tracking")
             self.assertEqual(len(read_feature_log(self.path).rows), 2)
@@ -336,59 +372,25 @@ class RuntimeHookTests(unittest.TestCase):
         self.path = Path(self.folder.name) / "live.jsonl"
         self.recorder = FeatureRecorder(self.path)
         self.addCleanup(self.recorder.close)
-        self.profile = (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-                        CameraConfig("left_eye", "test-left", Orientation.ROTATE_180))
+
+    def assert_recording_closed(self):
+        self.assertFalse(self.recorder.record(
+            "right_eye", sequence=1, timestamp=stamp(1), source_kind=SourceKind.LIVE, detector="v9",
+            feature=feature(), confidence=0.5, state="tracking"))
 
     def test_eye_loop_writes_one_row_per_processed_frame_with_confidence_and_detector(self):
-        runtime = TrackingRuntime(self.sdk, self.profile, feature_log=self.recorder)
-        role = "right_eye"
-        runtime.set_region(role, 180, 100, 320, 240)
-        runtime.streams[role] = EyeStream(counted_at=time.monotonic())
-        stamps = []
-
-        class Capture:
-            sequence = 0
-
-            def read(self, timeout_ms=0):
-                self.sequence += 1
-                if self.sequence > 3:
-                    runtime.stop_event.set()
-                    return None
-                stamps.append(runtime.capture_api.now())
-                return SimpleNamespace(data=b"", row_stride=320, metadata=SimpleNamespace(
-                    sequence=self.sequence, width=320, height=240, pixel_format=PixelFormat.BGR24,
-                    received_time=stamps[-1],
-                    source_kind=SourceKind.LIVE))
-
-            def stats(self):
-                return SimpleNamespace(received_frames=1, sdk_skipped_frames=0)
-
-        class Tracker:
-            statistics = {"losses": 0, "reacquisitions": 0}
-            detector = SimpleNamespace(name="pure")
-
-            def __init__(self, *_args, **_kwargs):
-                self.calls = 0
-
-            def reset(self, _roi=None):
-                pass
-
-            def process(self, _frame, _now):
-                self.calls += 1
-                if self.calls == 2:
-                    return PupilTrackingResult(EyeFeature.missing(), (0, 0, 320, 240), "lost",
-                                               "no_current_pupil", confidence=0.31)
-                return PupilTrackingResult(feature(), (0, 0, 320, 240), "tracking", confidence=0.77)
-
-            def invalidate(self, reason, *, now_ns=None):
-                return PupilTrackingResult(EyeFeature.missing(), (0, 0, 320, 240), "lost", reason)
-
-        with patch("eyetrack_sdk.runtime.PupilTracker", Tracker):
-            runtime._eye_loop(role, Capture(), Orientation.IDENTITY)
+        runtime = TrackingRuntime(self.sdk, PROFILE, feature_log=self.recorder)
+        runtime.set_region("right_eye", 180, 100, 320, 240)
+        runtime.streams["right_eye"] = EyeStream(counted_at=0)
+        region = (0, 0, 320, 240)
+        found = PupilTrackingResult(feature(), region, "tracking", confidence=0.77)
+        lost = PupilTrackingResult(EyeFeature.missing(), region, "lost", "no_current_pupil", confidence=0.31)
+        images = [eye_image(runtime.capture_api.now(), number, source_kind=SourceKind.LIVE) for number in (1, 2, 3)]
+        run_eye_loop(runtime, images, fake_tracker(found, lost, found, detector="pure"))
         runtime.close()
         rows = read_feature_log(self.path).rows
         self.assertEqual([row["seq"] for row in rows], [1, 2, 3])
-        self.assertEqual([row["t_ns"] for row in rows], [item.value_ns for item in stamps])
+        self.assertEqual([row["t_ns"] for row in rows], [image.metadata.received_time.value_ns for image in images])
         self.assertEqual([row["valid"] for row in rows], [True, False, True])
         self.assertEqual([row["conf"] for row in rows], [0.77, 0.31, 0.77])
         self.assertEqual({row["detector"] for row in rows}, {"pure"})
@@ -396,39 +398,16 @@ class RuntimeHookTests(unittest.TestCase):
         self.assertIsNone(rows[1]["x"])
         self.assertEqual(rows[0]["role"], "right_eye")
 
-    def start_with_idle_cameras(self, runtime):
-        started = {role: threading.Event() for role in ("right_eye", "left_eye")}
-
-        class Capture:
-            def __init__(self, _api, _device, role, **options):
-                self.role = "right_eye" if role == CameraRole.RIGHT_EYE else "left_eye"
-                self.info = SimpleNamespace(width=options["width"], height=options["height"])
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_):
-                pass
-
-            def stats(self):
-                return SimpleNamespace(received_frames=0, sdk_skipped_frames=0)
-
-            def read(self, timeout_ms=0):
-                started[self.role].set()
-                time.sleep(timeout_ms / 1000)
-
-        return Capture, started
-
     def test_header_describes_streams_and_recording_closes_on_stop_and_on_close(self):
-        runtime = TrackingRuntime(self.sdk, self.profile, feature_log=self.recorder)
-        capture, started = self.start_with_idle_cameras(runtime)
-        with patch("eyetrack_sdk.runtime.CameraCapture", capture):
+        runtime = TrackingRuntime(self.sdk, PROFILE, feature_log=self.recorder)
+        cameras = IdleCameras()
+        with patch("eyetrack_sdk.runtime.CameraCapture", cameras):
             runtime.start()
-            for event in started.values():
-                self.assertTrue(event.wait(5))
+            for reading in cameras.reading.values():
+                self.assertTrue(reading.wait(STUCK_S))
             runtime.stop_event.set()
-            runtime.thread.join(5)
-            self.assertTrue(self.recorder._closed)
+            runtime.thread.join(STUCK_S)
+            self.assert_recording_closed()
             runtime.close()
         streams = read_feature_log(self.path).header["streams"]
         self.assertEqual(streams["right_eye"], {"width": 640, "height": 480, "orientation": "IDENTITY",
@@ -436,11 +415,11 @@ class RuntimeHookTests(unittest.TestCase):
         self.assertEqual(streams["left_eye"]["orientation"], "ROTATE_180")
 
     def test_close_before_start_closes_the_recording(self):
-        TrackingRuntime(self.sdk, self.profile, feature_log=self.recorder).close()
-        self.assertTrue(self.recorder._closed)
+        TrackingRuntime(self.sdk, PROFILE, feature_log=self.recorder).close()
+        self.assert_recording_closed()
 
     def test_runtime_without_a_feature_log_is_unchanged(self):
-        self.assertIsNone(TrackingRuntime(self.sdk, self.profile).feature_log)
+        self.assertIsNone(TrackingRuntime(self.sdk, PROFILE).feature_log)
 
 
 if __name__ == "__main__":
