@@ -7,7 +7,6 @@
 #import <dispatch/dispatch.h>
 
 #include <limits>
-#include <new>
 #include <numeric>
 #include <optional>
 
@@ -125,12 +124,9 @@ void receive(CMSampleBufferRef sample, State& state, DeviceClock& clock) {
     @autoreleasepool {
         try {
             eyetrack::capture::receive(sample, *state, clock);
-        } catch (const eyetrack::capture::CaptureError& error) {
-            state->fail(error.status, error.platform_code);
-        } catch (const std::bad_alloc&) {
-            state->fail(ET_OUT_OF_MEMORY);
         } catch (...) {
-            state->fail(ET_INTERNAL_ERROR);
+            const auto error = eyetrack::capture::current_error();
+            state->fail(error.status, error.platform_code);
         }
     }
 }

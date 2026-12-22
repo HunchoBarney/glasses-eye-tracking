@@ -81,6 +81,9 @@ struct CaptureError {
     uint64_t platform_code = 0;
 };
 
+// The exception being handled, as a capture error. Only for use in a catch block.
+CaptureError current_error() noexcept;
+
 // Each platform implements these two. Both throw CaptureError when they fail.
 
 std::vector<et_camera_info> list_cameras();

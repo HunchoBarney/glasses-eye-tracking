@@ -61,47 +61,51 @@ endfunction()
 eyetrack_warnings(eyetrack_sdk)
 
 if(BUILD_TESTING)
-    add_executable(orientation_tests tests/orientation_tests.cpp)
-    target_compile_features(orientation_tests PRIVATE cxx_std_20)
-    target_link_libraries(orientation_tests PRIVATE eyetrack::sdk)
-    eyetrack_warnings(orientation_tests)
+    # Builds tests/<suite>_tests.cpp. CTest runs each of its cases on its own.
+    function(eyetrack_test suite)
+        cmake_parse_arguments(PARSE_ARGV 1 TEST "" "" "SOURCES;LIBRARIES;CASES")
+        set(program ${suite}_tests)
+        add_executable(${program} tests/${program}.cpp ${TEST_SOURCES})
+        target_compile_features(${program} PRIVATE cxx_std_20)
+        target_link_libraries(${program} PRIVATE ${TEST_LIBRARIES} Threads::Threads)
+        if(TEST_SOURCES)
+            target_include_directories(${program} PRIVATE src)
+        endif()
+        if(WIN32)
+            target_compile_definitions(${program} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        eyetrack_warnings(${program})
+        foreach(case IN LISTS TEST_CASES)
+            add_test(NAME ${suite}.${case} COMMAND ${program} ${case})
+        endforeach()
+    endfunction()
 
-    add_executable(samples_tests tests/samples_tests.cpp)
-    target_compile_features(samples_tests PRIVATE cxx_std_20)
-    target_link_libraries(samples_tests PRIVATE eyetrack::sdk Threads::Threads)
-    eyetrack_warnings(samples_tests)
-
-    add_executable(calibration_tests tests/calibration_tests.cpp)
-    target_compile_features(calibration_tests PRIVATE cxx_std_20)
-    target_link_libraries(calibration_tests PRIVATE eyetrack::sdk)
-    eyetrack_warnings(calibration_tests)
-
-    add_executable(capture_tests tests/capture_tests.cpp src/capture_state.cpp)
-    target_compile_features(capture_tests PRIVATE cxx_std_20)
-    target_include_directories(capture_tests PRIVATE src)
-    target_link_libraries(capture_tests PRIVATE eyetrack::sdk Threads::Threads)
-    eyetrack_warnings(capture_tests)
-
+    eyetrack_test(orientation LIBRARIES eyetrack::sdk
+        CASES abi dimensions points inverse off_image point_errors gray_images color_images padding
+              raw_immutable input_errors small_buffers overlap metadata_errors all_grid_points)
+    eyetrack_test(samples LIBRARIES eyetrack::sdk
+        CASES layouts clocks frames validity freshness predictions replay latest replay_errors concurrent_reads)
+    eyetrack_test(calibration LIBRARIES eyetrack::sdk
+        CASES recovers_curve extrapolation undetermined damaged_model)
+    eyetrack_test(capture SOURCES src/capture_state.cpp LIBRARIES eyetrack::sdk
+        CASES rows ownership release_pixels latest buffers failure selection camera_entries timing overflow)
     # Contains the capture interface itself, so a made-up platform can stand in.
-    add_executable(capture_open_tests tests/capture_open_tests.cpp
-        src/capture.cpp src/capture_state.cpp src/sdk.cpp src/samples.cpp)
-    target_compile_features(capture_open_tests PRIVATE cxx_std_20)
+    eyetrack_test(capture_open
+        SOURCES src/capture.cpp src/capture_state.cpp src/sdk.cpp src/samples.cpp
+        CASES opens refused out_of_memory unexpected_error failed_while_opening)
     target_compile_definitions(capture_open_tests PRIVATE EYETRACK_BUILDING_SDK)
-    target_include_directories(capture_open_tests PRIVATE include src)
-    target_link_libraries(capture_open_tests PRIVATE Threads::Threads)
-    eyetrack_warnings(capture_open_tests)
-
+    target_include_directories(capture_open_tests PRIVATE include)
     if(WIN32)
-        target_compile_definitions(capture_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-
-        add_executable(windows_stream_tests tests/windows_stream_tests.cpp
-            src/windows_stream.cpp src/capture_state.cpp)
-        target_compile_features(windows_stream_tests PRIVATE cxx_std_20)
-        target_compile_definitions(windows_stream_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_include_directories(windows_stream_tests PRIVATE src)
-        target_link_libraries(windows_stream_tests PRIVATE eyetrack::sdk
-            mfplat mfreadwrite mf mfuuid ole32)
-        eyetrack_warnings(windows_stream_tests)
+        add_test(NAME capture.windows_errors COMMAND capture_tests windows_errors)
+        eyetrack_test(windows_stream SOURCES src/windows_stream.cpp src/capture_state.cpp
+            LIBRARIES eyetrack::sdk mfplat mfreadwrite mf mfuuid ole32
+            CASES frames busy unplugged unsupported_mode format_change silent closing)
+        eyetrack_test(windows_cameras
+            SOURCES src/capture_windows.cpp src/windows_stream.cpp src/capture_state.cpp
+            LIBRARIES eyetrack::sdk mfplat mfreadwrite mf mfuuid ole32
+            CASES nameless overlong_id invalid_name not_usb)
+        # Lets the test define a function that normally comes from cfgmgr32.dll.
+        target_compile_definitions(windows_cameras_tests PRIVATE _CFGMGR32_)
     endif()
 
     add_executable(c_api_smoke tests/c_api_smoke.c)
@@ -109,41 +113,7 @@ if(BUILD_TESTING)
     target_link_libraries(c_api_smoke PRIVATE eyetrack::sdk)
     eyetrack_warnings(c_api_smoke)
 
-    if(WIN32)
-        foreach(target orientation_tests c_api_smoke)
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:eyetrack_sdk> $<TARGET_FILE_DIR:${target}>
-                VERBATIM
-            )
-        endforeach()
-    endif()
-
-    foreach(case abi dimensions points inverse off_image point_errors
-        gray_images color_images padding raw_immutable
-        input_errors small_buffers overlap metadata_errors all_grid_points)
-        add_test(NAME native.${case} COMMAND orientation_tests ${case})
-    endforeach()
     add_test(NAME abi.c_consumer COMMAND c_api_smoke)
-    foreach(case layouts clocks frames validity freshness predictions replay latest
-        replay_errors concurrent_reads)
-        add_test(NAME samples.${case} COMMAND samples_tests ${case})
-    endforeach()
-    foreach(case recovers_curve extrapolation undetermined damaged_model)
-        add_test(NAME calibration.${case} COMMAND calibration_tests ${case})
-    endforeach()
-    foreach(case rows ownership latest buffers failure selection camera_entries timing overflow)
-        add_test(NAME capture.${case} COMMAND capture_tests ${case})
-    endforeach()
-    foreach(case opens refused failed_while_opening)
-        add_test(NAME capture_open.${case} COMMAND capture_open_tests ${case})
-    endforeach()
-    if(WIN32)
-        add_test(NAME capture.windows_errors COMMAND capture_tests windows_errors)
-        foreach(case frames busy unplugged unsupported_mode format_change silent closing)
-            add_test(NAME windows_stream.${case} COMMAND windows_stream_tests ${case})
-        endforeach()
-    endif()
 
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     add_test(NAME bindings.python
