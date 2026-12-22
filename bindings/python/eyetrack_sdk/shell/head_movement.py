@@ -109,7 +109,8 @@ class HeadMovement:
         runtime = self.shell.controller.runtime
         with runtime.lock:
             motion.stop.set()
-            motion.error = motion.error or "Screen check timed out. Face the whole screen and try again."
+            motion.error = motion.error or (motion.problem if motion.silent else
+                                            "Screen check timed out. Face the whole screen and try again.")
             runtime.dot.clear()
         self._close_alignment()
         self.shell.warn_on_hold(motion.error)
