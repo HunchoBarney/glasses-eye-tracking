@@ -425,7 +425,11 @@ class TrayApp(QObject):
                     self.controller.stop(restart=True)
                 else:
                     self._start_cameras()
-                self.notify("Connecting to the glasses", seconds=2.0)
+                if self.setup_needed:
+                    status = self.fresh_status()
+                    self.notify(status.title, status.detail, seconds=2.0)
+                else:
+                    self.notify("Connecting to the glasses", seconds=2.0)
         elif action == "fix_offset":
             self.pointer_actions.adjust()
         elif action == "jump_pointer":

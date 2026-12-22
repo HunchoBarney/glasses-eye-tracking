@@ -135,6 +135,17 @@ class EverydayTests(unittest.TestCase):
         self.assertEqual(again.settings_window.page, "wearers")
         self.assertIsNone(again.controller.runtime)
 
+    def test_resume_does_not_claim_to_connect_while_setup_is_needed(self):
+        shell = self.shell(start=False)
+        self.addCleanup(shell.quit)
+        shell.suspend_setup()
+        shell.hotkey("pause")
+        shell.hotkey("pause")
+        self.assertEqual(shell.toast.title.text(), "Not set up")
+        self.assertEqual(shell.toast.text.text(), shell.status().detail)
+        rig.pump(lambda: False, .3)
+        self.assertTrue(shell.controller.stopped)
+
     def test_start_with_windows_shows_off_once_its_folder_is_gone(self):
         from test_tray_logic import FakeRegistry
         from eyetrack_sdk.hotkeys import StartWithWindows
