@@ -7,7 +7,8 @@ include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
 add_library(eyetrack_sdk SHARED
-    src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp
+    src/sdk.cpp src/samples.cpp src/virtual_source.cpp src/capture.cpp src/capture_state.cpp
+    src/experimental.cpp src/calibration.cpp
     src/pupil/image.cpp src/pupil/ellipse.cpp src/pupil/candidates.cpp
     src/pupil/robust_fit.cpp src/pupil/measure.cpp src/pupil/detector.cpp)
 add_library(eyetrack::sdk ALIAS eyetrack_sdk)
