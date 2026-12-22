@@ -1,6 +1,7 @@
 import sys
 import threading
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -340,7 +341,8 @@ class PreviewFailureTests(unittest.TestCase):
         self.motion = HeadMotion([DISPLAY], (0, 0))
         self.session.set_motion(self.motion)
         self.camera = Mock()
-        self.camera.read.return_value = Scene().render("still", 0, self.now.value_ns, True)
+        self.frame = Scene().render("still", 0, self.now.value_ns, True)
+        self.camera.read.return_value = self.frame
         self.runtime = SimpleNamespace(
             session=self.session, world=SimpleNamespace(scene=self.camera), lock=threading.RLock(),
             stop_event=threading.Event(), input_event=threading.Event(), dot=Mock(),
@@ -377,22 +379,21 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertEqual(self.motion.error, CAMERA_PROBLEM)
         self.assertIn("sent no images", logs.output[0])
 
-    def test_a_camera_that_falls_silent_is_named_and_may_come_back(self):
-        frame, quad = self.camera.read.return_value, np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
-        seconds, problems = 0, []
-        # Images for longer than the first may take, a short pause, a long one, and images again.
-        steps = iter(["image"] * 14 + ["pause"] * 4 + ["image"] + ["pause"] * 6 + ["image"] * 2)
+    def play(self, steps):
+        """Run the preview on half-second steps. Returns the problem shown before each one, and the log."""
+        frame, quad = self.frame, np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
+        seconds, seen, steps = 0, [], iter(steps)
 
         def read(timeout_ms):
             nonlocal seconds
             seconds += .5
             self.now = timestamp(self.now.value_ns + 500_000_000)
-            problems.append(self.motion.problem)
-            step = next(steps, "stop")
+            seen.append(self.motion.problem)
+            step = next(steps, self.motion.stop.set)
             if step == "image":
                 return replace(frame, metadata=replace(frame.metadata, received_time=self.now))
-            if step == "stop":
-                self.motion.stop.set()
+            if callable(step):
+                step()
 
         self.camera.read.side_effect = read
         with (patch("eyetrack_sdk.head_motion.time", monotonic=lambda: seconds),
@@ -401,12 +402,32 @@ class PreviewFailureTests(unittest.TestCase):
             self.motion.start(self.runtime, self.config)
             self.motion.thread.join(5)
         self.assertFalse(self.motion.thread.is_alive())
-        self.assertEqual([record.getMessage() for record in logs.records], ["The scene camera stopped sending images"])
-        self.assertNotIn(CAMERA_PROBLEM, problems[:19])
-        self.assertEqual(problems[25], CAMERA_PROBLEM)
+        np.testing.assert_array_equal(self.motion.reference, quad)
+        return seen, [record.getMessage() for record in logs.records]
+
+    def disagree(self):
+        self.motion.problem = "Eyes disagree."
+
+    def test_a_camera_that_falls_silent_is_named_once_and_may_come_back(self):
+        # Images for longer than the first may take, a short pause, a long one, and images again.
+        seen, logs = self.play(["image"] * 14 + ["pause"] * 4 + ["image"] + ["pause"] * 5 + [self.disagree] * 4 +
+                               ["image"] * 2)
+        self.assertEqual(logs, ["The scene camera stopped sending images"])
+        self.assertNotIn(CAMERA_PROBLEM, seen[:19])
+        self.assertEqual(set(seen[24:28]), {CAMERA_PROBLEM})
+        self.assertNotEqual(self.motion.problem, CAMERA_PROBLEM)
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
-        np.testing.assert_array_equal(self.motion.reference, quad)
+
+    def test_trying_again_reopens_a_silent_camera_and_gives_up_if_it_sends_nothing(self):
+        for replugged in (True, False):
+            with self.subTest(replugged=replugged):
+                self.setUp()
+                with patch.object(HeadMotion, "_capture", return_value=nullcontext(self.camera)) as capture:
+                    self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] +
+                              (["image"] * 2 if replugged else ["pause"] * 12))
+                self.assertEqual(capture.call_count, 2)
+                self.assertEqual(self.motion.error, None if replugged else CAMERA_PROBLEM)
 
     def open_live(self, cameras, check=Mock()):
         rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
