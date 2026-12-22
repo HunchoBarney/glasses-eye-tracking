@@ -9,7 +9,8 @@ import argparse
 import statistics
 import sys
 from collections import defaultdict
-from itertools import islice, pairwise
+from itertools import groupby, islice, pairwise
+from operator import itemgetter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
@@ -20,16 +21,16 @@ NS_PER_MS = 1_000_000
 NS_PER_SECOND = 1_000_000_000
 
 
-def recovery_times_ms(rows: list[dict]) -> list[float]:
-    """For one eye in time order: how long each loss lasted until the pupil was found again."""
-    times, lost_at = [], None
-    for before, after in pairwise(rows):
-        if before["valid"] and not after["valid"]:
-            lost_at = after["t_ns"]
-        elif after["valid"] and lost_at is not None:
-            times.append((after["t_ns"] - lost_at) / NS_PER_MS)
-            lost_at = None
-    return times
+def gaps_without_pupil(rows: list[dict]) -> tuple[list[int], list[float]]:
+    """One eye's gaps in time order: the length of each in frames, and how long the pupil took to come back.
+
+    A gap that opens or ends the log has a length but no recovery time.
+    """
+    runs = [(valid, list(run)) for valid, run in groupby(rows, key=itemgetter("valid"))]
+    lengths = [len(run) for valid, run in runs if not valid]
+    recoveries = [(found[0]["t_ns"] - lost[0]["t_ns"]) / NS_PER_MS
+                  for (valid, lost), (_, found) in pairwise(runs[1:]) if not valid]
+    return lengths, recoveries
 
 
 def print_summary(path: str) -> None:
@@ -46,10 +47,13 @@ def print_summary(path: str) -> None:
               f"longest gap {eye['longest_gap_ms']:.0f} ms\n"
               f"  confidence p10/p50/p90: {confidence}\n"
               f"  reasons: {reasons}")
-        recovery = recovery_times_ms([row for row in rows if row["role"] == role])
-        if recovery:
-            print(f"  found again after a loss: {len(recovery)} of {eye['losses']}, "
-                  f"median {statistics.median(recovery):.0f} ms, longest {max(recovery):.0f} ms")
+        lengths, recoveries = gaps_without_pupil([row for row in rows if row["role"] == role])
+        if lengths:
+            print(f"  gaps without a pupil: {len(lengths)}, median {statistics.median(lengths):.0f} frames, "
+                  f"longest {max(lengths)} frames")
+        if recoveries:
+            print(f"  time to find it again: median {statistics.median(recoveries):.0f} ms, "
+                  f"longest {max(recoveries):.0f} ms")
 
 
 def print_seconds(path: str) -> None:
