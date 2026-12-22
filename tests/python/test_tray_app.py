@@ -167,17 +167,17 @@ class TrayAppSimulationTests(unittest.TestCase):
     def test_everyday_start_shows_the_dot_with_zero_clicks_and_says_tracking(self):
         shell = self.everyday()
         self.assertTrue(shell.controller.has_mapping)
-        self.assertTrue(pump(lambda: shell.status()["title"] == "Tracking", 3), shell.status())
+        self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
         self.assertTrue(shell.overlay.visible)
 
     def test_one_failed_drawing_changes_nothing_the_wearer_sees_for_long(self):
         from unittest.mock import patch
         shell = self.everyday()
-        self.assertTrue(pump(lambda: shell.status()["title"] == "Tracking", 3), shell.status())
+        self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
         with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
             self.assertTrue(pump(lambda: place.called, 2))
         self.assertTrue(shell.controller.has_mapping)
-        self.assertTrue(pump(lambda: shell.overlay.visible and shell.status()["title"] == "Tracking", 2),
+        self.assertTrue(pump(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2),
                         shell.status())
 
     def test_head_movement_uses_only_opt_in_scene_and_holds_when_hidden(self):
@@ -238,7 +238,7 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertFalse(motion.registering)
             page = np.full((540, 960), 240, np.uint8)
             pixels = frame(page)
-            self.assertTrue(pump(lambda: shell.status()["title"] == "Head movement on", 3), motion.problem)
+            self.assertTrue(pump(lambda: shell.status().title == "Head movement on", 3), motion.problem)
             for shift in range(-6, -61, -6):
                 self.world.gaze_override = (.5 + shift/620, .5)
                 pixels = frame(page, shift)
@@ -254,7 +254,7 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertIsNone(shell.pointer_actions.adjust())
             self.assertEqual(self.pointer.moves, [])
             pixels = bytes(len(pixels))
-            self.assertTrue(pump(lambda: shell.status()["title"] == "Gaze on hold", 3))
+            self.assertTrue(pump(lambda: shell.status().title == "Gaze on hold", 3))
             self.assertTrue(shell.overlay.visible)
             self.assertFalse(shell.can_point())
             self.assertEqual(shell.controller.dot_status["state"], "lost")
@@ -304,7 +304,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.runtime is None, 5))
         shell._status = None
-        self.assertEqual(shell.status()["title"], "Paused")
+        self.assertEqual(shell.status().title, "Paused")
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.has_mapping, 10))
 
@@ -331,7 +331,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: flow.plan is not None, 3))
         self.assertTrue(flow.plan.found)
         self.assertTrue(all("OBSBOT" not in camera.name for camera in flow.plan.eyes + (flow.plan.world,)))
-        self.assertEqual(shell.status()["title"], "Not set up")
+        self.assertEqual(shell.status().title, "Not set up")
 
     def test_corrupt_profile_opens_recovery_and_a_slow_scan_does_not_block_the_ui(self):
         from threading import Event
@@ -469,7 +469,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: (shell.controller.dot_status or {}).get("state") == "lost", 4))
         shell._refresh_status(time.monotonic_ns())
         self.assertFalse(shell.flyout.fix.isEnabled())
-        self.assertEqual(shell.status()["title"], "Gaze on hold")
+        self.assertEqual(shell.status().title, "Gaze on hold")
         self.assertIsNone(shell.pointer_actions.jump())
         self.assertIsNone(shell.pointer_actions.adjust())
         self.assertFalse(self.pointer.moves)

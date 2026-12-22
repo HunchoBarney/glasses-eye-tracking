@@ -44,8 +44,8 @@ def fill_menu(menu, shell):
 
     menu.clear()
     status = shell.fresh_status()
-    if status["action"]:
-        add(status["action_label"], status["action"])
+    if status.action:
+        add(status.action_label, status.action)
         menu.addSeparator()
     if shell.has_mapping() and not shell.paused:
         dot = add("Show gaze dot", "toggle_dot")
@@ -59,9 +59,9 @@ def fill_menu(menu, shell):
                 add("Undo adjustment", "undo_offset")
             add("Head movement preview…", "motion")
     if not shell.setup_needed and not shell.paused:
-        if status["action"] == "reconnect":
+        if status.action == "reconnect":
             add("Check connection", "setup")
-        elif not status["action"] and not shell.head_movement.current():
+        elif not status.action and not shell.head_movement.current():
             add("Check eye views", "check_fit")
         add("Pause tracking", "pause")
         menu.addSeparator()
@@ -82,8 +82,8 @@ class Tray:
         self.icon.show()
 
     def show_status(self, status):
-        self.icon.setIcon(tray_icon_image(status["color"], dark_taskbar()))
-        self.icon.setToolTip(f"EyeTrack · {status['title']}")
+        self.icon.setIcon(tray_icon_image(status.color, dark_taskbar()))
+        self.icon.setToolTip(f"EyeTrack · {status.title}")
 
     def hide(self):
         self.icon.hide()

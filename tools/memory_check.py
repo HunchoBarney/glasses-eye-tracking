@@ -154,7 +154,7 @@ def run(data, setup, options):
                 return
             time.sleep(.005)
         note = shell.setup_window.note.text() if shell.setup_window else None
-        raise TimeoutError((shell.controller.connection_state, shell.status()["title"], note,
+        raise TimeoutError((shell.controller.connection_state, shell.status().title, note,
                             shell.stage.detail, shell.stage.reason, condition))
 
     def wait(seconds):

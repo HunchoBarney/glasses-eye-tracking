@@ -1,4 +1,5 @@
 """Everyday shell interactions, using only a temporary simulated glasses rig."""
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import time
@@ -6,18 +7,18 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_tray_app as rig
-from eyetrack_sdk.status import tray_status
+from eyetrack_sdk.status import Situation, tray_status
 from eyetrack_sdk.wearers import AppSettings, WearerDraft, WearerStore
 
 
 class RecoveryTests(unittest.TestCase):
     def test_suspect_fit_beats_missing_mapping_but_not_pause_or_connection(self):
-        state = dict(connection="connected", has_mapping=False, fit_suspect=True,
-                     other_mode="Wide", dot_state="lost", lost_for_s=12)
-        self.assertEqual(tray_status(state)["action"], "fit_screen")
-        self.assertEqual(tray_status(dict(state, paused=True))["action"], "resume")
-        self.assertEqual(tray_status(dict(state, connection="error"))["action"], "reconnect")
-        self.assertEqual(tray_status(dict(state, fit_suspect=False))["action"], "restore_mode")
+        state = Situation(connection="connected", has_mapping=False, fit_suspect=True,
+                          other_mode="Wide", dot_state="lost", lost_for_s=12)
+        self.assertEqual(tray_status(state).action, "fit_screen")
+        self.assertEqual(tray_status(replace(state, paused=True)).action, "resume")
+        self.assertEqual(tray_status(replace(state, connection="error")).action, "reconnect")
+        self.assertEqual(tray_status(replace(state, fit_suspect=False)).action, "restore_mode")
 
     def test_draft_is_not_a_profile_even_if_setup_is_interrupted_during_save(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -124,7 +125,7 @@ class EverydayTests(unittest.TestCase):
         shell.delete_wearer(self.wearer.id)
         self.assertTrue(rig.pump(lambda: shell.controller.stopped, 4))
         self.assertIsNone(shell.current_wearer())
-        self.assertEqual(shell.status()["action"], "wearers")
+        self.assertEqual(shell.status().action, "wearers")
         self.assertEqual(shell.wearer_list()[0].id, other.id)
         self.assertFalse(shell.can_point())
         shell.quit()
@@ -138,7 +139,7 @@ class EverydayTests(unittest.TestCase):
         shell = self.everyday()
         ui = shell.open_settings("cameras")
         shell.set_eye_mode("fast")
-        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
         ui.refresh()
         self.assertEqual(ui.dynamic["mode"].currentData(), "fast")
         self.assertIn("Wide", ui.dynamic["recover"].text())
@@ -156,7 +157,7 @@ class EverydayTests(unittest.TestCase):
         store = shell.controller.calibration_store
         fingerprint, mapping = store.load()
         shell.set_eye_mode("fast")
-        self.assertTrue(rig.pump(lambda: shell.status()["action"] == "restore_mode", 6))
+        self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
         self.assertIsNone(shell.setup_window)
         before = store.load(), store.offset()
         self.assertEqual(shell.saved_mode(), "detail")
