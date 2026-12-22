@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import ctypes as ct
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from . import Orientation, PixelFormat, Sdk, Status, _ImageView, _Point
-from .samples import _integer
+from .native import ImageView, Orientation, PixelFormat, Point, Sdk, Status, integer
 
 _DETECTOR_VERSION = 9
 
@@ -35,12 +35,6 @@ class _Model(ct.Structure):
     )
 
 
-class _Abi(ct.Structure):
-    _fields_ = [(name, ct.c_uint32) for name in (
-        "struct_size", "contract_version", "roi_size", "feature_size",
-        "calibration_point_size", "calibration_model_size")]
-
-
 @dataclass(frozen=True)
 class EyeFeature:
     valid: bool
@@ -55,94 +49,86 @@ class EyeFeature:
     algorithm_version: int = _DETECTOR_VERSION
 
     @classmethod
-    def missing(cls):
+    def missing(cls) -> EyeFeature:
         return cls(False, math.nan, math.nan, math.nan, math.nan, 0, math.nan, 0, math.nan)
+
+    def _native(self) -> _Feature:
+        return _Feature(ct.sizeof(_Feature), int(self.valid), integer(self.algorithm_version, 32), 0,
+                        self.x, self.y, self.radius_x, self.radius_y, self.quality,
+                        self.angle_radians, self.edge_support, self.fit_residual_pixels)
+
+    @classmethod
+    def _from_native(cls, value: _Feature) -> EyeFeature:
+        return cls(bool(value.valid), value.x, value.y, value.radius_x, value.radius_y, value.quality,
+                   value.angle_radians, value.edge_support, value.fit_residual_pixels, value.algorithm_version)
 
 
 class CalibrationModel:
-    def __init__(self, api, model):
-        self._api, self._model = api, model
+    def __init__(self, sdk: Sdk, model: _Model):
+        self._sdk, self._model = sdk, model
 
     @property
-    def training_rms(self):
+    def training_rms(self) -> float:
         return self._model.training_rms
 
     def predict(self, x: float, y: float) -> tuple[float, float] | None:
-        result = _Point()
-        status = self._api.sdk._native.et_predict_calibration(
-            ct.byref(self._model), _Point(x, y), ct.byref(result))
-        if status == Status.NO_DATA:
-            return None
-        self._api.sdk._check(status)
-        return result.x, result.y
+        """Nothing when the feature is too far outside the trained range."""
+        result = Point()
+        status = self._sdk.call("et_predict_calibration", ct.byref(self._model), Point(x, y), ct.byref(result),
+                                expected=(Status.NO_DATA,))
+        return (result.x, result.y) if status == Status.OK else None
 
 
 class ExperimentalApi:
     def __init__(self, sdk: Sdk):
         self.sdk = sdk
-        sdk._bind("et_get_experimental_abi_info", [ct.POINTER(_Abi)], ct.c_uint32)
-        info = _Abi()
-        info.struct_size = ct.sizeof(info)
-        sdk._check(sdk._native.et_get_experimental_abi_info(ct.byref(info)))
-        if (info.contract_version, info.roi_size, info.feature_size,
-            info.calibration_point_size, info.calibration_model_size) != (
-            3, ct.sizeof(_Roi), ct.sizeof(_Feature), ct.sizeof(_CalibrationPoint), ct.sizeof(_Model)
-        ):
-            raise RuntimeError("Unsupported experimental API layout")
-        sdk._bind("et_detect_eye_feature", [ct.POINTER(_ImageView), ct.c_uint32,
-                                           ct.POINTER(_Roi), ct.POINTER(_Feature)], ct.c_uint32)
-        sdk._bind("et_refine_eye_feature", [ct.POINTER(_ImageView), ct.c_uint32, ct.POINTER(_Roi),
-                                           ct.POINTER(_Feature), ct.POINTER(_Feature)], ct.c_uint32)
-        sdk._bind("et_fit_calibration", [ct.POINTER(_CalibrationPoint), ct.c_uint32,
-                                         ct.POINTER(_Model)], ct.c_uint32)
-        sdk._bind("et_predict_calibration", [ct.POINTER(_Model), _Point, ct.POINTER(_Point)], ct.c_uint32)
+        sdk.check_layout("et_get_experimental_abi_info", 3, _Roi, _Feature, _CalibrationPoint, _Model,
+                         error="Unsupported experimental API layout")
+        view, roi, feature, model = map(ct.POINTER, (ImageView, _Roi, _Feature, _Model))
+        sdk.declare({
+            "et_detect_eye_feature": [view, ct.c_uint32, roi, feature],
+            "et_refine_eye_feature": [view, ct.c_uint32, roi, feature, feature],
+            "et_fit_calibration": [ct.POINTER(_CalibrationPoint), ct.c_uint32, model],
+            "et_predict_calibration": [model, Point, ct.POINTER(Point)],
+        })
         self.detector_version = self.detect(bytes(256), 16, 16, 16, PixelFormat.GRAY8).algorithm_version
         if self.detector_version != _DETECTOR_VERSION:
             raise RuntimeError(f"Native pupil detector v{self.detector_version} does not match these bindings. "
                                "Rebuild the SDK with tools/verify.py --configuration Release.")
 
-    def detect(self, data: bytes, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
+    def detect(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
                orientation: Orientation = Orientation.IDENTITY,
                roi: tuple[int, int, int, int] | None = None) -> EyeFeature:
         return self._feature(data, width, height, row_stride, pixel_format, orientation, roi)
 
-    def refine(self, data: bytes, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
+    def refine(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int, pixel_format: PixelFormat,
                orientation: Orientation = Orientation.IDENTITY,
                roi: tuple[int, int, int, int] | None = None, *, prior: EyeFeature) -> EyeFeature:
         return self._feature(data, width, height, row_stride, pixel_format, orientation, roi, prior)
 
-    def _feature(self, data, width, height, row_stride, pixel_format, orientation, roi, prior=None):
-        width, height, row_stride = (_integer(value, 32) for value in (width, height, row_stride))
+    def _feature(self, data: bytes | bytearray | memoryview, width: int, height: int, row_stride: int,
+                 pixel_format: PixelFormat, orientation: Orientation, roi: tuple[int, int, int, int] | None,
+                 prior: EyeFeature | None = None) -> EyeFeature:
+        width, height, row_stride = (integer(value, 32) for value in (width, height, row_stride))
         if roi is None:
-            oriented_width, oriented_height = self.sdk.dimensions(width, height, orientation)
-            roi = (0, 0, oriented_width, oriented_height)
-        region = _Roi(ct.sizeof(_Roi), *(_integer(value, 32) for value in roi))
-        view = _ImageView.from_pixels(data, width, height, row_stride, PixelFormat(pixel_format))
-        feature = _Feature()
-        feature.struct_size = ct.sizeof(feature)
+            roi = (0, 0, *self.sdk.dimensions(width, height, orientation))
+        region = _Roi(ct.sizeof(_Roi), *(integer(value, 32) for value in roi))
+        view = ImageView.from_pixels(data, width, height, row_stride, PixelFormat(pixel_format))
+        found = _Feature(ct.sizeof(_Feature))
+        arguments = [ct.byref(view), Orientation(orientation), ct.byref(region)]
         if prior is None:
-            status = self.sdk._native.et_detect_eye_feature(
-                ct.byref(view), Orientation(orientation), ct.byref(region), ct.byref(feature))
+            self.sdk.call("et_detect_eye_feature", *arguments, ct.byref(found))
         else:
-            seed = _Feature(
-                ct.sizeof(_Feature), int(prior.valid), _integer(prior.algorithm_version, 32), 0,
-                prior.x, prior.y, prior.radius_x, prior.radius_y, prior.quality,
-                prior.angle_radians, prior.edge_support, prior.fit_residual_pixels)
-            status = self.sdk._native.et_refine_eye_feature(
-                ct.byref(view), Orientation(orientation), ct.byref(region), ct.byref(seed), ct.byref(feature))
-        self.sdk._check(status)
-        return EyeFeature(bool(feature.valid), feature.x, feature.y,
-                          feature.radius_x, feature.radius_y, feature.quality,
-                          feature.angle_radians, feature.edge_support, feature.fit_residual_pixels,
-                          feature.algorithm_version)
+            self.sdk.call("et_refine_eye_feature", *arguments, ct.byref(prior._native()), ct.byref(found))
+        return EyeFeature._from_native(found)
 
-    def fit(self, points) -> CalibrationModel:
+    def fit(self, points: Sequence[tuple[float, float, float, float]]) -> CalibrationModel:
+        """Each point is a feature's x and y, then its target's x and y."""
         if not 9 <= len(points) <= 4096:
             raise ValueError("Calibration requires 9 to 4096 observations")
         values = (_CalibrationPoint * len(points))()
         for index, (x, y, target_x, target_y) in enumerate(points):
             values[index] = _CalibrationPoint(x, y, target_x, target_y)
-        model = _Model()
-        model.struct_size = ct.sizeof(model)
-        self.sdk._check(self.sdk._native.et_fit_calibration(values, len(points), ct.byref(model)))
-        return CalibrationModel(self, model)
+        model = _Model(ct.sizeof(_Model))
+        self.sdk.call("et_fit_calibration", values, len(points), ct.byref(model))
+        return CalibrationModel(self.sdk, model)

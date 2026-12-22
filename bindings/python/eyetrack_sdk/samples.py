@@ -4,11 +4,11 @@ import ctypes as ct
 import math
 import threading
 import weakref
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Sequence
 
-from . import Feature, Orientation, PixelFormat, Sdk, Status
+from .native import Feature, Orientation, PixelFormat, Sdk, Status, boolean as _boolean, integer as _integer
 
 
 class ClockDomain(IntEnum):
@@ -72,20 +72,6 @@ class CameraRole(IntEnum):
     RIGHT_EYE = 1
     LEFT_EYE = 2
     WORLD = 3
-
-
-def _integer(value: int, bits: int, *, signed: bool = False) -> int:
-    minimum = -(1 << (bits - 1)) if signed else 0
-    maximum = (1 << (bits - (1 if signed else 0))) - 1
-    if type(value) is not int or not minimum <= value <= maximum:
-        raise ValueError(f"Value must fit {'int' if signed else 'uint'}{bits}")
-    return value
-
-
-def _boolean(value: bool) -> int:
-    if type(value) is not bool:
-        raise ValueError("Validity and option flags must be booleans")
-    return int(value)
 
 
 class _Timestamp(ct.Structure):
@@ -272,33 +258,18 @@ class _ReplayEvent(ct.Structure):
     ]
 
 
-class _SampleAbiInfo(ct.Structure):
-    _fields_ = [(name, ct.c_uint32) for name in (
-        "struct_size", "contract_version", "timestamp_size", "frame_metadata_size",
-        "gaze_sample_size", "evaluation_size", "replay_event_size", "reserved",
-    )]
-
-
-def _check_sample_abi(sdk: Sdk):
+def check_sample_layout(sdk: Sdk) -> None:
     if not sdk.features & Feature.SAMPLE_CONTRACTS:
         raise RuntimeError("This library does not implement sample contracts")
-    sdk._bind("et_get_sample_abi_info", [ct.POINTER(_SampleAbiInfo)], ct.c_uint32)
-    info = _SampleAbiInfo()
-    info.struct_size = ct.sizeof(info)
-    sdk._check(sdk._native.et_get_sample_abi_info(ct.byref(info)))
-    expected = (1, ct.sizeof(_Timestamp), ct.sizeof(_FrameMetadata), ct.sizeof(_GazeSample),
-                ct.sizeof(_Evaluation), ct.sizeof(_ReplayEvent))
-    actual = (info.contract_version, info.timestamp_size, info.frame_metadata_size,
-              info.gaze_sample_size, info.evaluation_size, info.replay_event_size)
-    if actual != expected:
-        raise RuntimeError("Unsupported sample contract ABI or native layout")
+    sdk.check_layout("et_get_sample_abi_info", 1, _Timestamp, _FrameMetadata, _GazeSample, _Evaluation,
+                     _ReplayEvent, error="Unsupported sample contract ABI or native layout")
 
 
 class SampleApi:
     def __init__(self, sdk: Sdk):
-        _check_sample_abi(sdk)
+        check_sample_layout(sdk)
         self.sdk = sdk
-        functions = {
+        sdk.declare({
             "et_validate_timestamp": [ct.POINTER(_Timestamp)],
             "et_validate_frame_metadata": [ct.POINTER(_FrameMetadata)],
             "et_validate_gaze_sample": [ct.POINTER(_GazeSample)],
@@ -310,21 +281,19 @@ class SampleApi:
                                        ct.POINTER(_GazeSample), ct.POINTER(ct.c_uint64)],
             "et_virtual_source_reset": [ct.c_void_p, ct.c_uint64],
             "et_virtual_source_destroy": [ct.POINTER(ct.c_void_p)],
-        }
-        for name, arguments in functions.items():
-            sdk._bind(name, arguments, ct.c_uint32)
+        })
 
     def validate_timestamp(self, timestamp: Timestamp) -> None:
         value = timestamp._native()
-        self.sdk._check(self.sdk._native.et_validate_timestamp(ct.byref(value)))
+        self.sdk.call("et_validate_timestamp", ct.byref(value))
 
     def validate_frame(self, frame: FrameMetadata) -> None:
         value = frame._native()
-        self.sdk._check(self.sdk._native.et_validate_frame_metadata(ct.byref(value)))
+        self.sdk.call("et_validate_frame_metadata", ct.byref(value))
 
     def validate_sample(self, sample: GazeSample) -> None:
         value = sample._native()
-        self.sdk._check(self.sdk._native.et_validate_gaze_sample(ct.byref(value)))
+        self.sdk.call("et_validate_gaze_sample", ct.byref(value))
 
     def evaluate(self, sample: GazeSample | None, now: Timestamp,
                  max_age_ns: int = 100_000_000) -> GazeEvaluation:
@@ -332,15 +301,9 @@ class SampleApi:
         timestamp = now._native()
         result = _Evaluation()
         result.struct_size = ct.sizeof(result)
-        self.sdk._check(self.sdk._native.et_evaluate_gaze(
-            ct.byref(value) if value is not None else None, ct.byref(timestamp),
-            _integer(max_age_ns, 64), ct.byref(result)
-        ))
+        self.sdk.call("et_evaluate_gaze", None if value is None else ct.byref(value), ct.byref(timestamp),
+                      _integer(max_age_ns, 64), ct.byref(result))
         return GazeEvaluation(GazeState(result.state), result.age_ns if result.age_valid else None)
-
-
-def _destroy(handle: ct.c_void_p, function) -> int:
-    return function(ct.byref(handle))
 
 
 class VirtualSource:
@@ -360,13 +323,11 @@ class VirtualSource:
         self.source_kind = SourceKind(source_kind)
         self.exhausted = False
         self.skipped = 0
-        api.sdk._check(api.sdk._native.et_virtual_source_create(
-            native_events if count else None, count, ct.sizeof(_ReplayEvent),
-            self.source_kind, self._clock_id, ct.byref(self._handle)
-        ))
-        self._finalizer = weakref.finalize(
-            self, _destroy, self._handle, api.sdk._native.et_virtual_source_destroy
-        )
+        api.sdk.call("et_virtual_source_create", native_events if count else None, count,
+                     ct.sizeof(_ReplayEvent), self.source_kind, self._clock_id, ct.byref(self._handle))
+        # Must not mention self, or the source would never be collected.
+        self._finalizer = weakref.finalize(self, api.sdk.call, "et_virtual_source_destroy",
+                                           ct.byref(self._handle))
 
     @property
     def clock_id(self) -> int:
@@ -382,34 +343,28 @@ class VirtualSource:
             self._require_open()
             result, skipped = _GazeSample(), ct.c_uint64()
             result.struct_size = ct.sizeof(result)
-            status = self._api.sdk._native.et_virtual_source_poll(
-                self._handle, _integer(position_ns, 64, signed=True), _boolean(latest),
-                ct.byref(result), ct.byref(skipped)
-            )
-            no_sample = status in (Status.NO_DATA, Status.END_OF_STREAM)
-            if not no_sample:
-                self._api.sdk._check(status)
+            status = self._api.sdk.call(
+                "et_virtual_source_poll", self._handle, _integer(position_ns, 64, signed=True),
+                _boolean(latest), ct.byref(result), ct.byref(skipped),
+                expected=(Status.NO_DATA, Status.END_OF_STREAM))
             self.skipped, self.exhausted = skipped.value, status == Status.END_OF_STREAM
-            if no_sample:
-                return None
-            return GazeSample._from_native(result)
+            return GazeSample._from_native(result) if status == Status.OK else None
 
     def reset(self, clock_id: int) -> None:
         with self._lock:
             self._require_open()
             value = _integer(clock_id, 64)
-            self._api.sdk._check(self._api.sdk._native.et_virtual_source_reset(self._handle, value))
+            self._api.sdk.call("et_virtual_source_reset", self._handle, value)
             self._clock_id = value
             self.exhausted, self.skipped = False, 0
 
     def close(self) -> None:
         with self._lock:
-            if self._finalizer.alive:
-                self._api.sdk._check(self._finalizer())
+            self._finalizer()  # Does nothing the second time.
 
     def __enter__(self) -> VirtualSource:
         self._require_open()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.close()
