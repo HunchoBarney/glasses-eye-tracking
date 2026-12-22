@@ -438,7 +438,8 @@ class BenchAndDeleteTests(Base):
     def test_a_recording_can_be_deleted_on_a_python_without_tk(self):
         recording = self.root / "rec"
         write_recording(recording, [(eye_image(), "right_eye")])
-        without_tk = "import runpy, sys; sys.modules['tkinter'] = None; runpy.run_path(sys.argv[1], run_name='__main__')"
+        without_tk = ("import runpy, sys; sys.modules['tkinter'] = None; "
+                      "runpy.run_path(sys.argv.pop(1), run_name='__main__')")
         result = subprocess.run([sys.executable, "-c", without_tk, str(TOOL), "delete", str(recording), "--yes"],
                                 text=True, capture_output=True)
         self.assertFalse(recording.exists(), result.stderr)
