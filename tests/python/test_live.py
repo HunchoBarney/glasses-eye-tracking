@@ -320,7 +320,7 @@ class LiveWorkerTests(unittest.TestCase):
                     return None
                 return SimpleNamespace(
                     data=b"", row_stride=320,
-                    metadata=SimpleNamespace(sequence=1, width=320, height=240,
+                    metadata=SimpleNamespace(sequence=1, width=320, height=240, pixel_format=PixelFormat.BGR24,
                                              received_time=stamp, source_kind=SourceKind.SIMULATED),
                 )
 
@@ -443,6 +443,19 @@ class LiveWorkerTests(unittest.TestCase):
                 self.assertEqual(performance["tracking_reason"], reason)
                 self.assertEqual(performance["input_age_ms"], expected_age)
                 self.assertEqual(performance["valid_total"], 0)
+
+    def test_a_failed_presence_check_never_reads_as_glasses_off(self):
+        late = lambda stamp: replace(stamp, value_ns=stamp.value_ns + 150_000_000)
+        with patch("eyetrack_sdk.runtime.EyePresence.observe", side_effect=ValueError("bad frame")), \
+                self.assertLogs("eyetrack_sdk.runtime", "ERROR"):
+            self.run_eye_frames(post_process_clock=late)
+        stream = self.runtime.performance["right_eye"]
+        self.assertEqual(stream["valid_total"], 0, "no pupil was tracked")
+        seen_ns = stream["last_input_time"].value_ns
+        self.runtime.ready, self.runtime._streams_since_ns = True, seen_ns - 5_000_000_000
+        self.runtime.performance["left_eye"] = stream  # It shows no eye either.
+        self.runtime.stop_event.clear()
+        self.assertFalse(self.runtime.glasses_off(seen_ns))
 
     def test_clock_mismatch_and_future_time_have_no_comparable_input_age(self):
         stamp = self.runtime.capture_api.now()
