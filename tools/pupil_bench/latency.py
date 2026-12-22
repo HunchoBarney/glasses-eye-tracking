@@ -9,62 +9,50 @@ from __future__ import annotations
 
 import argparse
 import os
-import statistics
 import sys
 import time
 from pathlib import Path
 
-import cv2
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-import sequence  # noqa: E402
-from eyetrack_sdk import Orientation, PixelFormat, Sdk  # noqa: E402
-from eyetrack_sdk.capture import CapturedFrame  # noqa: E402
-from eyetrack_sdk.experimental import ExperimentalApi  # noqa: E402
-from eyetrack_sdk.pupil_detector import make_detector  # noqa: E402
-from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
-from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp  # noqa: E402
+from bench import median_and_p95, open_sdk  # noqa: E402
+from sequence import captured, eye_tracker, frames  # noqa: E402
+from eyetrack_sdk import PixelFormat  # noqa: E402
+from eyetrack_sdk.pupil_detector import DETECTORS, make_detector  # noqa: E402
 
 
-def summary(times):
-    times = sorted(times)
-    return f"{statistics.median(times):.2f} / {times[int(0.95 * (len(times) - 1))]:.2f}"
-
-
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
     parser.add_argument("--frames", type=int, default=90)
     parser.add_argument("--passes", type=int, default=3)
     args = parser.parse_args()
-    api = ExperimentalApi(Sdk(args.library))
-    clip = [cv2.cvtColor(image, cv2.COLOR_GRAY2BGR).tobytes() for image, _ in sequence.frames("nominal", args.frames, 1)]
-    names = ("v9", "pure")
-    detectors = {name: make_detector(name, api) for name in names}
-    full = {name: [] for name in names}
-    tracked = {name: [] for name in names}
+    api = open_sdk(args.library)
+    clip = [captured(image, index, 30) for index, (image, _) in enumerate(frames("nominal", args.frames, 1))]
+    detectors = {name: make_detector(name, api) for name in DETECTORS}
+    full = {name: [] for name in DETECTORS}
+    tracked = {name: [] for name in DETECTORS}
     for _ in range(args.passes):
-        trackers = {name: PupilTracker(api, source_kind=SourceKind.SIMULATED, camera_role=CameraRole.RIGHT_EYE,
-                                       detector=make_detector(name, api)) for name in names}
-        for index, data in enumerate(clip):
-            stamp = Timestamp(1_000_000_000 + index * 33_333_333, 7, ClockDomain.REPLAY, True)
-            metadata = FrameMetadata(1, index + 1, 1, 640, 480, PixelFormat.BGR24, Orientation.IDENTITY,
-                                     CameraRole.RIGHT_EYE, stamp, publish_time=stamp)
-            frame = CapturedFrame(data, metadata, 1920, 0)
-            for name in names:
+        trackers = {name: eye_tracker(api, name) for name in DETECTORS}
+        for frame in clip:
+            for name in DETECTORS:
                 start = time.perf_counter()
-                detectors[name].detect(data, 640, 480, 1920, PixelFormat.BGR24)
+                detectors[name].detect(frame.data, 640, 480, 1920, PixelFormat.BGR24)
                 full[name].append((time.perf_counter() - start) * 1000)
                 start = time.perf_counter()
-                result = trackers[name].process(frame, stamp)
+                result = trackers[name].process(frame, frame.metadata.received_time)
                 if result.state == "tracking":
                     tracked[name].append((time.perf_counter() - start) * 1000)
-    print("| Detector | full-frame detect ms (median / p95) | tracker steady state ms (median / p95) | tracked frames |")
+    print("| Detector | full-frame detect ms (median / p95) | tracker steady state ms (median / p95) "
+          "| tracked frames |")
     print("|---|---|---|---|")
-    for name in names:
-        print(f"| {name} | {summary(full[name])} | {summary(tracked[name])} | {len(tracked[name])} |")
+    for name in DETECTORS:
+        print(f"| {name} | {_text(full[name])} | {_text(tracked[name])} | {len(tracked[name])} |")
+
+
+def _text(times: list[float]) -> str:
+    return "{:.2f} / {:.2f}".format(*median_and_p95(times)) if times else "never tracked"
 
 
 if __name__ == "__main__":
