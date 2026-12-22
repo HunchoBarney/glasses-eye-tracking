@@ -23,6 +23,11 @@ class WindowsPackageTests(unittest.TestCase):
                      "numpy/__pycache__/example.pyc", "pip/__init__.py"):
             self.assertFalse(builder.include_module(PurePosixPath(name)), name)
 
+    def test_uncommitted_changes_stop_the_build_because_only_committed_files_ship(self):
+        with patch.object(builder.subprocess, "check_output", return_value="?? new_module.py\n"):
+            with self.assertRaisesRegex(RuntimeError, "new_module.py"):
+                builder.clean_commit()
+
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="portable test ")
         self.addCleanup(work.cleanup)

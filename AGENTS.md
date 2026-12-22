@@ -16,9 +16,9 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 - After any replug, the wearer confirms the sides again before gaze counts.
 - Never open the OBSBOT. It is a normal USB camera and does appear in Windows' device list. Both the app and the C++ library block it; keep both blocks.
 - Never save a camera image or video without the owner's consent for that one session. Past consent does not carry over.
-- The only approved recorder is `tools/eye_recording.py`. Recordings stay on this PC, outside every repository and synced folder, and are deleted after use.
+- The only approved recorder is `tools/eye_recording`. Recordings stay on this PC, outside every repository and synced folder, and are deleted after use.
 - Never commit camera IDs, wearer files, recordings or secrets. `.local/` and `.build/` are ignored for this reason.
-- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `capture_check.py`, `track_diagnostic.py` and `eye_recording.py record` in `tools/` do open real ones.
+- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `capture_check.py` and `eye_recording record` in `tools/` do open real ones.
 
 **Calibration**
 
