@@ -12,22 +12,31 @@ namespace eyetrack::pupil {
 namespace {
 
 constexpr uint32_t rays = 96;
-constexpr size_t minimum_edge_points = 56;
-constexpr size_t minimum_pupil_edge_points = 40;
-constexpr double search_step = 0.5;
+constexpr double minimum_coverage = 0.58; // Of the outline.
+constexpr size_t minimum_edge_points = 56; // That coverage of the rays, to a whole number.
+constexpr size_t minimum_pupil_edge_points = 40; // After an occluder's edges are left out.
+constexpr double search_step = 0.5; // Pixels.
 constexpr double minimum_search = 3;
 // The gradient compares the brightness this many pixels further in and out.
 constexpr double gradient_reach = 2;
-constexpr double minimum_gradient = 6;
+constexpr double minimum_gradient = 6; // Grey levels.
 
+// Rings of samples, sized as shares of the pupil's radius.
 constexpr uint32_t ring_samples = 48;
+constexpr double pupil_ring = 0.65, iris_ring = 1.2; // Either side of the edge.
+constexpr double core_ring = 0.4, rim_ring = 0.85;   // Both inside the pupil.
 
+// Grey levels between iris and pupil. More than full contrast adds no quality.
 constexpr double minimum_contrast = 12;
 constexpr double full_contrast = 80;
-constexpr double minimum_coverage = 0.58;
-// Narrower fits are eyelid margins and lash clumps.
+// Narrower fits are eyelid margins and lash clumps, in the simulated pictures
+// that version 9 was checked on.
 constexpr double minimum_short_axis = 5;
-constexpr double minimum_quality = 0.15;
+constexpr double maximum_area = 3; // One third of the image, as for candidates.
+// A residual of this share of the short half axis, or of one pixel if that is
+// more, halves the quality.
+constexpr double halving_residual = 0.04;
+constexpr double minimum_quality = 0.15; // Gaze and the dot use the same limit.
 
 // A ray from the pupil's centre.
 class Ray {
@@ -76,10 +85,12 @@ std::optional<double> steepest_rise(const Ray& ray, double from, double to) {
     if (!edge) {
         return {};
     }
-    // The peak of a parabola through the steepest step and its neighbours.
+    // The peak of a parabola through the steepest step and its neighbours,
+    // unless the three lie on a line.
+    constexpr double flat = -1e-6;
     const double before = ray.gradient(*edge - search_step), after = ray.gradient(*edge + search_step);
     const double curvature = before - 2 * steepest + after;
-    if (std::isfinite(curvature) && curvature < -1e-6) {
+    if (std::isfinite(curvature) && curvature < flat) {
         *edge += std::clamp(0.5 * search_step * (before - after) / curvature, -search_step, search_step);
     }
     return edge;
@@ -148,11 +159,11 @@ double ring_difference(const Ellipse& pupil, double inner_share, double outer_sh
 }
 
 double iris_contrast(const EyeImage& eye, const Ellipse& pupil) {
-    return ring_difference(pupil, 0.65, 1.2, ring_samples / 4, ClearView(eye, pupil));
+    return ring_difference(pupil, pupil_ring, iris_ring, ring_samples / 4, ClearView(eye, pupil));
 }
 
 bool too_large(const GrayImage& image, const Ellipse& pupil) {
-    return pi * pupil.rx * pupil.ry > static_cast<double>(image.pixels.size()) / 3;
+    return pi * pupil.rx * pupil.ry > static_cast<double>(image.pixels.size()) / maximum_area;
 }
 
 bool leaves_image(const GrayImage& image, const Ellipse& pupil) {
@@ -164,12 +175,12 @@ bool leaves_image(const GrayImage& image, const Ellipse& pupil) {
 }
 
 double inner_step(const GrayImage& image, const Ellipse& pupil) {
-    return ring_difference(pupil, 0.4, 0.85, ring_samples / 2,
+    return ring_difference(pupil, core_ring, rim_ring, ring_samples / 2,
         [&](Point point) { return sample(image, point); });
 }
 
 double dark_share(const GrayImage& image, const Ellipse& pupil, uint32_t limit) {
-    // The unit circle is the outline; this leaves its blurred edge out.
+    // The unit circle is the outline; 90% of its radius leaves the blurred edge out.
     constexpr double interior_radius_squared = 0.81;
     const auto extent = pupil.half_extent();
     const int left = std::max(0, static_cast<int>(std::floor(pupil.center.x - extent.x)));
@@ -206,7 +217,7 @@ std::optional<Pupil> measure_pupil(const EyeImage& eye, const Ellipse& seed, dou
     }
     const double edge_support = support.fraction * support.coverage;
     const double quality = edge_support * std::clamp(contrast / full_contrast, 0.0, 1.0) /
-        (1 + support.residual / std::max(1.0, ellipse.ry * 0.04));
+        (1 + support.residual / std::max(1.0, ellipse.ry * halving_residual));
     if (quality < minimum_quality) {
         return {};
     }

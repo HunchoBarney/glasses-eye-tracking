@@ -10,16 +10,27 @@ namespace eyetrack::pupil {
 namespace {
 
 // Thousandths of the image's pixels taken as dark. A pupil can fill anything
-// from a sliver to a quarter of the image, so all sizes are tried.
+// from a sliver to a quarter of the image, so all sizes are tried. Version 3
+// started at 20 and missed a pupil that filled less than 1% of the picture.
 constexpr size_t dark_shares[]{1, 2, 5, 10, 20, 50, 100, 150, 250};
-constexpr uint32_t threshold_margin = 3;
+constexpr uint32_t threshold_margin = 3; // Grey levels.
 constexpr uint32_t brightest_threshold = 220;
 
-constexpr size_t minimum_area = 12;
+constexpr size_t minimum_area = 12; // Pixels.
+constexpr size_t smallest_part = 2000, largest_part = 3; // One 2000th to one third of the image.
 constexpr double minimum_aspect = 0.3, maximum_aspect = 3.3; // Width over height.
 constexpr double minimum_fill = 0.3; // Share of the bounding box.
 
+// Grey levels from the darkest pixels up to the brightest pupil: this many, or
+// this share of the way to the image's median if that is more.
+constexpr double minimum_pupil_range = 30, pupil_range_share = 0.35;
+
+// Two patches are the same one if their radii and centres differ by no more.
+constexpr double same_size = 1.35;
+constexpr double same_place = 0.3; // Of the larger radius.
+
 constexpr size_t pool_size = 8;
+constexpr uint32_t outline_rows = 64; // A longer outline is thinned to about this many per radius.
 
 struct Range {
     uint32_t first = UINT32_MAX, last = 0;
@@ -100,7 +111,7 @@ std::vector<Point> outline(const Patch& patch, double radius) {
         }
     }
     // Large patches have more outline than the fit needs.
-    const auto step = std::max(1U, static_cast<uint32_t>(radius) / 64);
+    const auto step = std::max(1U, static_cast<uint32_t>(radius) / outline_rows);
     std::vector<Point> points;
     for (uint32_t index = 0; index < rows.size(); index += step) {
         const double y = patch.rows.first + index;
@@ -120,19 +131,19 @@ double rank_for(const Region& region, size_t area, const Ellipse* expected) {
         return std::sqrt(static_cast<double>(area));
     }
     return -std::abs(std::log(region.radius / expected->rx)) -
-        distance(region.center, expected->center) / std::max(12.0, expected->ry);
+        relative_distance(region.center, *expected);
 }
 
 // The pupil is the darkest structure in an eye image. Compared only with its
 // own darkest part, a piece of iris cut off by glare would pass as a pupil.
 double brightest_pupil(const Histogram& histogram) {
     const double darkest = histogram.quantile(1, 1000);
-    return darkest + std::max(30.0, 0.35 * (histogram.quantile(50, 100) - darkest));
+    return darkest + std::max(minimum_pupil_range, pupil_range_share * (histogram.quantile(50, 100) - darkest));
 }
 
 bool same_patch(const Region& first, const Region& second) {
     const auto [smaller, larger] = std::minmax(first.radius, second.radius);
-    return larger <= 1.35 * smaller && distance(first.center, second.center) <= 0.3 * larger;
+    return larger <= same_size * smaller && distance(first.center, second.center) <= same_place * larger;
 }
 
 // The same patch reappears at each brighter threshold. Beside its original it
@@ -195,7 +206,7 @@ std::vector<Candidate> find_candidates(const EyeImage& eye, const Ellipse* expec
         previous = threshold;
         groups.select(0, threshold);
         while (groups.next()) {
-            if (groups.area() < std::max(minimum_area, count / 2000) || groups.area() > count / 3) {
+            if (groups.area() < std::max(minimum_area, count / smallest_part) || groups.area() > count / largest_part) {
                 continue;
             }
             const Patch patch(image, groups);
