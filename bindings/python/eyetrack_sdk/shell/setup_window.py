@@ -108,7 +108,7 @@ class SetupWindow(QWidget):
         self.automatic = automatic
         self.saved_fit = saved_fit
         self.reviewing = False
-        self._checking = False
+        self.checking = False
         self._layout = env.controller.displays
         self._scope_chosen = False
         self._can_reuse = self._can_check = False
@@ -275,7 +275,7 @@ class SetupWindow(QWidget):
         self.tick(time.monotonic_ns())
 
     def _rescan(self):
-        self.flow.plan = self.flow._polled_ns = None
+        self.flow.rescan()
         self.tick(time.monotonic_ns())
 
     def _eye_pair(self, layout, meta):
@@ -359,7 +359,7 @@ class SetupWindow(QWidget):
     def _reuse_fit(self):
         flow = self.flow
         return (flow.plan and flow.plan.from_profile and (self.saved_fit or self.env.has_mapping())
-                and not self.env._adding_wearer
+                and not self.env.adding_wearer
                 and not flow.name_error and flow.name == self._original_name)
 
     def _sync_options(self):
@@ -371,7 +371,7 @@ class SetupWindow(QWidget):
                 flow.auto_start = False
                 flow.ready_since = None
         default_scope = controller.fit_scope
-        if self.env._adding_wearer or (flow.step == "connect" and flow.name != self._original_name):
+        if self.env.adding_wearer or (flow.step == "connect" and flow.name != self._original_name):
             default_scope = "main"
         if not self._scope_chosen and self.scope.value != default_scope:
             self.scope.set_value(default_scope)
@@ -379,8 +379,8 @@ class SetupWindow(QWidget):
         offer = (intro or (flow.step == "connect" and flow.can_continue and not self._reuse_fit())
                  or (flow.step == "fit" and flow.mode != "fit" and not flow.auto_start and not self.env.has_mapping()))
         self.scope.setVisible(offer and self.env.display_count() > 1 and not self.reviewing)
-        check = intro and self.env.has_mapping() and self.env.assignment_confirmed() and not controller._full_retry
-        key = (self._layout, self.fit_scope, controller.runtime_id, self.env.fit_suspect(), controller._full_retry,
+        check = intro and self.env.has_mapping() and self.env.assignment_confirmed() and not controller.needs_full_fit
+        key = (self._layout, self.fit_scope, controller.runtime_id, self.env.fit_suspect(), controller.needs_full_fit,
                check, controller.calibration_store, default_scope)
         if key != self._plan_key and flow.screen_phase != "running":
             self._plan_key = key
@@ -416,7 +416,7 @@ class SetupWindow(QWidget):
                 and (not self.env.has_mapping() or not self.env.assignment_confirmed())):
             flow.step, flow.screen_phase, flow.successful = "screen", "intro", False
             self._success_since = None
-            self._checking = False
+            self.checking = False
         if (flow.step in ("fit", "screen") and flow.screen_phase != "running"
                 and controller.connection_state == "connected" and not self.env.assignment_confirmed()):
             flow.recover_identity()
@@ -683,7 +683,7 @@ class SetupWindow(QWidget):
         screens = "1 screen" if count == 1 else "Main screen" if self.fit_scope == "main" else f"{count} screens"
         if self.quick_check:
             return f"{screens}  ·  {plan.check_targets} dots  ·  about {plan.check_seconds} seconds"
-        if self.env.fit_suspect() and not self.env.controller._full_retry:
+        if self.env.fit_suspect() and not self.env.controller.needs_full_fit:
             seconds = f"{plan.check_seconds}–{plan.seconds}" if plan.check_targets else plan.seconds
             return f"{screens}  ·  Up to {plan.targets} dots  ·  about {seconds} seconds"
         return f"{screens}  ·  {plan.targets} dots  ·  about {plan.seconds} seconds"
@@ -706,14 +706,14 @@ class SetupWindow(QWidget):
             self._footer(f"Now using: {self.env.coverage()}", next_text="Use saved fit", back=False)
             return
         if flow.screen_phase == "failed":
-            page["heading"].setText("Screen check stopped" if self._checking else "Screen fit stopped")
+            page["heading"].setText("Screen check stopped" if self.checking else "Screen fit stopped")
             reason = flow.error or flow.screen_message or "The fit did not pass. Try again."
             if self.env.assignment_confirmed() and reason == "The eye cameras stopped. Start again when they are back.":
                 reason = "Both cameras are back. Try again to restart the dots from the beginning."
             page["message"].setText(reason.replace(" A more detailed fit may help.", " Keep your head still and retry."))
         elif flow.screen_phase == "passed":
             page["picture"].subject = "done"
-            page["heading"].setText("Screen check passed" if self._checking else "Screen fit complete")
+            page["heading"].setText("Screen check passed" if self.checking else "Screen fit complete")
             page["lead"].setText(self._completion())
             page["message"].setText("")
             self._success(now)
@@ -750,7 +750,7 @@ class SetupWindow(QWidget):
             note = ("Waiting for both pictures…" if not self.env.views_ready() else
                     f"Can’t see your {side}. Open Eye views to check." if missing and not self.reviewing else
                     "Look straight ahead so both cameras can see your eyes.")
-        retry = "Start full fit" if self._checking and not self.quick_check else "Try again"
+        retry = "Start full fit" if self.checking and not self.quick_check else "Try again"
         self._footer(note, next_text=retry if flow.screen_phase == "failed" else "Start",
                      enabled=ready, back=flow.mode == "setup" and not self.reviewing)
 
@@ -818,7 +818,7 @@ class SetupWindow(QWidget):
         flow.error = None
         try:
             if flow.step == "screen" and flow.screen_phase in ("intro", "failed"):
-                self._checking = self.quick_check
+                self.checking = self.quick_check
                 flow.start_screen_fit()
             elif flow.step == "fit" and flow.ready_since is not None:
                 flow.auto_start = False
