@@ -228,15 +228,12 @@ class SimRuntime:
         self.camera_connections = camera_connections or {}
         self.lock = threading.RLock()
         self.stop_event, self.input_event = threading.Event(), threading.Event()
-        self.ready, self.fault, self.model_only = False, None, False
+        self.ready, self.fault = False, None
         self.generation = 1
         self.previews, self.observations, self.selected_regions = {}, {}, set()
         self.session = CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED)
         self.capture_api = SimpleNamespace(now=now_ts, cameras=world.cameras)
-        self.world_camera = None
         self.scene_worker = None
-        self.world_status = {"configured": False, "opened": False}
-        self.fiducials_active = False
         self.dot = SimpleNamespace(clear=lambda: None)
         self.thread = None
         self._sequence = 0
@@ -368,7 +365,7 @@ class SimRuntime:
             self.session.reset(message)
 
     def calibrate(self, width, height, *, guided=True, mode="quick", require_presentation=False,
-                  targets=None, world=False):
+                  targets=None):
         with self.lock:
             if not self.assignment_confirmed or not self.ready:
                 return False
@@ -415,16 +412,13 @@ class SimRuntime:
         with self.lock:
             return self.session.collect(now_ts().value_ns)
 
-    def auto_resume_world_lock(self):
-        return False
-
     def motion_preview(self, role="right_eye"):
         return DotState("Eye motion only")
 
     def snapshot(self):
         with self.lock:
             return (self.session.stage, self.session.target, self.session.message, self.session.metrics,
-                    dict(self.previews), self.fault, self.session.collection(now_ts().value_ns), {})
+                    dict(self.previews), self.fault, self.session.collection(now_ts().value_ns))
 
     def performance_snapshot(self):
         result = {}
@@ -444,6 +438,3 @@ class SimRuntime:
                                 "losses": 0, "reacquisitions": 0,
                                 "reasons": {} if support is None or support > 0.9 else {"no_candidate": 3}}
         return result
-
-    def camera_status_snapshot(self):
-        return {"world": dict(self.world_status), "corneal_refraction": "not_modelled"}
