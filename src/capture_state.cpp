@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <random>
 
 namespace eyetrack::capture {
@@ -26,6 +27,18 @@ et_timestamp host_time() {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     return {ns, id, ET_CLOCK_HOST_MONOTONIC, 1};
+}
+
+CaptureError current_error() noexcept {
+    try {
+        throw;
+    } catch (const CaptureError& error) {
+        return error;
+    } catch (const std::bad_alloc&) {
+        return {ET_OUT_OF_MEMORY};
+    } catch (...) {
+        return {ET_INTERNAL_ERROR};
+    }
 }
 
 // Far above any camera here; they bound what one frame can allocate.

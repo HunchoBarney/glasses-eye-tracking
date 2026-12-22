@@ -92,7 +92,7 @@ if(BUILD_TESTING)
     # Contains the capture interface itself, so a made-up platform can stand in.
     eyetrack_test(capture_open
         SOURCES src/capture.cpp src/capture_state.cpp src/sdk.cpp src/samples.cpp
-        CASES opens refused failed_while_opening)
+        CASES opens refused out_of_memory unexpected_error failed_while_opening)
     target_compile_definitions(capture_open_tests PRIVATE EYETRACK_BUILDING_SDK)
     target_include_directories(capture_open_tests PRIVATE include)
     if(WIN32)

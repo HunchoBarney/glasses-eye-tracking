@@ -2,7 +2,6 @@
 
 #include <future>
 #include <limits>
-#include <new>
 #include <thread>
 #include <utility>
 
@@ -20,18 +19,17 @@ struct et_capture {
 
 namespace {
 
+// Far more than any computer has; a larger number is a mistake.
+constexpr uint32_t maximum_cameras = 4096;
+
 thread_local uint64_t last_platform_code = 0;
 
 template <typename Function>
-et_status boundary(Function&& function) noexcept {
+et_status boundary(const Function& function) noexcept {
     try {
         return function();
-    } catch (const eyetrack::capture::CaptureError& error) {
-        return error.status;
-    } catch (const std::bad_alloc&) {
-        return ET_OUT_OF_MEMORY;
     } catch (...) {
-        return ET_INTERNAL_ERROR;
+        return eyetrack::capture::current_error().status;
     }
 }
 
@@ -47,15 +45,10 @@ void run_capture(const std::shared_ptr<eyetrack::capture::State>& state, std::pr
     try {
         // An error can arrive from another thread while the camera still opens.
         eyetrack::capture::run_camera(state, [&] { report(state->stats().last_status); });
-    } catch (const eyetrack::capture::CaptureError& error) {
+    } catch (...) {
+        const auto error = eyetrack::capture::current_error();
         state->fail(error.status, error.platform_code);
         report(error.status);
-    } catch (const std::bad_alloc&) {
-        state->fail(ET_OUT_OF_MEMORY);
-        report(ET_OUT_OF_MEMORY);
-    } catch (...) {
-        state->fail(ET_INTERNAL_ERROR);
-        report(ET_INTERNAL_ERROR);
     }
 }
 
@@ -87,12 +80,12 @@ et_status et_host_time(et_timestamp* output) noexcept {
 et_status et_enumerate_cameras(
     et_camera_info* output, uint32_t capacity, uint32_t stride, uint32_t* count) noexcept {
     if (count == nullptr || stride < sizeof(et_camera_info) || stride % alignof(et_camera_info) != 0 ||
-        (capacity != 0 && output == nullptr) || capacity > 4096) {
+        (capacity != 0 && output == nullptr) || capacity > maximum_cameras) {
         return ET_INVALID_ARGUMENT;
     }
     return boundary([&]() -> et_status {
         const auto devices = eyetrack::capture::list_cameras();
-        if (devices.size() > 4096) {
+        if (devices.size() > maximum_cameras) {
             return ET_PLATFORM_ERROR;
         }
         *count = static_cast<uint32_t>(devices.size());

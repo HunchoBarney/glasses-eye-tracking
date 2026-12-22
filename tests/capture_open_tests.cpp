@@ -3,6 +3,8 @@
 
 #include <array>
 #include <functional>
+#include <new>
+#include <stdexcept>
 
 // Drives the public capture functions with a platform made of code.
 namespace {
@@ -62,6 +64,16 @@ void refused() {
     Capture().expect_failure(ET_DEVICE_BUSY, 7);
 }
 
+void out_of_memory() {
+    camera = [](State&, const auto&) { throw std::bad_alloc(); };
+    Capture().expect_failure(ET_OUT_OF_MEMORY, 0);
+}
+
+void unexpected_error() {
+    camera = [](State&, const auto&) { throw std::runtime_error("made up"); };
+    Capture().expect_failure(ET_INTERNAL_ERROR, 0);
+}
+
 // The first frame request can fail on another thread while the camera still opens.
 void failed_while_opening() {
     camera = [](State& state, const auto& opened) {
@@ -90,6 +102,8 @@ int main(int argc, char** argv) {
     return run_case(argc, argv, {
         {"opens", opens},
         {"refused", refused},
+        {"out_of_memory", out_of_memory},
+        {"unexpected_error", unexpected_error},
         {"failed_while_opening", failed_while_opening},
     });
 }
