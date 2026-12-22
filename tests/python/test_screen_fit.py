@@ -303,8 +303,8 @@ class ReplacingAFitTests(rig.ControllerTest):
         store = self.new_store()
         with patch("eyetrack_sdk.calibration_store.write_json", side_effect=OSError("disk full")):
             self.complete_fit()
-        self.assertTrue(self.controller.has_mapping)
-        self.assertFalse(self.controller.fit_saved)
+        self.assertTrue(self.controller.fit.usable)
+        self.assertFalse(self.controller.fit.saved)
         self.assertIsNone(store.load())
         return store, self.runtime.session.calibration_id
 
@@ -327,13 +327,13 @@ class ReplacingAFitTests(rig.ControllerTest):
             for _ in range(25):
                 self.clock.ns += 100 * MS
                 self.controller.tick()
-                self.assertEqual(self.controller.fit_saved, len(attempts) == 2)
+                self.assertEqual(self.controller.fit.saved, len(attempts) == 2)
         self.assertEqual(len(attempts), 2, "once a second until it is written, then no more")
         self.assertGreaterEqual(attempts[1] - attempts[0], 1_000 * MS)
         self.assertIn("saved now", self.state()["notice"])
         runtime, restored = self.new_session(CalibrationStore(store.path.parent))
         self.assertEqual(runtime.session.calibration_id, fit_id)
-        self.assertEqual(restored.gaze_offset, (0.05, -0.02))
+        self.assertEqual(restored.fit.offset, (0.05, -0.02))
 
     def test_an_unsaved_fit_is_tried_once_more_when_the_cameras_close(self):
         store, fit_id = self.unsaved_fit()
@@ -344,7 +344,7 @@ class ReplacingAFitTests(rig.ControllerTest):
         store, _ = self.unsaved_fit()
         for _ in range(16):
             self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
-        self.assertTrue(self.controller.fit_suspect)
+        self.assertTrue(self.controller.fit.suspect)
         self.clock.ns += 2_000 * MS
         self.controller.tick()
         self.controller.close()
