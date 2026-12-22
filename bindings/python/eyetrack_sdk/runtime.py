@@ -49,6 +49,27 @@ def eye_region_size(width: int, height: int) -> tuple[int, int]:
     return min(width, 240), min(height, 180)
 
 
+class _EyeWatch:
+    """Tells when one eye camera last saw an eye. An image it cannot judge counts as one that shows an eye:
+    not knowing is no reason to hide the dot."""
+
+    def __init__(self, role: str) -> None:
+        self.role, self.presence, self.failed = role, EyePresence(), False
+
+    def last_seen_ns(self, frame: CapturedFrame, *, tracked: bool) -> int | None:
+        metadata = frame.metadata
+        now_ns = metadata.received_time.value_ns
+        try:
+            self.presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
+                                  metadata.pixel_format, tracked, now_ns)
+        except Exception:
+            self.presence.last_eye_like_ns = now_ns
+            if not self.failed:
+                logger.exception("Could not tell whether the %s camera sees an eye", EYE_LABELS[self.role].lower())
+            self.failed = True
+        return self.presence.last_eye_like_ns
+
+
 class TrackingRuntime(SharedTracking):
     def __init__(self, sdk: Sdk, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
                  assignment_confirmed: bool = True, connection_check: Callable[[], bool] | None = None,
@@ -196,7 +217,7 @@ class TrackingRuntime(SharedTracking):
         try:
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=CAMERA_ROLES[role],
                                    detector=make_detector(self.detector, self.experimental))
-            presence, presence_failed = EyePresence(), False
+            watch = _EyeWatch(role)
             tracker_generation: int | None = None
             next_stats = time.monotonic() + STATS_SECONDS
             while not self.stop_event.is_set():
@@ -211,18 +232,8 @@ class TrackingRuntime(SharedTracking):
                     tracker_generation = generation
                 result = (self._find_pupil(tracker, frame) if selected else
                           PupilTrackingResult(EyeFeature.missing(), roi, "unselected", "click_pupil"))
+                eye_seen_ns = watch.last_seen_ns(frame, tracked=result.feature.valid)
                 metadata = frame.metadata
-                seen_ns = metadata.received_time.value_ns
-                try:
-                    presence.observe(frame.data, metadata.width, metadata.height, frame.row_stride,
-                                     metadata.pixel_format, result.feature.valid, seen_ns)
-                except Exception:
-                    # Not knowing is no reason to hide the dot: count this frame as one that shows an eye.
-                    presence.last_eye_like_ns = seen_ns
-                    if not presence_failed:
-                        logger.exception("Could not tell whether the %s camera sees an eye",
-                                         EYE_LABELS[role].lower())
-                    presence_failed = True
                 if self.feature_log is not None:
                     self.feature_log.record(
                         role, sequence=metadata.sequence, timestamp=metadata.received_time,
@@ -235,7 +246,7 @@ class TrackingRuntime(SharedTracking):
                         continue
                     stream, at = self.streams[role], time.monotonic()
                     stream.record(result, metadata.received_time, at)
-                    stream.eye_seen_ns = presence.last_eye_like_ns
+                    stream.eye_seen_ns = eye_seen_ns
                     stream.losses = tracker.statistics["losses"]
                     if stats is not None:
                         next_stats = at + STATS_SECONDS
