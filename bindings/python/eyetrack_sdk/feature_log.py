@@ -66,7 +66,8 @@ class FeatureRecorder:
     """A thread-safe log writer that can never disturb eye tracking.
 
     Rows wait in a bounded buffer and are written in batches. record and close
-    do not raise: a failure is counted in write_errors, and the first is logged.
+    do not raise: failures are counted in write_errors, and the first of each
+    kind is logged.
     """
 
     def __init__(self, path: str | Path, metadata: dict[str, Any] | None = None, *, flush_rows: int = 256,
@@ -89,6 +90,8 @@ class FeatureRecorder:
         self._lock = threading.Lock()
         self._buffer: list[str] = []
         self._header_written = self._closed = False
+        self._last_write_failed = False
+        self._logged: set[str] = set()
         self._last_flush = time.monotonic()
         self.write_errors = self.dropped_rows = self.rows_written = 0
 
@@ -129,8 +132,9 @@ class FeatureRecorder:
             if overflow > 0:
                 del self._buffer[:overflow]
                 self.dropped_rows += overflow
-            if (len(self._buffer) >= self._flush_rows or
-                    time.monotonic() - self._last_flush >= self._flush_seconds):
+            # After a failure only time brings the next attempt. A full disk must not cost every frame a write.
+            full = len(self._buffer) >= self._flush_rows and not self._last_write_failed
+            if full or time.monotonic() - self._last_flush >= self._flush_seconds:
                 self._write_buffer()
         return True
 
@@ -145,7 +149,10 @@ class FeatureRecorder:
                 return
             self._write_buffer()
             self._closed = True
-            self._file.close()
+            try:
+                self._file.close()
+            except OSError:
+                self._count_error("The feature log could not be closed")
 
     def __enter__(self) -> FeatureRecorder:
         return self
@@ -164,8 +171,10 @@ class FeatureRecorder:
         try:
             self._append(("\n".join(lines) + "\n").encode("utf-8"))
         except (OSError, ValueError):  # ValueError: the file was closed underneath us.
+            self._last_write_failed = True
             self._count_error("The feature log could not be written")
             return
+        self._last_write_failed = False
         self._header_written = True
         self.rows_written += len(self._buffer)
         self._buffer.clear()
@@ -188,7 +197,8 @@ class FeatureRecorder:
 
     def _count_error(self, message: str) -> None:
         self.write_errors += 1
-        if self.write_errors == 1:  # Up to 240 rows arrive per second; one trace says enough.
+        if message not in self._logged:  # Up to 240 rows arrive per second; one trace says enough.
+            self._logged.add(message)
             log.warning(message, exc_info=True)
 
 
