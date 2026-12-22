@@ -1376,6 +1376,30 @@ class LiveCalibrationControlTests(unittest.TestCase):
         store.save_offset(self.controller.gaze_offset)
         return store, self.runtime.session.calibration_id
 
+    def test_a_fit_that_could_not_be_written_stays_marked_until_one_is_saved(self):
+        store, _ = self.saved_fit()
+        self.assertTrue(self.controller.fit_saved)
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.assertTrue(self.controller.has_mapping, "the new fit works for now")
+        self.assertFalse(self.controller.fit_saved)
+        self.start()
+        self.command("cancel")
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_saved, "cancelling returns to the same unsaved fit")
+        self.controller.runtime.cancel_calibration()
+        self.complete_calibration()
+        self.assertTrue(self.controller.fit_saved)
+
+    def test_a_new_session_forgets_that_an_earlier_fit_was_not_saved(self):
+        store, _ = self.saved_fit()
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.controller.use_calibration_store(store)
+        self.assertTrue(self.controller.fit_saved)
+
     def test_cancel_replacement_restores_checked_fit_offset_and_output_preference(self):
         store, original = self.saved_fit()
         saved = store.path.read_bytes()

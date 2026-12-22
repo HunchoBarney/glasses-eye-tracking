@@ -707,7 +707,7 @@ class CalibrationSession:
             self.next_collect_at = None
             self.message = ("Screen mapping did not pass the independent check. "
                             "Check both pupil outlines before retrying." +
-                            (" A more detailed fit may help." if self.mode == "quick" else ""))
+                            (" Keep your head still and retry." if self.mode == "quick" else ""))
             return
         self.stage = "live"
         self._displaced = False

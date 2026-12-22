@@ -278,7 +278,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
             self.collect_target(offset=(0.16, 0.16))
         self.assertEqual(self.session.stage, "failed")
         self.assertEqual(self.session.models, models)
-        self.assertIn("detailed", self.session.message)
+        self.assertTrue(self.session.message.endswith("Keep your head still and retry."))
 
     def test_affine_calibration_rejects_degenerate_and_extrapolated_input(self):
         with self.assertRaises(ValueError):
