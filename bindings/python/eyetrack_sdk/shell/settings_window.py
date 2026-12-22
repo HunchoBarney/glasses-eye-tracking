@@ -286,7 +286,7 @@ class SettingsWindow(QWidget):
         width = 240 if all(metrics.horizontalAdvance(part) <= 133 for part in name.split()) else 133
         self.identity.setText(metrics.elidedText(name, Qt.TextElideMode.ElideRight, width))
         self.identity.setToolTip(name)
-        mode = "Paused" if self.app.paused else "Head preview" if self.app.head_motion() else "Eyes only"
+        mode = "Paused" if self.app.paused else "Head preview" if self.app.head_movement.current() else "Eyes only"
         self.mode.setText(f"{mode}  ·  {self.app.mode_label()}")
         for key, switch in self.dynamic.get("switches", {}).items():
             switch.setChecked(self.app.settings[key])
@@ -403,7 +403,7 @@ class SettingsWindow(QWidget):
         layout.addWidget(controls)
 
     def _shortcut_key(self):
-        return tuple(self.app.hotkey_failures()), bool(self.app.head_motion()), self.app.paused
+        return tuple(self.app.hotkey_failures()), bool(self.app.head_movement.current()), self.app.paused
 
     def _page_shortcuts(self, layout):
         self.dynamic["shortcut_key"] = self._shortcut_key()
@@ -422,7 +422,7 @@ class SettingsWindow(QWidget):
             setting_row("Show or hide the dot", "The cameras stay on.", keys("toggle_dot", "Ctrl+Alt+G")),
             setting_row("Pause or resume", "Pause closes the cameras.", keys("pause", "Ctrl+Alt+P")),
         ]))
-        note = ("Off during head preview." if self.app.head_motion() else "Off while paused." if self.app.paused
+        note = ("Off during head preview." if self.app.head_movement.current() else "Off while paused." if self.app.paused
                 else "These need a visible dot and fresh gaze. They never click.")
         jump = self._switch("jump_pointer", "Allow Jump pointer")
         layout.addWidget(section("Pointer", [
@@ -504,9 +504,9 @@ class SettingsWindow(QWidget):
 
     def _page_cameras(self, layout):
         motion = self.dynamic["motion"] = button("Start preview", "accent")
-        motion.clicked.connect(lambda: self.app.stop_motion() if motion.property("stopping") else self.app.start_motion())
+        motion.clicked.connect(lambda: self.app.head_movement.stop() if motion.property("stopping") else self.app.head_movement.start())
         align = self.dynamic["realign"] = button("Try again", "accent")
-        align.clicked.connect(self.app.realign_motion)
+        align.clicked.connect(self.app.head_movement.realign)
         panel = card()
         body = QVBoxLayout()
         body.setContentsMargins(16, 12, 16, 12)
@@ -608,7 +608,7 @@ class SettingsWindow(QWidget):
             self._fill_motion(status)
         if "glasses" in self.dynamic:
             self.dynamic["glasses"].set_signal(status["color"])
-            self.dynamic["setup"].setEnabled(not self.app.head_motion())
+            self.dynamic["setup"].setEnabled(not self.app.head_movement.current())
             self.dynamic["login"].setChecked(self.app.start_at_login())
             self.dynamic["state"].setText(status["title"])
             detail = status["detail"]
@@ -616,12 +616,12 @@ class SettingsWindow(QWidget):
                 detail += " · Keep your head still."
             self.dynamic["detail"].setText(detail)
             action = self.dynamic["action"]
-            command = status["action"] or ("stop_motion" if self.app.head_motion() else "pause")
+            command = status["action"] or ("stop_motion" if self.app.head_movement.current() else "pause")
             action.setProperty("command", command)
-            action.setText(status["action_label"] or ("Use eyes only" if self.app.head_motion() else "Pause tracking"))
+            action.setText(status["action_label"] or ("Use eyes only" if self.app.head_movement.current() else "Pause tracking"))
             action.setVisible(not self.app.stage.active)
             self.dynamic["fit"].setEnabled(not self.app.paused and not self.app.setup_needed and
-                                           not self.app.head_motion() and self.app.assignment_confirmed())
+                                           not self.app.head_movement.current() and self.app.assignment_confirmed())
         for role, (device, badge) in self.dynamic.get("cameras", {}).items():
             text, status, color = self.app.camera_row(role)
             device.setToolTip(text)
@@ -630,7 +630,7 @@ class SettingsWindow(QWidget):
 
     def _fill_motion(self, status):
         app = self.app
-        motion = app.head_motion()
+        motion = app.head_movement.current()
         start, retry, recover = (self.dynamic[key] for key in ("motion", "realign", "recover"))
         mode = self.dynamic["mode"]
         enabled = (not motion and not app.paused and app.camera_settings and not app.setup_needed
@@ -642,7 +642,7 @@ class SettingsWindow(QWidget):
             control.setEnabled(bool(enabled))
         command = None
         if motion:
-            hint = app.motion_problem() or ("Checking the main screen…" if app.alignment else
+            hint = app.head_movement.problem() or ("Checking the main screen…" if app.head_movement.alignment else
                                             "Main screen only. Pointer actions are off. Keep all four edges in view.")
         elif status["action"]:
             hint = status["detail"]
@@ -668,9 +668,9 @@ class SettingsWindow(QWidget):
         if command:
             recover.setProperty("command", command[0])
             recover.setText(command[1])
-        retry.setVisible(bool(motion and not app.alignment))
+        retry.setVisible(bool(motion and not app.head_movement.alignment))
         retry.setEnabled(not (motion and motion.error and motion.thread.is_alive()))
-        retry.setText("Try again" if app.motion_problem() else "Check again")
+        retry.setText("Try again" if app.head_movement.problem() else "Check again")
         start.setVisible(not command)
         start.setEnabled(bool(motion or enabled and app.has_mapping()))
         start.setText("Use eyes only" if motion else "Start preview")

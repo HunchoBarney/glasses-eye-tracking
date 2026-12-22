@@ -53,6 +53,15 @@ class CaptureContractTests(unittest.TestCase):
                     capture.read()
                 self.assertEqual(caught.exception.status, 11)
 
+    def test_open_error_names_a_platform_code_only_when_there_is_one(self):
+        for code, expected in ((0, "Camera is busy"), (0xc00d3704, "Camera is busy (platform code 0xc00d3704)")):
+            with self.subTest(code=code), patch.multiple(
+                    self.sdk._native, et_capture_open=lambda *args: 13,
+                    et_capture_last_platform_code=lambda: code):
+                with self.assertRaises(SdkError) as caught:
+                    CameraCapture(self.api, "fixture", CameraRole.RIGHT_EYE)
+                self.assertEqual(str(caught.exception), expected)
+
     def test_null_capture_and_repeated_null_close_are_safe(self):
         info, handle = _Info(), ct.c_void_p()
         info.struct_size = ct.sizeof(info)

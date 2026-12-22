@@ -1,16 +1,11 @@
 #pragma once
 
-#include <eyetrack/sdk.h>
+#include "capture_internal.hpp"
 
 #include <windows.h>
 #include <mferror.h>
 
 namespace eyetrack::capture {
-
-struct NativeError {
-    HRESULT code;
-    et_status status;
-};
 
 inline et_status status_for(HRESULT code) noexcept {
     switch (code) {
@@ -34,12 +29,8 @@ inline et_status status_for(HRESULT code) noexcept {
 
 inline void check(HRESULT result) {
     if (FAILED(result)) {
-        throw NativeError{result, status_for(result)};
+        throw CaptureError{status_for(result), static_cast<uint32_t>(result)};
     }
-}
-
-inline uint64_t platform_code(HRESULT value) noexcept {
-    return static_cast<uint32_t>(value);
 }
 
 }

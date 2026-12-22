@@ -1,5 +1,8 @@
 """The local error log: what it keeps, what it removes and how large it grows."""
+import io
 import logging
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -94,8 +97,30 @@ class ErrorLogTests(unittest.TestCase):
             for _ in range(40):
                 self.logger.warning("x" * 30_000)
         files = list(self.folder.iterdir())
-        self.assertEqual(len(files), 1 + error_log.OLD_FILES)
+        self.assertEqual({path.name for path in files}, {error_log.FILE_NAME, error_log.OLD_FILE_NAME})
         self.assertLessEqual(sum(path.stat().st_size for path in files), 2 * error_log.MAX_BYTES)
+        self.assertIn("x" * 30_000, self.text())
+
+    def test_a_full_log_from_an_earlier_run_makes_room_for_the_new_error(self):
+        path = self.folder / error_log.FILE_NAME
+        path.write_text("old" * (error_log.MAX_BYTES // 3), encoding="utf-8")
+        self.logger.warning("New error")
+        self.assertIn("New error", self.text())
+        self.assertNotIn("old", self.text())
+        self.assertIn("old", (self.folder / error_log.OLD_FILE_NAME).read_text(encoding="utf-8"))
+
+    def test_a_message_that_cannot_be_written_never_reaches_the_app(self):
+        with patch("sys.stderr", io.StringIO()):
+            self.logger.warning("Not a number: %d", "text")
+            self.logger.warning("Lone surrogate: \ud800")
+        self.logger.warning("The next error")
+        self.assertIn("The next error", self.text())
+
+    def test_the_log_does_not_load_network_modules(self):
+        loaded = subprocess.run(
+            [sys.executable, "-c", "import sys, eyetrack_sdk.error_log; print('socket' in sys.modules)"],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=True)
+        self.assertEqual(loaded.stdout.strip(), "False")
 
     def test_an_unwritable_folder_never_stops_the_app(self):
         blocked = self.folder / "file"
