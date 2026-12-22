@@ -20,6 +20,7 @@ from .samples import SourceKind, Timestamp
 
 if TYPE_CHECKING:
     from .app_state import StreamRow
+    from .calibration_store import FitMapping
     from .camera_profile import CameraConfig
     from .capture import CapturedFrame
     from .errors import Fault
@@ -116,12 +117,12 @@ class SharedTracking:
         with self.lock:
             return self.session.progress(now.value_ns)
 
-    def export_calibration(self) -> dict[str, Any] | None:
+    def export_calibration(self) -> FitMapping | None:
         """The checked mapping as plain numbers, or None. Never imagery."""
         with self.lock:
             return self.session.export()
 
-    def read_fit(self, mapping: dict[str, Any]) -> Live | None:
+    def read_fit(self, mapping: FitMapping) -> Live | None:
         """A saved fit, ready for use. None when it is not good enough."""
         return self.session.read(mapping)
 
@@ -143,7 +144,7 @@ class SharedTracking:
             self.dot.clear()
             return True
 
-    def restore_calibration(self, mapping: dict[str, Any]) -> bool:
+    def restore_calibration(self, mapping: FitMapping) -> bool:
         """Install a saved mapping once the eye sides are confirmed."""
         with self.lock:
             if not self.ready or not self.assignment_confirmed or self.session.stage != "align":

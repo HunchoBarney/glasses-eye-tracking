@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeGuard
 
 from . import SdkError
-from .fit_checks import MAX_DISAGREEMENT, MAX_ERROR, MAX_RMS, MIN_SAMPLES, FitChecks, passed
+from .fit_checks import MAX_DISAGREEMENT, MAX_ERROR, MAX_RMS, MIN_SAMPLES, FitChecks, FitMetrics, passed
 from .fit_dots import FitDots, Rest, TargetToken
 from .hold import Features, medians
 from .live_gaze import (
@@ -25,6 +25,7 @@ from .samples import CoordinateSpace, EstimateKind, GazeSample, InvalidReason, S
 from .screen_map import MAX_TRAINING_RMS, fit_eye_maps
 
 if TYPE_CHECKING:
+    from .calibration_store import FitMapping
     from .experimental import ExperimentalApi
     from .head_motion import HeadMotion
 
@@ -147,7 +148,7 @@ class Live:
     message: str
     fit: Fit
     calibration_id: int
-    metrics: dict[str, Any] | None
+    metrics: FitMetrics | None
     doubted: bool = False
     """The app has heard that the glasses may have moved. No gaze until the fit is checked."""
 
@@ -156,7 +157,7 @@ class Live:
 class Failed:
     stage: ClassVar[str] = "failed"
     message: str
-    metrics: dict[str, Any] | None
+    metrics: FitMetrics | None
     doubted: bool
     tests_saved_fit: bool
     """The dots were a check of an earlier fit, not a new one."""
@@ -167,7 +168,7 @@ class FitProgress(NamedTuple):
     stage: str
     target: Point | None
     message: str
-    metrics: dict[str, Any] | None
+    metrics: FitMetrics | None
     collection: dict[str, Any]
 
 
@@ -181,7 +182,7 @@ class CalibrationSession:
     RECENTER_MIN = 0.012
     # Written with every saved fit. Fits from the removed head-free and 3D eye
     # model modes carry other values, and older versions check these too.
-    SAVED_FORMAT: ClassVar[dict[str, object]] = {"feature_mode": "pupil_center", "world_mode": False}
+    FEATURE_MODE = "pupil_center"
 
     def __init__(self, api: ExperimentalApi | None, *, source_kind: SourceKind = SourceKind.LIVE,
                  space_id: int = 1):
@@ -218,7 +219,7 @@ class CalibrationSession:
         return self.phase.calibration_id if isinstance(self.phase, Live) else 0
 
     @property
-    def metrics(self) -> dict[str, Any] | None:
+    def metrics(self) -> FitMetrics | None:
         return self.phase.metrics if isinstance(self.phase, (Live, Failed)) else None
 
     @property
@@ -290,7 +291,7 @@ class CalibrationSession:
         live = self.phase
         return isinstance(live, Live) and live.fit.size == size and live.fit.can_recheck()
 
-    def compare_previous(self, mapping: dict[str, Any], offset: Point, *, recheck: bool,
+    def compare_previous(self, mapping: FitMapping, offset: Point, *, recheck: bool,
                          prior_target: Point | None = None, check_only: bool = False) -> bool:
         """Check a prior map at the first known target without activating it.
         True when four more dots are enough for it to stay in use."""
@@ -450,9 +451,9 @@ class CalibrationSession:
         return None
 
     def _judge_checks(self, run: Checking) -> None:
-        metrics = {"calibration_mode": self.mode, **run.checks.metrics(),
-                   "hold_spread": statistics.median(run.dots.spreads)}
-        if run.rechecking:
+        metrics: FitMetrics = {"calibration_mode": self.mode, **run.checks.metrics(),
+                               "hold_spread": statistics.median(run.dots.spreads)}
+        if run.recentered is not None:
             metrics["recentered"] = run.recentered
             if any(eye["normalized_max"] > self.RECHECK_ERROR for eye in metrics["eyes"]):
                 self._fail_check(run, metrics)
@@ -465,29 +466,29 @@ class CalibrationSession:
         self.phase = Live("Screen mapping passed. Keep your head in the same position.",
                           run.fit, secrets.randbits(64) or 1, metrics)
 
-    def _fail(self, run: Training | Checking, message: str, metrics: dict[str, Any] | None = None, *,
+    def _fail(self, run: Training | Checking, message: str, metrics: FitMetrics | None = None, *,
               moved: bool = False) -> None:
         """End the fit. moved: the glasses are the likely cause, so the saved fits need a check too."""
         self.fit_warning_pending |= moved
         self.phase = Failed(message, metrics, run.doubted or moved, run.tests_saved_fit)
 
-    def _fail_check(self, run: Training | Checking, metrics: dict[str, Any] | None = None) -> None:
+    def _fail_check(self, run: Training | Checking, metrics: FitMetrics | None = None) -> None:
         self._fail(run, "The saved fit missed a check. Try again for a new screen fit.", metrics, moved=True)
 
     # Saving one and bringing it back.
 
-    def export(self) -> dict[str, Any] | None:
+    def export(self) -> FitMapping | None:
         """The fitted mapping's inputs as plain numbers, for saving per wearer."""
         live = self.phase
         if not isinstance(live, Live) or self.mapping_suspect:
             return None
         width, height = live.fit.size
-        return {"mode": self.mode, **self.SAVED_FORMAT,
+        return {"mode": self.mode, "feature_mode": self.FEATURE_MODE, "world_mode": False,
                 "width": width, "height": height, "calibration_id": live.calibration_id,
                 "training": [[*eyes, *target] for eyes, target in live.fit.training],
                 "metrics": live.metrics}
 
-    def read(self, mapping: dict[str, Any]) -> Live | None:
+    def read(self, mapping: FitMapping) -> Live | None:
         """A saved mapping, fitted again. None when the record is malformed or no longer fits."""
         try:
             if not self._can_read(mapping):
@@ -502,7 +503,7 @@ class CalibrationSession:
                     Fit(mapping["mode"], (mapping["width"], mapping["height"]), training, maps),
                     mapping["calibration_id"], mapping.get("metrics"))
 
-    def _can_read(self, mapping: dict[str, Any]) -> bool:
+    def _can_read(self, mapping: FitMapping) -> bool:
         """Whether a record from disk is whole and good enough. May raise when it is not."""
         metrics = mapping.get("metrics")
         if metrics is None:
@@ -512,7 +513,7 @@ class CalibrationSession:
             return False
         width, height, calibration_id = mapping["width"], mapping["height"], mapping["calibration_id"]
         return (mapping["mode"] in ("quick", "full") and (mapping["mode"] == "quick" or self.api is not None) and
-                all(mapping[key] == value for key, value in self.SAVED_FORMAT.items()) and
+                mapping["feature_mode"] == self.FEATURE_MODE and mapping["world_mode"] is False and
                 type(width) is int and type(height) is int and min(width, height) >= 100 and
                 type(calibration_id) is int and 0 < calibration_id < 1 << 64 and
                 all(len(row) == 6 and all(type(value) in (int, float) and 0 <= value <= 1 for value in row)

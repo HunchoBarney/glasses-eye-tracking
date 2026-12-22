@@ -5,7 +5,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import NotRequired, TypedDict
 
 Point = tuple[float, float]
 
@@ -15,6 +15,44 @@ MAX_RMS, MAX_ERROR, MAX_SCATTER = 0.06, 0.12, 0.05
 MAX_DISAGREEMENT = 0.08
 # Fewer frames than this say little about where the eyes rested.
 MIN_SAMPLES = 12
+
+
+class EyeMetrics(TypedDict):
+    """How well one eye's map did on all check dots."""
+    normalized_rms: float
+    normalized_max: float
+    normalized_scatter_rms: float
+
+
+class DotError(TypedDict):
+    """How far the gaze of both eyes missed one check dot."""
+    target: Point
+    error_normalized: float
+    error_pixels: float
+
+
+class FitMetrics(TypedDict):
+    """How well a fit did on its check dots: shown in diagnostics and saved with it.
+    Fits saved by older versions lack the values that are not required here."""
+    calibration_mode: NotRequired[str]
+    held_out_targets: int
+    normalized_rms: float
+    normalized_max: NotRequired[float]
+    eyes: NotRequired[list[EyeMetrics]]
+    """The right eye, then the left."""
+    logical_pixel_rms: NotRequired[float]
+    logical_pixel_median: NotRequired[float]
+    logical_pixel_max: NotRequired[float]
+    normalized_scatter_rms: float
+    logical_pixel_scatter_rms: NotRequired[float]
+    validation_samples: list[int]
+    """Frames of both eyes on each dot."""
+    agreeing_samples: NotRequired[list[int]]
+    """Those in which both eyes were on the same place."""
+    target_errors: list[DotError]
+    hold_spread: NotRequired[float]
+    recentered: NotRequired[bool]
+    """Only for an earlier fit that was checked again: whether its maps were shifted."""
 
 
 @dataclass(frozen=True)
@@ -59,8 +97,7 @@ class FitChecks:
             samples=len(frames),
             agreeing=sum(math.dist(*points) <= MAX_DISAGREEMENT for points in frames)))
 
-    def metrics(self) -> dict[str, Any]:
-        """Plain numbers, shown in diagnostics and saved with the fit."""
+    def metrics(self) -> FitMetrics:
         errors = [math.hypot(*dot.miss) for dot in self.dots]
         pixels = [math.hypot(dot.miss[0] * self.span[0], dot.miss[1] * self.span[1]) for dot in self.dots]
         return {
@@ -82,7 +119,7 @@ class FitChecks:
         }
 
     @staticmethod
-    def _eye_metrics(checks: Sequence[EyeCheck]) -> dict[str, float]:
+    def _eye_metrics(checks: Sequence[EyeCheck]) -> EyeMetrics:
         return {
             "normalized_rms": math.sqrt(statistics.mean(check.error ** 2 for check in checks)),
             "normalized_max": max(check.error for check in checks),
@@ -94,8 +131,9 @@ def _rms(values: Sequence[float]) -> float:
     return math.sqrt(sum(value * value for value in values) / len(values))
 
 
-def passed(metrics: dict[str, Any]) -> bool:
-    """Whether these metrics, new or read back from a file, belong to a fit good enough to use."""
+def passed(metrics: FitMetrics) -> bool:
+    """Whether these metrics belong to a fit good enough to use. Ones read back from a file may hold
+    anything, so this can also raise KeyError or TypeError."""
     count = metrics["held_out_targets"]
     samples = metrics["validation_samples"]
     errors = metrics["target_errors"]

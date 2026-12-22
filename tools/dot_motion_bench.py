@@ -58,7 +58,8 @@ def trial(case: str, hz: str, seed: int) -> Iterator[tuple[float, Point, bool, l
     session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
     training = [[x, y, x, y, x, y] for x, y in ((.1, .1), (.1, .9), (.9, .1), (.9, .9), (.5, .5))]
     fit = session.read(dict(mode="quick", feature_mode="pupil_center", world_mode=False,
-                            width=WIDTH, height=HEIGHT, calibration_id=1, training=training))
+                            width=WIDTH, height=HEIGHT, calibration_id=1, training=training,
+                            metrics=None))
     if fit is None:
         raise RuntimeError("Synthetic identity fit failed")
     session.use(fit)

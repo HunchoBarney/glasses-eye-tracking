@@ -1,7 +1,9 @@
 """The plain-data snapshot AppController publishes for the windows, as types."""
 from __future__ import annotations
 
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
+
+from .fit_checks import FitMetrics  # noqa: TC001 - The tests read these types while running.
 
 
 class StreamRow(TypedDict):
@@ -48,7 +50,7 @@ class Collection(TypedDict):
 class CalibrationState(TypedDict):
     stage: str
     message: str
-    metrics: dict[str, Any] | None
+    metrics: FitMetrics | None
     collection: Collection
     fit_suspect: bool
 

@@ -28,6 +28,7 @@ from .tracking import CalibrationSession
 
 if TYPE_CHECKING:
     from .app_state import StreamRow
+    from .calibration_store import FitMapping
     from .camera_profile import CameraConfig
     from .onboarding import SetupFlow
     from .tracking import Targets
@@ -389,7 +390,7 @@ class SimRuntime(SharedTracking):
                                    require_presentation=require_presentation, targets=targets)
             return True
 
-    def export_calibration(self) -> dict[str, Any] | None:
+    def export_calibration(self) -> FitMapping | None:
         with self.lock:
             mapping = super().export_calibration()
             if mapping is not None and self.session.api is not None and not hasattr(self.session.api, "detect"):

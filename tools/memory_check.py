@@ -195,8 +195,8 @@ def fit_screen(app: SimulatedApp) -> None:
     app.until(finished, FIT_SECONDS)
     runtime = shell.controller.runtime
     fit = runtime.export_calibration() if runtime else None
-    if fit is None:
-        raise RuntimeError("The dot is on without a fit")
+    if fit is None or fit["metrics"] is None:
+        raise RuntimeError("The dot is on without a checked fit")
     app.meter.report("eligible", mapping_bytes=len(json.dumps(fit).encode()),
                      held_out=fit["metrics"]["held_out_targets"], rms_px=fit["metrics"]["logical_pixel_rms"])
     app.until(lambda: shell.setup_window is None)

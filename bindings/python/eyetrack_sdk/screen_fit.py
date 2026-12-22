@@ -5,9 +5,9 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from .calibration_store import CalibrationStore, Quarantines, SavedFit
+from .calibration_store import CalibrationStore, FitMapping, Quarantines, SavedFit
 from .desktop import Display, display_pixel, virtual_normalized
 from .errors import CommandError
 from .fit_screens import FitPlan, FitScreens, FitSurface, fit_seconds
@@ -130,7 +130,7 @@ class ScreenFit:
         runtime, surface = self._cameras.open_runtime, self.screens.surface(scope)
         if check and self.plan(scope, check=True).check_targets is None:
             raise CommandError("No matching saved fit to check. Choose a new screen fit.")
-        prior: tuple[dict[str, Any], Point] | None = None
+        prior: tuple[FitMapping, Point] | None = None
         prior_target: Point | None = None
         if previous:
             prior = previous.fit.mapping, previous.fit.offset
@@ -221,7 +221,7 @@ class ScreenFit:
             self.saved = self._save(self.store, mapping)
         self._saved_id = calibration_id
 
-    def _save(self, store: CalibrationStore, mapping: dict[str, Any]) -> bool:
+    def _save(self, store: CalibrationStore, mapping: FitMapping) -> bool:
         fingerprint = self.screens.fingerprint(self._cameras.open_runtime, self._scope)
         self._next_save = time.monotonic() + self.RETRY_SECONDS
         try:
@@ -249,7 +249,7 @@ class ScreenFit:
         if time.monotonic() >= self._next_save:
             self._save_again()
 
-    def _export(self) -> dict[str, Any] | None:
+    def _export(self) -> FitMapping | None:
         """The active fit as it is saved, with the monitors it was made on."""
         mapping, monitors = self._cameras.open_runtime.export_calibration(), self.screens.monitors_for(self._scope)
         return {**mapping, "monitors": monitors} if mapping and monitors else mapping
