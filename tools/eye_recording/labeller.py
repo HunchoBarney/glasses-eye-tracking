@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import math
-import tkinter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -87,6 +86,8 @@ class LabelApp:
     HELP = "click pupil boundary (5+)   Enter fit   N no pupil   S skip   U undo   Left/Right move   Q quit"
 
     def __init__(self, folder: str | Path, zoom: int | None = None):
+        import tkinter  # Here, so that recording, scoring and deleting work on a Python without Tk.
+
         self.folder, self.fixed_zoom = Path(folder), zoom
         self.frames = sorted(load_manifest(folder)["frames"], key=lambda entry: (entry["t_ns"], entry["role"]))
         if not self.frames:
@@ -96,6 +97,7 @@ class LabelApp:
         self.message = ""
         self.index = next((i for i, entry in enumerate(self.frames) if entry["file"] not in self.store.labels), 0)
         self.root = tkinter.Tk()
+        self.load_image = tkinter.PhotoImage
         self.root.title("EyeTrack labeller")
         self.canvas = tkinter.Canvas(self.root, highlightthickness=0, bg="black", cursor="crosshair")
         self.canvas.pack()
@@ -124,7 +126,7 @@ class LabelApp:
         return max(1, min(MAX_ZOOM, across, down))
 
     def show(self) -> None:
-        image = tkinter.PhotoImage(file=str(self.folder / self.file))
+        image = self.load_image(file=str(self.folder / self.file))
         self.width, self.height = image.width(), image.height()
         self.zoom = self.fixed_zoom or self._zoom_to_fit(self.width, self.height)
         self.photo = image.zoom(self.zoom)
