@@ -10,9 +10,10 @@ from eyetrack_sdk.experimental import ExperimentalApi
 from eyetrack_sdk.samples import (
     ClockDomain, EstimateKind, InvalidReason, SampleApi, SourceKind, Timestamp,
 )
+from eyetrack_sdk.screen_map import AffineMap
 from eyetrack_sdk.tracking import (
     CalibrationSession, EyeObservation, TRAIN_TARGETS, VALIDATION_TARGETS,
-    QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, _AffineMap,
+    QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
 )
 
 
@@ -282,8 +283,8 @@ class CalibrationWorkflowTests(unittest.TestCase):
 
     def test_affine_calibration_rejects_degenerate_and_extrapolated_input(self):
         with self.assertRaises(ValueError):
-            _AffineMap([(0.2 + 0.1 * i, 0.2 + 0.1 * i, i / 4, i / 4) for i in range(5)])
-        model = _AffineMap([(0.4 + x * 0.1, 0.3 + y * 0.2, x, y)
+            AffineMap([(0.2 + 0.1 * i, 0.2 + 0.1 * i, i / 4, i / 4) for i in range(5)])
+        model = AffineMap([(0.4 + x * 0.1, 0.3 + y * 0.2, x, y)
                             for x, y in QUICK_TRAIN_TARGETS])
         self.assertIsNone(model.predict(0.9, 0.9))
         self.assertIsNone(model.predict(float("nan"), 0.5))
@@ -872,7 +873,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertIsNone(self.session.collect_start)
         self.assertIsNone(self.session.next_collect_at)
         self.assertEqual(self.session.training, [])
-        self.assertEqual(self.session.validation, [])
+        self.assertEqual(self.session.checks.dots, [])
         self.assert_no_gaze()
         self.start()
         self.assertNotEqual(self.session.target_token, token)
@@ -996,7 +997,7 @@ class CalibrationPacingTests(unittest.TestCase):
         state = self.session.collection(self.time)
         self.assertEqual(state["phase"], "validation_intro")
         self.assertEqual(self.session.completed, 6)
-        self.assertEqual(self.session.validation, [])
+        self.assertEqual(self.session.checks.dots, [])
         self.assert_no_gaze()
         models = self.session.models
         for offset in (1, 1_799_999_999):

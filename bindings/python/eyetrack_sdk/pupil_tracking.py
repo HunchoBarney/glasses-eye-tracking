@@ -8,7 +8,7 @@ from .experimental import EyeFeature
 from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, _integer
 
 
-class _OneEuro:
+class OneEuro:
     """Casiez-style adaptive smoother: strong noise reduction while the pupil is
     still, almost raw positions during saccades. Positions and radii only; the
     detector's own gates still decide validity."""
@@ -74,7 +74,7 @@ class PupilTracker:
         self._prior = self._pending = self._last_good = self._output = None
         self._prior_ns = self._pending_ns = self._loss_ns = None
         self._velocity = (0.0, 0.0)
-        self._smoother = _OneEuro()
+        self._smoother = OneEuro()
         self._ever_tracked = False
         self.state = "acquiring"
         self._statistics = {"accepted_frames": 0, "losses": 0, "reacquisitions": 0,
@@ -119,7 +119,7 @@ class PupilTracker:
         if not keep_pending:
             self._pending = self._pending_ns = None
         self._velocity = (0.0, 0.0)
-        self._smoother = _OneEuro()
+        self._smoother = OneEuro()
         self.state = "lost"
 
     def invalidate(self, reason, *, now_ns=None, configuration_changed=False):

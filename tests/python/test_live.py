@@ -1421,7 +1421,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         for _ in range(session.target_number()[1]):
             self.capture_current()
             if session.stage == "validate":
-                session.validation[-1] = (0.25, 0.0)
+                session.checks.dots[-1] = replace(session.checks.dots[-1], miss=(0.25, 0.0))
             self.acknowledge()
             self.feed(self.time + 600_000_000)
         self.assertTrue(self.controller.has_mapping)
@@ -1723,8 +1723,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
                 self.finish_hold()
         self.assertEqual(session.training, before_checks)
         self.assertTrue(self.controller.has_mapping)
-        self.assertEqual(len(session.eye_checks[0]), 4)
-        self.assertEqual(len(session.eye_checks[1]), 4)
+        self.assertEqual([len(dot.eyes) for dot in session.checks.dots], [2] * 4)
         saved = store.load()[1]
         self.assertTrue(saved["metrics"]["recentered"])
         for old, new in zip(original["training"], saved["training"]):

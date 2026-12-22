@@ -19,7 +19,8 @@ from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
 from .samples import ClockDomain, SourceKind, Timestamp
-from .tracking import CalibrationSession, EyeObservation, _AffineMap
+from .screen_map import AffineMap
+from .tracking import CalibrationSession, EyeObservation
 
 W, H = 320, 240
 EYE_DEVICES = (r"USB\VID_32E4&PID_9230&MI_00\7&1A2B3C&0&0000", r"USB\VID_32E4&PID_9230&MI_00\7&4D5E6F&0&0002")
@@ -376,7 +377,7 @@ class SimRuntime:
                 self.session.start(width, height, guided=guided, mode="quick",
                                    require_presentation=require_presentation, targets=targets)
                 self.session.mode = "full"
-                self.session.api = SimpleNamespace(fit=_AffineMap)
+                self.session.api = SimpleNamespace(fit=AffineMap)
             else:
                 self.session.start(width, height, guided=guided, mode=mode,
                                    require_presentation=require_presentation, targets=targets)
