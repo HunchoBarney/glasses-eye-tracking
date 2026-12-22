@@ -421,10 +421,11 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 
-    def test_trying_again_reopens_a_silent_camera_and_waits_for_it(self):
+    def test_trying_again_keeps_a_silent_camera_open_and_named_until_it_returns(self):
         with patch.object(HeadMotion, "_capture", return_value=nullcontext(self.camera)) as capture:
-            self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] + ["pause"] * 12 + ["image"] * 2)
-        self.assertEqual(capture.call_count, 2)
+            seen, _ = self.play(["image"] * 2 + ["pause"] * 6 + [self.motion.realign] + ["pause"] * 12 + ["image"] * 2)
+        self.assertEqual(capture.call_count, 1)
+        self.assertEqual(set(seen[9:21]), {CAMERA_PROBLEM})
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 

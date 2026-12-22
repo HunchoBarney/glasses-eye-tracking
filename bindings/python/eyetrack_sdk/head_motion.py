@@ -163,7 +163,6 @@ class HeadMotion:
         self.poses = ScenePoses()
         self.reference: Quad | None = None  # The display as it was when the saved fit held.
         self.silent = False  # The scene camera is sending no images, which outranks any other problem.
-        self.reopen = False  # The wearer asked to try again meanwhile.
         self.fresh = False  # The last eye pair was corrected.
         self.sample_pose: Timestamp | None = None  # The oldest input behind that correction.
         self.pending_pair: tuple[int, tuple[Timestamp, ...]] | None = None
@@ -225,20 +224,16 @@ class HeadMotion:
         with runtime.lock:
             self._load_reference()
             self.tags = images
-        reading = True
-        while reading:
-            with self._capture(runtime, config) as capture:
-                reading = self._read_images(runtime, config, capture, tracker)
+        with self._capture(runtime, config) as capture:
+            self._read_images(runtime, config, capture, tracker)
 
     def _read_images(self, runtime: TrackingRuntime, config: CameraConfig, capture: CameraCapture,
-                     tracker: ScreenTracker) -> bool:
-        """Follow the screen until the preview ends. True means the camera should be opened again."""
+                     tracker: ScreenTracker) -> None:
         silent_after = time.monotonic() + FIRST_IMAGE_S
         while not self.stop.is_set() and not runtime.stop_event.is_set():
             frame = capture.read(timeout_ms=READ_TIMEOUT_MS)
             if frame is None:
-                if self._wait_for_image(runtime, silent=time.monotonic() > silent_after):
-                    return True
+                self._wait_for_image(runtime, silent=time.monotonic() > silent_after)
                 continue
             silent_after = time.monotonic() + SILENT_S
             stamp = frame.metadata.received_time
@@ -249,15 +244,14 @@ class HeadMotion:
             del gray
             with runtime.lock:
                 if runtime.session.motion is not self or not runtime.assignment_confirmed:
-                    return False
-                self.silent = self.reopen = False
+                    return
+                self.silent = False
                 if registering != self.registering:
                     continue
                 self.observe(quad, stamp, runtime.capture_api.now(), tracker.problem)
                 if not self.poses:
                     runtime.dot.clear()
             runtime.input_event.set()
-        return False
 
     def _capture(self, runtime: TrackingRuntime, config: CameraConfig) -> AbstractContextManager:
         """The open scene camera, once it is certain to be the rig's and nothing else's."""
@@ -291,20 +285,16 @@ class HeadMotion:
         except ValueError as error:
             raise SceneCameraError(str(error)) from error
 
-    def _wait_for_image(self, runtime: TrackingRuntime, silent: bool) -> bool:
-        """Let the dot go stale. A silent camera may come back by itself. True if the wearer wants it reopened."""
+    def _wait_for_image(self, runtime: TrackingRuntime, silent: bool) -> None:
+        """Let the dot go stale. A silent camera is named but kept open, because it may come back by itself."""
         with runtime.lock:
             if runtime.session.motion is not self or self.ready(runtime.capture_api.now()):
-                return False
+                return
             self.fresh = False
             runtime.dot.clear()
-            if self.reopen:
-                self.reopen = False
-                return True
             if silent and not self.silent:
                 self.silent = True
                 log.warning("The scene camera is sending no images")
-            return False
 
     def _load_reference(self) -> None:
         """Start from the saved reference if it is one, so only the centre target is left to check."""
@@ -423,7 +413,6 @@ class HeadMotion:
         self.hold.clear()
         self.poses.clear()
         self.fresh = False
-        self.silent, self.reopen = False, self.silent
         self.problem = "Look at the dot to verify screen lock."
 
     def _check_target(self, points: Sequence[Point], sample_ns: int) -> None:
