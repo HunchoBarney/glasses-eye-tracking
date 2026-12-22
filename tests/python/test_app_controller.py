@@ -37,7 +37,7 @@ class FixtureRuntime:
         self.close_gate.set()
         self.close_error = None
         self.auto_ready = True
-        self.ready, self.error, self.model_only = False, None, False
+        self.ready, self.fault, self.model_only = False, None, False
         self.generation = 0
         self.previews, self.observations, self.selected_regions = {}, {}, set()
         self.session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
@@ -90,6 +90,12 @@ class FixtureRuntime:
         self.session.start(width, height, **options)
         return True
 
+    def glasses_off(self, now_ns):
+        return False
+
+    def stream_fault(self, now_ns):
+        return None
+
     def pause_calibration(self):
         self.session.pause("Paused")
 
@@ -108,7 +114,7 @@ class FixtureRuntime:
     def snapshot(self):
         with self.lock:
             return (self.session.stage, self.session.target, self.session.message,
-                    self.session.metrics, dict(self.previews), self.error,
+                    self.session.metrics, dict(self.previews), self.fault,
                     self.session.collection(self.clock.ns), {})
 
     def performance_snapshot(self):
@@ -411,6 +417,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.start()
         self.assertEqual(self.state()["connection"]["state"], "error")
         self.assertIn("Camera profile changed", self.state()["connection"]["error"])
+        self.assertEqual(self.state()["fault"]["code"], "internal")
         self.assertIsNone(self.controller.runtime)
         self.controller.runtime_factory = original
         self.command("reconnect")
