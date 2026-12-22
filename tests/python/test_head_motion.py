@@ -1,4 +1,5 @@
 import sys
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -8,9 +9,9 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from eyetrack_sdk import Orientation
+from eyetrack_sdk import Orientation, SdkError
 from eyetrack_sdk.dot_presenter import DotPresenter
-from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.head_motion import CAMERA_PROBLEM, INTERNAL_PROBLEM, HeadMotion
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
 from eyetrack_sdk.samples import SourceKind
@@ -86,7 +87,7 @@ class ScreenTests(unittest.TestCase):
                 first = stop + (2 if interruption == "camera stall" else 1)
                 for n in range(first, stop+6):
                     self.assertIsNone(tracker.read(whole, n*FRAME, registering=False))
-                self.assertIn("Screen lock lost", tracker.problem)
+                self.assertEqual(tracker.problem, "Lost the screen. Face all four edges and try again.")
                 self.assertIsNotNone(tracker.read(tagged, (stop+6)*FRAME, registering=True))
 
     def test_brief_cover_at_reversal_does_not_require_another_alignment(self):
@@ -315,3 +316,108 @@ class MotionTests(unittest.TestCase):
         self.session.reset()
         self.assertTrue(self.motion.stop.is_set())
         self.assertIsNone(self.session.motion)
+
+
+class PreviewFailureTests(unittest.TestCase):
+    """The preview is optional: its failures are named, logged and never reach the eyes."""
+
+    def setUp(self):
+        self.now = timestamp(80_000_000_000)
+        self.session = fit()
+        self.motion = HeadMotion([DISPLAY], (0, 0))
+        self.session.set_motion(self.motion)
+        self.camera = Mock()
+        self.camera.read.return_value = Scene().render("still", 0, self.now.value_ns, True)
+        self.runtime = SimpleNamespace(
+            session=self.session, world=SimpleNamespace(scene=self.camera), lock=threading.RLock(),
+            stop_event=threading.Event(), input_event=threading.Event(), dot=Mock(),
+            assignment_confirmed=True, capture_api=SimpleNamespace(now=lambda: self.now))
+        self.config = SimpleNamespace(orientation=Orientation.IDENTITY)
+
+    def run_preview(self):
+        with self.assertLogs("eyetrack_sdk.head_motion") as logs:
+            self.motion.start(self.runtime, self.config)
+            self.motion.thread.join(5)
+        self.assertFalse(self.motion.thread.is_alive())
+        self.runtime.dot.clear.assert_called()
+        return logs
+
+    def assert_eyes_still_work(self):
+        pair = eyes("still", 0, (.5, .5), self.now.value_ns, np.random.default_rng(1))
+        self.assertFalse(self.session.estimate(pair, self.now).valid)
+        self.session.set_motion(None)
+        self.assertTrue(self.session.estimate(pair, self.now).valid)
+
+    def test_a_camera_fault_asks_for_the_camera_and_logs_the_sdk_reason(self):
+        busy = SdkError(13, "Camera is busy (platform code 0xc00d3704)")
+        self.camera.read.side_effect = busy
+        logs = self.run_preview()
+        self.assertEqual(self.motion.error, CAMERA_PROBLEM)
+        self.assertEqual(logs.records[0].levelname, "WARNING")
+        self.assertIn(str(busy), logs.output[0])
+        self.assert_eyes_still_work()
+
+    def open_live(self, cameras, check=Mock()):
+        rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
+               "world": "usb#vid_32e4&pid_9230#c"}
+        self.session.source_kind = SourceKind.LIVE
+        self.runtime.profile = [SimpleNamespace(role=role, platform="windows", device_instance_id=device)
+                                for role, device in rig.items()]
+        self.config.device_instance_id = rig["world"]
+        self.runtime.capture_api.cameras = cameras
+        self.runtime.check_camera_connections = check
+
+    def test_cancelling_while_the_camera_opens_blames_nothing(self):
+        found = SimpleNamespace(device_id="usb#vid_32e4&pid_9230#c", name="HD USB Camera")
+        self.open_live(lambda: [found], check=self.motion.stop.set)
+        with self.assertNoLogs("eyetrack_sdk.head_motion"):
+            self.motion.start(self.runtime, self.config)
+            self.motion.thread.join(5)
+        self.assertFalse(self.motion.thread.is_alive())
+        self.assertIsNone(self.motion.error)
+
+    def test_replugging_while_the_camera_opens_is_a_camera_fault(self):
+        for error, problem in ((RuntimeError("Camera list changed repeatedly"), CAMERA_PROBLEM),
+                               (SdkError(10, "Internal error"), INTERNAL_PROBLEM)):
+            with self.subTest(error=error):
+                self.setUp()
+                self.open_live(Mock(side_effect=error))
+                self.run_preview()
+                self.assertEqual(self.motion.error, problem)
+
+    def test_an_unusable_scene_image_is_a_camera_fault(self):
+        self.config.orientation = Orientation.ROTATE_90_CW
+        logs = self.run_preview()
+        self.assertEqual(self.motion.error, CAMERA_PROBLEM)
+        self.assertIn("orientation", logs.output[0])
+
+    def test_an_internal_error_does_not_blame_the_camera_and_logs_its_traceback(self):
+        for failure in (ZeroDivisionError("bug"), ValueError("bug")):
+            with self.subTest(failure=failure):
+                self.setUp()
+                with patch.object(ScreenTracker, "read", side_effect=failure):
+                    logs = self.run_preview()
+                self.assertEqual(self.motion.error, INTERNAL_PROBLEM)
+                self.assertNotIn("camera", self.motion.error.lower())
+                self.assertEqual(logs.records[0].levelname, "ERROR")
+                self.assertIs(logs.records[0].exc_info[1], failure)
+                self.assert_eyes_still_work()
+
+    def test_an_sdk_refusal_of_our_own_request_is_an_internal_error(self):
+        self.camera.read.side_effect = SdkError(1, "Invalid argument")
+        self.assertEqual(self.run_preview().records[0].levelname, "ERROR")
+        self.assertEqual(self.motion.error, INTERNAL_PROBLEM)
+
+    def test_a_correction_error_ends_the_preview_not_eye_tracking(self):
+        quad = np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
+        self.motion.reference, self.motion.registering = quad, False
+        self.motion.observe(quad, self.now, self.now)
+        bug = ZeroDivisionError("bug")
+        pair = eyes("still", 0, (.5, .5), self.now.value_ns, np.random.default_rng(1))
+        with (patch("eyetrack_sdk.screen_pose.homography", side_effect=bug),
+              self.assertLogs("eyetrack_sdk.head_motion", "ERROR") as logs):
+            self.assertFalse(self.session.estimate(pair, self.now).valid)
+        self.assertIs(logs.records[0].exc_info[1], bug)
+        self.assertEqual(self.motion.error, INTERNAL_PROBLEM)
+        self.assertTrue(self.motion.stop.is_set())
+        self.assert_eyes_still_work()
