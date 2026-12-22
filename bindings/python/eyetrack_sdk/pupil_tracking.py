@@ -1,11 +1,13 @@
+"""Follows one pupil from frame to frame, and says why when it is lost."""
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
 
 from . import Orientation, SdkError
+from .capture import CapturedFrame
 from .experimental import EyeFeature
-from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, _integer
+from .samples import CameraRole, ClockDomain, SampleApi, SourceKind, Timestamp, _integer
 
 
 class OneEuro:
@@ -52,6 +54,19 @@ class PupilTrackingResult:
 
 
 class PupilTracker:
+    """Refines the last pupil in each new frame, and searches for it again after a miss.
+
+    A pupil found by searching must be found a second time before it counts, so
+    that one dark spot cannot become a gaze. All times come from the frames."""
+    MAX_INPUT_AGE_NS = 100_000_000
+    # After this long without a pupil, its last known size no longer rules out others.
+    FORGET_SIZE_NS = 400_000_000
+    MIN_REGION = 16
+    TRACKING_REGION = 240, 180
+    MIN_SIZE_RATIO, MAX_SIZE_RATIO = 0.55, 1.6
+    # Below this elongation the fitted angle is numerically meaningless.
+    ROUND_ELONGATION = 0.18
+
     def __init__(self, api, *, orientation=Orientation.IDENTITY, source_kind=SourceKind.LIVE,
                  camera_role=None, detector=None):
         self.api, self.samples = api, SampleApi(api.sdk)
@@ -65,7 +80,7 @@ class PupilTracker:
     def reset(self, roi=None):
         if roi is not None:
             roi = tuple(_integer(value, 32) for value in roi)
-            if len(roi) != 4 or min(roi[2:]) < 16:
+            if len(roi) != 4 or min(roi[2:]) < self.MIN_REGION:
                 raise ValueError("A pupil region requires four integers and dimensions of at least 16 pixels")
         self.roi = roi
         self._base = None if roi is None else roi[2:]
@@ -132,7 +147,7 @@ class PupilTracker:
             return False
         if self._last_good is None:
             return True
-        return all(0.55 <= current / previous <= 1.6 for current, previous in (
+        return all(self.MIN_SIZE_RATIO <= current / previous <= self.MAX_SIZE_RATIO for current, previous in (
             (feature.radius_x, self._last_good.radius_x),
             (feature.radius_y, self._last_good.radius_y),
         ))
@@ -150,7 +165,7 @@ class PupilTracker:
         if minor > major:
             major, minor = minor, major
             angle = math.remainder(angle + math.pi / 2, math.pi)
-        if (self._output is not None and minor > 0 and (major - minor) / minor < 0.18):
+        if (self._output is not None and minor > 0 and (major - minor) / minor < self.ROUND_ELONGATION):
             # On a near-circular pupil the fitted angle is numerically
             # meaningless and flips by ±90° — hold the last angle until the
             # ellipse is elongated enough for orientation to matter.
@@ -168,15 +183,27 @@ class PupilTracker:
         self.roi = self._region(feature)
         return PupilTrackingResult(output, self.roi, self.state, confidence=feature.quality)
 
-    def process(self, frame, now):
-        metadata, stamp = frame.metadata, frame.metadata.received_time
+    def process(self, frame: CapturedFrame, now: Timestamp) -> PupilTrackingResult:
+        metadata = frame.metadata
+        rejected = self._reject_input(metadata, now) or self._reject_geometry(metadata)
+        if rejected is not None:
+            return rejected
+        self._sequence, self._received = metadata.sequence, metadata.received_time.value_ns
+        image = (frame.data, metadata.width, metadata.height, frame.row_stride,
+                 metadata.pixel_format, self.orientation)
+        was_tracking = self._prior is not None
+        return self._refine(image, self._received) or self._search(image, self._received, was_tracking)
+
+    def _reject_input(self, metadata, now):
+        """A result when this frame must not be used: wrong camera, wrong clock or too old."""
+        stamp = metadata.received_time
         if metadata.source_kind != self.source_kind:
             return self.invalidate("source_mismatch")
         if self.camera_role is not None and metadata.camera_role != self.camera_role:
             return self.invalidate("camera_role_mismatch")
         if (not now.valid or not stamp.valid or not now.clock_id or now.clock_id != stamp.clock_id or
-            now.domain != stamp.domain or now.domain not in (ClockDomain.HOST_MONOTONIC, ClockDomain.REPLAY) or
-            (self.source_kind == SourceKind.LIVE and now.domain != ClockDomain.HOST_MONOTONIC)):
+                now.domain != stamp.domain or now.domain not in (ClockDomain.HOST_MONOTONIC, ClockDomain.REPLAY) or
+                (self.source_kind == SourceKind.LIVE and now.domain != ClockDomain.HOST_MONOTONIC)):
             return self.invalidate("clock_mismatch")
         self.samples.validate_timestamp(now)
         self.samples.validate_frame(metadata)
@@ -185,78 +212,84 @@ class PupilTracker:
         age = now.value_ns - stamp.value_ns
         if age < 0:
             return self.invalidate("future_input")
-        if age > 100_000_000:
+        if age > self.MAX_INPUT_AGE_NS:
             return self.invalidate("stale_input", now_ns=now.value_ns)
+        return None
+
+    def _reject_geometry(self, metadata):
+        """A result when the stream changed or repeated itself. Otherwise the region fits the image."""
+        stamp = metadata.received_time
         size = self.api.sdk.dimensions(metadata.width, metadata.height, self.orientation)
         key = (
             metadata.stream_id, metadata.configuration_id, size, metadata.pixel_format,
             metadata.camera_role, metadata.source_kind, metadata.origin_kind, stamp.clock_id, stamp.domain,
         )
-        if self._key is not None and key != self._key:
+        changed = self._key is not None and key != self._key
+        if changed:
             self.reset()
-            self._key, self._size = key, size
-            self.roi = (0, 0, *size)
-            self._base = min(size[0], 240), min(size[1], 180)
-            return self.invalidate("configuration_changed", configuration_changed=True)
         self._key, self._size = key, size
+        if changed:
+            self._search_everywhere()
+            return self.invalidate("configuration_changed", configuration_changed=True)
         if self.roi is None:
-            self.roi = (0, 0, *size)
-            self._base = min(size[0], 240), min(size[1], 180)
+            self._search_everywhere()
         elif self._base is not None:
             # A loss-expanded search region must not enlarge the tracking floor.
-            self._base = (min(self._base[0], min(size[0], 240)),
-                          min(self._base[1], min(size[1], 180)))
+            self._base = tuple(map(min, self._base, size, self.TRACKING_REGION))
         x, y, width, height = self.roi
-        if width < 16 or height < 16 or x + width > size[0] or y + height > size[1]:
-            self.roi = (0, 0, *size)
-            self._base = min(size[0], 240), min(size[1], 180)
+        if min(width, height) < self.MIN_REGION or x + width > size[0] or y + height > size[1]:
+            self._search_everywhere()
             return self.invalidate("region_out_of_bounds")
-        if (self._sequence is not None and
-            (metadata.sequence <= self._sequence or stamp.value_ns <= self._received)):
+        if self._sequence is not None and (metadata.sequence <= self._sequence or stamp.value_ns <= self._received):
             return self.invalidate("non_monotonic_input", now_ns=stamp.value_ns)
-        self._sequence, self._received = metadata.sequence, stamp.value_ns
-        prior, prior_ns = (self._prior, self._prior_ns) if self._prior is not None else (
-            self._pending, self._pending_ns)
-        was_tracking = self._prior is not None
-        grace = False
-        arguments = (frame.data, metadata.width, metadata.height, frame.row_stride,
-                     metadata.pixel_format, self.orientation)
-        if prior is not None and stamp.value_ns - prior_ns <= 100_000_000:
-            # Velocity leads the search only for a confirmed prior; a pending
-            # candidate sits at a new position the stale velocity does not know.
-            self.roi = self._region(prior, self._velocity if prior is self._prior else (0.0, 0.0))
-            try:
-                feature = self.detector.refine(*arguments, roi=self.roi, prior=prior)
-            except SdkError:
-                # The native contract rejects pathological priors (out-of-ROI
-                # centre, degenerate radii, odd quality). That is a refine
-                # miss, not a pipeline failure — fall through to detect.
-                feature = EyeFeature.missing()
-            if self._compatible(feature):
-                return self._accept(feature, stamp.value_ns)
-            if prior is self._pending:
-                self._lost(stamp.value_ns)
-            else:
-                # Hiccup grace: a confirmed prior survives this miss and retries
-                # refine next frame. Detect still searches below; if it finds a
-                # live candidate, that candidate demotes the stale prior. The
-                # gap clock starts now even though the prior survives.
-                grace = True
-                if self._ever_tracked and self._loss_ns is None:
-                    self._loss_ns = stamp.value_ns
-            self.roi = self._expanded(self.roi)
-        elif prior is not None:
+        return None
+
+    def _search_everywhere(self):
+        self.roi = (0, 0, *self._size)
+        self._base = tuple(map(min, self._size, self.TRACKING_REGION))
+
+    def _refine(self, image, seen_ns):
+        """Follow the last pupil, or the candidate awaiting confirmation. None
+        when it was not found, with the region grown for a search."""
+        confirmed = self._prior is not None
+        prior, prior_ns = (self._prior, self._prior_ns) if confirmed else (self._pending, self._pending_ns)
+        if prior is None:
+            return None
+        if seen_ns - prior_ns > self.MAX_INPUT_AGE_NS:
             # An expired confirmed prior must not erase an unconfirmed
             # candidate: it may be the pupil already found again and only
             # awaiting confirmation. An expired pending is dropped instead.
-            self._lost(stamp.value_ns, keep_pending=prior is self._prior)
-            self.roi = self._expanded(self.roi)
+            self._lost(seen_ns, keep_pending=confirmed)
+        else:
+            # Velocity leads the search only for a confirmed prior; a pending
+            # candidate sits at a new position the stale velocity does not know.
+            self.roi = self._region(prior, self._velocity if confirmed else (0.0, 0.0))
+            try:
+                feature = self.detector.refine(*image, roi=self.roi, prior=prior)
+            except SdkError:
+                # The native contract rejects pathological priors (out-of-ROI
+                # centre, degenerate radii, odd quality). That is a refine
+                # miss, not a pipeline failure: search for the pupil instead.
+                feature = EyeFeature.missing()
+            if self._compatible(feature):
+                return self._accept(feature, seen_ns)
+            if not confirmed:
+                self._lost(seen_ns)
+            elif self._ever_tracked and self._loss_ns is None:
+                # Hiccup grace: a confirmed prior survives this miss and is
+                # refined again next frame, but the gap is counted from now.
+                self._loss_ns = seen_ns
+        self.roi = self._expanded(self.roi)
+        return None
+
+    def _search(self, image, seen_ns, was_tracking):
+        """Look for a pupil without a prior. One found here must be confirmed by the next frame."""
         try:
-            feature = self.detector.detect(*arguments, roi=self.roi)
+            feature = self.detector.detect(*image, roi=self.roi)
         except SdkError:
             feature = EyeFeature.missing()
-        if (feature.valid and not self._compatible(feature) and self._last_good is not None and
-            self._loss_ns is not None and stamp.value_ns - self._loss_ns > 400_000_000):
+        if (feature.valid and not self._compatible(feature) and
+                self._loss_ns is not None and seen_ns - self._loss_ns > self.FORGET_SIZE_NS):
             # A wrong-scale prior must not reject the real pupil forever. The
             # detector's own discrimination (uniform dark interior, size caps)
             # still gates whatever replaces it, and normal confirmation applies.
@@ -266,14 +299,14 @@ class PupilTracker:
                 # A live candidate contradicts the missed prior: the pupil most
                 # likely moved. Confirm via pending next frame rather than
                 # blocking on the stale prior until its window expires.
-                self._lost(stamp.value_ns, keep_pending=True)
-            self._pending, self._pending_ns = feature, stamp.value_ns
+                self._lost(seen_ns, keep_pending=True)
+            self._pending, self._pending_ns = feature, seen_ns
             self.roi, self.state = self._region(feature), "acquiring"
             return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, "confirming_candidate",
                                        confidence=feature.quality)
-        if was_tracking and not grace:
-            self._lost(stamp.value_ns)
-        if not grace:
+        if self._prior is None:
+            if was_tracking:
+                self._lost(seen_ns)
             self.roi = self._expanded(self.roi)
         self.state = "lost" if self._ever_tracked else "acquiring"
         reason = "candidate_shape_mismatch" if feature.valid else "no_current_pupil"
