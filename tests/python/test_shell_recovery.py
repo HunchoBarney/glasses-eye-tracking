@@ -1,5 +1,6 @@
 """Device journeys with a temporary wearer and the synthetic rig only."""
 from dataclasses import replace
+import os
 import time
 from types import SimpleNamespace
 import unittest
@@ -7,6 +8,10 @@ from unittest.mock import patch
 
 import test_guided_setup as setup
 import test_tray_app as rig
+from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.errors import FaultCode, FaultError
+from eyetrack_sdk.onboarding import CameraPlan
+from eyetrack_sdk.sim import EYE_DEVICES
 
 
 @unittest.skipIf(rig.QApplication is None, "PySide6 is not installed")
@@ -36,6 +41,42 @@ class ShellRecoveryTests(unittest.TestCase):
             self.assertEqual(destroyed, [True])
             self.assertIsNone(shell.setup_window)
         self.assertTrue(rig.pump(shell.can_point, 3))
+
+    def test_failed_camera_save_keeps_the_mode_and_the_confirmed_pair(self):
+        shell = self.shell(start=False)
+        self.addCleanup(shell.quit)
+        shell.camera_settings.set_mode("fast")
+        files = shell.camera_settings.path, shell.camera_settings.state_path
+        before = [path.read_bytes() for path in files]
+        cameras = {camera.device_id: camera for camera in self.world.cameras()}
+        new_pair = CameraPlan(tuple(cameras[device] for device in EYE_DEVICES))
+        real_replace = os.replace
+
+        def profile_is_read_only(source, target):
+            if target.name == files[0].name:
+                raise PermissionError(13, "Permission denied", str(target))
+            real_replace(source, target)
+
+        with (patch("eyetrack_sdk.camera_settings.os.replace", side_effect=profile_is_read_only),
+              self.assertLogs("eyetrack_sdk", "WARNING"), self.assertRaises(OSError) as failure):
+            shell.begin(new_pair, self.wearer.name)
+        self.assertEqual([path.read_bytes() for path in files if path.exists()], before)
+        self.assertNotIn(str(files[0]), str(failure.exception), "the setup page shows this sentence")
+
+        reopened = CameraSettings(files[0], self.world.cameras, read_connection=self.world.connection)
+        self.assertEqual(reopened.eye_mode, "fast")
+        self.assertTrue(reopened.begin_session()[2])
+
+    def test_a_new_pair_keeps_the_mode_and_needs_a_new_confirmation(self):
+        shell = self.shell(start=False)
+        self.addCleanup(shell.quit)
+        shell.camera_settings.set_mode("fast")
+        cameras = {camera.device_id: camera for camera in self.world.cameras()}
+        shell.begin(CameraPlan(tuple(cameras[device] for device in EYE_DEVICES)), self.wearer.name)
+        reopened = CameraSettings(shell.profile_path, self.world.cameras, read_connection=self.world.connection)
+        self.assertEqual(reopened.eye_mode, "fast")
+        self.assertIsNone(reopened.saved.get("confirmation"))
+        self.assertFalse(reopened.begin_session()[2])
 
     def test_settings_reopen_before_deferred_deletion_and_no_profile_polling(self):
         from PySide6.QtCore import QCoreApplication, QEvent
@@ -114,6 +155,34 @@ class ShellRecoveryTests(unittest.TestCase):
         self.assertFalse(shell.can_point())
         self.assertFalse(shell.stage.active)
 
+    def test_a_camera_that_cannot_open_says_why_in_the_tray_and_in_setup(self):
+        cases = (
+            (FaultCode.CAMERA_BUSY, "Camera is busy", "Eye camera in use", "Another app is using a camera."),
+            (FaultCode.CAMERA_DENIED, "Camera permission is required", "Camera access is off",
+             "Windows is blocking the cameras. Turn on camera access for desktop apps in Windows settings."),
+        )
+        for code, native_text, title, lead in cases:
+            fault = FaultError(code, f"Right eye camera could not open: {native_text}. "
+                                     "Check Camera connections in Setup.")
+            with self.subTest(code=code), patch.object(CameraSettings, "check_eye_pair", side_effect=fault):
+                shell = self.shell()
+                self.addCleanup(shell.quit)
+                rig.pump(lambda: shell.status()["title"] == title, 4)
+                self.assertEqual(shell.status()["title"], title)
+                shell.open_setup("fit")
+                page = shell.setup_window.pages["fit"]
+                rig.pump(lambda: page["lead"].text() == lead, 2)
+                self.assertEqual(page["lead"].text(), lead)
+                shell.quit()
+
+    def test_a_missing_pair_says_the_glasses_are_not_connected(self):
+        self.world.plugged = False
+        shell = self.shell()
+        self.addCleanup(shell.quit)
+        rig.pump(lambda: shell.status()["title"] == "Glasses not connected", 4)
+        self.assertEqual(shell.status()["title"], "Glasses not connected")
+        self.assertEqual(shell.controller.fault.code, FaultCode.CAMERA_MISSING)
+
     def test_reconnected_pair_retires_the_fault_action_before_matching(self):
         shell = self.everyday()
         self.world.plugged = False
@@ -186,7 +255,7 @@ class ShellRecoveryTests(unittest.TestCase):
             with (patch.object(controller, "run") as run, patch.object(shell, "has_mapping", return_value=False),
                   patch.object(shell, "screen_fit_state", return_value=("running", None))):
                 window.next.click()
-                run.assert_called_once_with("calibrate", world=False, scope="main", check=True)
+                run.assert_called_once_with("calibrate", scope="main", check=True)
             controller._full_retry = controller.fit_suspect = True
             with patch.object(shell, "screen_fit_state", return_value=("failed", "Check failed")):
                 shell.stage.close()

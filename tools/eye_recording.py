@@ -41,6 +41,9 @@ from eyetrack_sdk.pupil_tracking import PupilTracker  # noqa: E402
 from eyetrack_sdk.samples import CameraRole, SourceKind  # noqa: E402
 
 MANIFEST, LABELS, FEATURES = "manifest.json", "labels.json", "features.jsonl"
+# One line per image, written before the image itself. It exists only until the
+# manifest is complete, so an interrupted recording can still be deleted.
+IN_PROGRESS = "in-progress.txt"
 KIND = "eyetrack-eye-recording"
 EYE_ROLES = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE}
 REMINDER = ("REMINDER: {folder} holds camera images of your eyes. Keep it local and delete it after use:\n"
@@ -94,7 +97,7 @@ def _linked(path):
 def load_manifest(folder):
     folder = Path(folder)
     path = folder / MANIFEST
-    if any(_linked(item) for item in (folder, path, folder / "frames", folder / LABELS)):
+    if any(_linked(item) for item in (folder, path, folder / "frames", folder / LABELS, folder / IN_PROGRESS)):
         raise ValueError("Refusing links in recording")
     if not path.is_file():
         raise ValueError(f"{folder} has no {MANIFEST} written by this tool")
@@ -114,9 +117,9 @@ def load_manifest(folder):
 
 def _write_json(path, document):
     temporary = path.with_name(path.name + ".tmp")
-    stream = temporary.open("x", encoding="utf-8")
+    temporary.unlink(missing_ok=True)
     try:
-        with stream:
+        with temporary.open("x", encoding="utf-8") as stream:
             json.dump(document, stream, indent=1)
         os.replace(temporary, path)
     except BaseException:
@@ -143,6 +146,7 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
     with manifest_path.open("x", encoding="utf-8") as stream:
         json.dump(manifest, stream, indent=1)
     recorder = FeatureRecorder(out / FEATURES, {"detector": name})
+    in_progress = (out / IN_PROGRESS).open("x", encoding="utf-8")
     stop, lock, failures = threading.Event(), threading.Lock(), []
     stats = {role: {"frames": 0, "saved": 0, "errors": 0} for role in eyes}
 
@@ -172,8 +176,15 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                 if not encoded:
                     raise RuntimeError("PNG encoding failed")
                 relative = f"frames/{role}_{metadata.sequence:08d}.png"
-                with (out / relative).open("xb") as stream:
-                    stream.write(png)
+                with lock:
+                    in_progress.write(relative + "\n")
+                    in_progress.flush()
+                try:
+                    with (out / relative).open("xb") as stream:
+                        stream.write(png)
+                except BaseException:
+                    (out / relative).unlink(missing_ok=True)
+                    raise
                 with lock:
                     stats[role]["saved"] += 1
                     manifest["frames"].append({
@@ -215,6 +226,7 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
         raise
     finally:
         recorder.close()
+        in_progress.close()
         if recorder.write_errors or recorder.dropped_rows:
             failures.append("Feature log could not be written completely")
         manifest["frames"].sort(key=lambda item: (item["t_ns"], item["role"]))
@@ -222,6 +234,7 @@ def record(out, *, sdk, eyes, open_capture, seconds=60, every=3, detector=None,
                              "feature_rows_dropped": recorder.dropped_rows}
         manifest["complete"] = not failures
         _write_json(manifest_path, manifest)
+        (out / IN_PROGRESS).unlink()
     if failures:
         raise RuntimeError("; ".join(failures))
     return manifest
@@ -466,25 +479,26 @@ def delete_recording(folder):
         raise ValueError("Refusing to delete a link")
     folder = _local_folder(folder)
     manifest = load_manifest(folder)
-    frames = folder / "frames"
-    files = []
-    for path in folder.iterdir():
-        if path == frames and path.is_dir():
-            listed = {entry["file"] for entry in manifest["frames"]}
-            for frame in frames.iterdir():
-                if _linked(frame) or not frame.is_file() or f"frames/{frame.name}" not in listed:
-                    raise ValueError(f"Refusing to remove unexpected file: {frame}")
-                files.append(frame)
-        elif path.name in (LABELS, FEATURES, MANIFEST) and path.is_file() and not _linked(path):
-            if path.name != MANIFEST:
-                files.append(path)
-        else:
-            raise ValueError(f"Refusing to remove unexpected file: {path}")
-    for path in files:
+    frames, in_progress = folder / "frames", folder / IN_PROGRESS
+    listed = {entry["file"] for entry in manifest["frames"]}
+    if in_progress.exists():
+        listed.update(in_progress.read_text(encoding="utf-8").splitlines())
+    images = list(frames.iterdir()) if frames.is_dir() else []
+    others = [path for path in folder.iterdir() if path != frames]
+    # The two files that identify the images go last, so a failed deletion can be repeated.
+    last = [in_progress, folder / MANIFEST]
+    known = {LABELS, FEATURES, MANIFEST, IN_PROGRESS, f"{LABELS}.tmp", f"{MANIFEST}.tmp"}
+    unexpected = [path for path in images if f"frames/{path.name}" not in listed]
+    unexpected += [path for path in others if path.name not in known]
+    unexpected += [path for path in images + others if _linked(path) or not path.is_file()]
+    if unexpected:
+        raise ValueError(f"Refusing to remove unexpected file: {unexpected[0]}")
+    for path in images + [path for path in others if path not in last]:
         path.unlink()
     if frames.exists():
         frames.rmdir()
-    (folder / MANIFEST).unlink()
+    for path in last:
+        path.unlink(missing_ok=True)
     folder.rmdir()
 
 
