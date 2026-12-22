@@ -9,13 +9,12 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from eyetrack_sdk import CameraConfig, CameraIntrinsics, Orientation, PixelFormat, Sdk, SdkError
+from eyetrack_sdk import CameraConfig, Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.runtime import TrackingRuntime, _input_age_ms
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.errors import Fault, FaultCode
 from eyetrack_sdk.experimental import EyeFeature
-from eyetrack_sdk.eye_model import EyeModel3D
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.performance import RateMeter
 from eyetrack_sdk.presentation import ReferencePresenter
@@ -87,7 +86,7 @@ class LiveWorkerTests(unittest.TestCase):
                 self.runtime.close()
         self.assertTrue(all(capture.closed_safely for capture in self.captures))
 
-    def test_eye_only_refreshes_off_owner_and_verifies_connections_before_ready(self):
+    def test_only_eye_cameras_open_and_refresh_happens_off_owner_and_verifies_connections_before_ready(self):
         entered, release = threading.Event(), threading.Event()
         calls = []
 
@@ -101,7 +100,7 @@ class LiveWorkerTests(unittest.TestCase):
             return False
 
         profile = (*self.runtime.profile, CameraConfig("world", "test-world", Orientation.IDENTITY))
-        runtime = TrackingRuntime(self.sdk, profile, eye_only=True, refresh_cameras=refresh,
+        runtime = TrackingRuntime(self.sdk, profile, refresh_cameras=refresh,
                                   connection_check=check)
         with patch("eyetrack_sdk.runtime.CameraCapture", self.fake_capture), \
                 patch.object(runtime.capture_api, "cameras", side_effect=AssertionError("duplicate discovery")):
@@ -245,7 +244,6 @@ class LiveWorkerTests(unittest.TestCase):
             runtime.session.start(1200, 700, mode="quick")
             runtime.previews["right_eye"] = object()
             runtime.observations["right_eye"] = object()
-            runtime.model_states["right_eye"] = object()
             runtime.dot.clear.assert_not_called()
             joined.append(True)
 
@@ -260,7 +258,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertIsNone(runtime.session.target)
         self.assertEqual(runtime.previews, {})
         self.assertEqual(runtime.observations, {})
-        self.assertEqual(runtime.model_states, {})
         runtime.dot.clear.assert_called_once_with()
         with patch("eyetrack_sdk.runtime.threading.Thread") as thread:
             with self.assertRaises(RuntimeError):
@@ -288,40 +285,18 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         now = self.runtime.capture_api.now()
         self.runtime.observations = {
-            role: EyeObservation(1, now, SourceKind.LIVE, (0.5, 0.5), 0.8,
-                                 (0.5, 0.5), (0, 0, -1), "tracking")
+            role: EyeObservation(1, now, SourceKind.LIVE, (0.5, 0.5), 0.8)
             for role in ("right_eye", "left_eye")
-        }
-        self.runtime.model_states = {
-            role: SimpleNamespace(valid=True, state="tracking")
-            for role in self.runtime.observations
         }
         self.runtime.calibrate(1200, 700)
         self.assertEqual(self.runtime.session.stage, "calibrate")
-        self.assertEqual(self.runtime.session.feature_mode, "pupil_center")
         self.runtime.close()
-
-    def test_model_only_never_enters_calibration(self):
-        runtime = TrackingRuntime(
-            self.sdk,
-            (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-            model_only=True)
-        runtime.ready = True
-        self.assertFalse(runtime.calibrate(1200, 700))
-        self.assertEqual(runtime.session.stage, "align")
-        self.assertIsNone(runtime.session.target)
-        self.assertIn("Screen gaze is unavailable", runtime.session.message)
-        runtime.collect()
-        self.assertEqual(runtime.session.stage, "align")
-        runtime.close()
 
     def test_motion_preview_never_publishes_screen_gaze_and_hides_on_bad_input(self):
         runtime = TrackingRuntime(
             self.sdk,
             (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-            uncalibrated_dot=True)
+             CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)))
         now = runtime.capture_api.now()
         eye = EyeObservation(1, now, SourceKind.LIVE, (0.4, 0.7), 0.8)
         runtime.selected_regions.add("right_eye")
@@ -343,15 +318,7 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(runtime.session.stage, "align")
         runtime.close()
 
-    def test_model_only_and_uncalibrated_dot_are_mutually_exclusive(self):
-        with self.assertRaises(ValueError):
-            TrackingRuntime(
-                self.sdk,
-                (CameraConfig("right_eye", "test-right", Orientation.IDENTITY),
-                 CameraConfig("left_eye", "test-left", Orientation.ROTATE_180)),
-                model_only=True, uncalibrated_dot=True)
-
-    def run_eye_frames(self, *, during_process=None, configuration_changed=False, intrinsics=None,
+    def run_eye_frames(self, *, during_process=None, configuration_changed=False,
                        post_process_clock=None, invalidations=None):
         runtime = self.runtime
         role = "right_eye"
@@ -407,7 +374,7 @@ class LiveWorkerTests(unittest.TestCase):
 
         with patch("eyetrack_sdk.runtime.PupilTracker", FrameTracker), \
                 patch.object(runtime.capture_api, "now", side_effect=(stamp, checked_at)):
-            runtime._eye_loop(role, FrameCapture(), Orientation.IDENTITY, intrinsics)
+            runtime._eye_loop(role, FrameCapture(), Orientation.IDENTITY)
         self.assertIsNone(runtime.fault)
         return generation
 
@@ -428,7 +395,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         self.assertNotIn("right_eye", self.runtime.observations)
         self.assertNotIn("right_eye", self.runtime.previews)
-        self.assertNotIn("right_eye", self.runtime.model_states)
         self.assertEqual(self.runtime.regions["right_eye"], (80, 60, 240, 180))
 
     def test_stream_configuration_change_invalidates_mapping_before_publication(self):
@@ -437,33 +403,6 @@ class LiveWorkerTests(unittest.TestCase):
         self.assertEqual(self.runtime.session.stage, "align")
         self.assertNotIn("right_eye", self.runtime.selected_regions)
         self.assertNotIn("right_eye", self.runtime.observations)
-
-    def test_tracking_generation_discards_eye_model_state(self):
-        calls = []
-        original = EyeModel3D
-        intrinsics = CameraIntrinsics(500.0, 500.0, 159.5, 119.5)
-
-        def factory(*args, **kwargs):
-            calls.append((args, kwargs))
-            return original(*args, **kwargs)
-
-        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=factory):
-            self.run_eye_frames(intrinsics=intrinsics)
-            self.assertIn("right_eye", self.runtime.model_states)
-            self.runtime.stop_event.clear()
-            self.run_eye_frames(intrinsics=intrinsics)
-        self.assertEqual(len(calls), 2)
-        self.assertIs(calls[0][1]["intrinsics"], intrinsics)
-        self.assertLessEqual(self.runtime.model_states["right_eye"].observations, 1)
-
-    def test_head_still_tray_skips_the_unused_model_but_publishes_pupil(self):
-        self.runtime = TrackingRuntime(self.sdk, self.runtime.profile, eye_only=True)
-        with patch("eyetrack_sdk.runtime.EyeModel3D", side_effect=AssertionError("unused model")):
-            self.run_eye_frames()
-        observation = self.runtime.observations["right_eye"]
-        self.assertEqual(observation.point, (200 / 319, 120 / 239))
-        self.assertEqual(observation.model_state, "disabled")
-        self.assertIsNone(observation.gaze_vector)
 
     def test_stalled_input_is_reported_stale_without_refreshing_processing_age(self):
         self.run_eye_frames()
@@ -523,7 +462,6 @@ class LiveWorkerTests(unittest.TestCase):
                 observation = self.runtime.observations["right_eye"]
                 self.assertEqual(invalidations, [(reason, post_process_clock(observation.timestamp).value_ns)])
                 self.assertIsNone(observation.point)
-                self.assertIsNone(observation.model_point)
                 self.assertFalse(self.runtime.previews["right_eye"][1].valid)
                 performance = self.runtime.performance["right_eye"]
                 self.assertEqual(performance["tracking_reason"], reason)
@@ -1137,16 +1075,6 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.assertFalse(runtime.glasses_off(self.time))
         self.assertIsNone(runtime.stream_fault(self.time))
 
-    def test_stale_world_transform_cannot_supply_live_or_calibration_points(self):
-        self.runtime.world_homography = self.runtime.world_inverse = Mock()
-        self.runtime._world_ref = (0, 0, 1, 1)
-        for stamp in (self.time - 500_000_001, self.time + 1):
-            with self.subTest(stamp=stamp):
-                self.runtime.world_status["last_detect_ns"] = stamp
-                self.assertFalse(self.runtime.world_tracking())
-                self.assertIsNone(self.runtime._world_to_screen((0.5, 0.5)))
-                self.assertIsNone(self.runtime._world_from_screen((0.5, 0.5)))
-
     def test_dot_holds_through_a_blink_then_shows_lost_and_never_hides(self):
         self.complete_calibration()
         for _ in range(10):
@@ -1448,6 +1376,30 @@ class LiveCalibrationControlTests(unittest.TestCase):
         store.save_offset(self.controller.gaze_offset)
         return store, self.runtime.session.calibration_id
 
+    def test_a_fit_that_could_not_be_written_stays_marked_until_one_is_saved(self):
+        store, _ = self.saved_fit()
+        self.assertTrue(self.controller.fit_saved)
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.assertTrue(self.controller.has_mapping, "the new fit works for now")
+        self.assertFalse(self.controller.fit_saved)
+        self.start()
+        self.command("cancel")
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_saved, "cancelling returns to the same unsaved fit")
+        self.controller.runtime.cancel_calibration()
+        self.complete_calibration()
+        self.assertTrue(self.controller.fit_saved)
+
+    def test_a_new_session_forgets_that_an_earlier_fit_was_not_saved(self):
+        store, _ = self.saved_fit()
+        self.controller.runtime.cancel_calibration()
+        with patch.object(store, "save", side_effect=OSError("disk full")):
+            self.complete_calibration()
+        self.controller.use_calibration_store(store)
+        self.assertTrue(self.controller.fit_saved)
+
     def test_cancel_replacement_restores_checked_fit_offset_and_output_preference(self):
         store, original = self.saved_fit()
         saved = store.path.read_bytes()
@@ -1616,7 +1568,7 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         store = CalibrationStore(folder.name)
         self.controller.calibration_store = store
-        self.command("calibrate", scope="main", world=False)
+        self.command("calibrate", scope="main")
         for _ in range(10):
             self.assert_no_gaze_action()
             self.finish_hold()
