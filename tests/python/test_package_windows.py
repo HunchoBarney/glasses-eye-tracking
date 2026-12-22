@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from zipfile import ZipFile
 
-
 path = Path(__file__).resolve().parents[2] / "tools/package_windows.py"
 spec = importlib.util.spec_from_file_location("package_windows", path)
 builder = importlib.util.module_from_spec(spec)
@@ -37,11 +36,9 @@ class EntryScriptTests(unittest.TestCase):
         started = subprocess.run(
             [sys.executable, "-c", START_LIKE_THE_PACKAGE, path.parent / "portable/eyetrack.pyw",
              os.environ["EYETRACK_LIBRARY"], Path(QT.origin).parent / "plugins"],
-            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True)
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=False)
         self.assertEqual(started.returncode, 0, started.stderr)
-        names = {Path(line).name for line in started.stdout.splitlines()}
-        self.assertIn("setup_window.py", names, "PySide6 still reads what is imported after it")
-        self.assertFalse(names & {"tracking.py", "statistics.py"})
+        self.assertEqual(started.stdout.split(), [])
 
 
 class WindowsPackageTests(unittest.TestCase):

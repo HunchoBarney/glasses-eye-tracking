@@ -4,6 +4,7 @@ import random
 import threading
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,10 +13,13 @@ from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.desktop import Display
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_views import EyeViews
+from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.gaze_dot import DotState
-from eyetrack_sdk.performance import preview_ppm_raw
+from eyetrack_sdk.live_gaze import EyeObservation
+from eyetrack_sdk.performance import preview_rgb
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
-from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
+from eyetrack_sdk.shared_tracking import SharedTracking
+from eyetrack_sdk.tracking import CalibrationSession
 
 
 class FixtureClock:
@@ -26,24 +30,19 @@ class FixtureClock:
         return Timestamp(self.ns, 7, ClockDomain.HOST_MONOTONIC, True)
 
 
-class FixtureRuntime:
+class FixtureRuntime(SharedTracking):
     """No capture workers. Lifecycle events allow deterministic reconnect races."""
     def __init__(self, clock, events=None):
         self.clock, self.events = clock, events if events is not None else []
-        self.lock = threading.RLock()
-        self.stop_event, self.input_event = threading.Event(), threading.Event()
+        dot = Mock()
+        dot.render.return_value = DotState("No mapping")
+        super().__init__(CalibrationSession(None, source_kind=SourceKind.SIMULATED),
+                         SimpleNamespace(now=clock.now), dot)
         self.close_entered, self.close_finished, self.close_gate = (
             threading.Event(), threading.Event(), threading.Event())
         self.close_gate.set()
         self.close_error = None
         self.auto_ready = True
-        self.ready, self.fault = False, None
-        self.generation = 0
-        self.previews, self.observations, self.selected_regions = {}, {}, set()
-        self.session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
-        self.capture_api = SimpleNamespace(now=clock.now)
-        self.dot = Mock()
-        self.dot.render.return_value = DotState("No mapping")
         self.set_region = Mock(side_effect=self._set_region)
         self.cancel_calibration = Mock(side_effect=self._cancel)
         self.extra_performance = {}
@@ -94,18 +93,6 @@ class FixtureRuntime:
 
     def stream_fault(self, now_ns):
         return None
-
-    def retry_target(self):
-        self.session.resume()
-
-    def present_target(self, token):
-        self.session.present_target(token, self.clock.ns)
-
-    def snapshot(self):
-        with self.lock:
-            return (self.session.stage, self.session.target, self.session.message,
-                    self.session.metrics, dict(self.previews), self.fault,
-                    self.session.collection(self.clock.ns))
 
     def performance_snapshot(self):
         return {role: {"tracking_state": "tracking", "processing_hz": 30,
@@ -165,7 +152,7 @@ class EyeViewsTests(unittest.TestCase):
         self.runtime.set_region.assert_called_once_with("right_eye", 8, 320, 9, 321)
 
     def test_cache_does_not_refresh_frame_age(self):
-        with patch("eyetrack_sdk.eye_views.preview_ppm_raw", wraps=preview_ppm_raw) as convert:
+        with patch("eyetrack_sdk.eye_views.preview_rgb", wraps=preview_rgb) as convert:
             first = self.views.get("right_eye")
             self.clock.ns += 100_000_001
             second = self.views.get("right_eye")
@@ -217,11 +204,11 @@ class EyeViewsTests(unittest.TestCase):
 
     def test_conversion_generation_race_and_stopped_runtime_discard_the_result(self):
         def reset_while_converting(*args, **kwargs):
-            result = preview_ppm_raw(*args, **kwargs)
+            result = preview_rgb(*args, **kwargs)
             self.runtime.generation += 1
             self.runtime.previews.clear()
             return result
-        with patch("eyetrack_sdk.eye_views.preview_ppm_raw", side_effect=reset_while_converting):
+        with patch("eyetrack_sdk.eye_views.preview_rgb", side_effect=reset_while_converting):
             self.assertIsNone(self.views.get("right_eye"))
         self.assertEqual(self.views._latest, {})
         self.assertEqual(list(self.views._geometry["right_eye"]), [])
@@ -300,7 +287,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         with self.assertRaises(CommandError):
             self.controller.start()
         runtime.close_gate.set()
-        self.controller._closing_worker.join(2)
+        self.controller.cameras.closing.join(2)
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 2)
         self.assertNotEqual(self.controller.runtime_id, old_id)
@@ -310,13 +297,13 @@ class ControllerBoundaryTests(unittest.TestCase):
 
     def test_camera_mode_change_invalidates_mapping_and_waits_for_old_handles(self):
         runtime = self.start()
-        settings = SimpleNamespace(eye_mode="detail", choices=lambda: {}, set_mode=Mock())
+        settings = SimpleNamespace(eye_mode="detail", choices=dict, set_mode=Mock())
         self.controller.camera_settings = settings
         runtime.camera_views_ready = Mock(return_value=True)
         runtime.close_gate.clear()
         runtime.session.stage = "live"
         self.controller.output_enabled = True
-        self.controller.calibration_display = self.displays[0]
+        self.controller.fit.surface = FitSurface(self.displays[:1])
         old_id = self.controller.runtime_id
         self.command(self.controller.set_camera_mode, mode="fast")
         settings.set_mode.assert_called_once_with("fast")
@@ -324,16 +311,16 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertEqual(len(self.runtimes), 1)
         self.assertEqual(runtime.session.stage, "align")
         self.assertFalse(self.controller.output_enabled)
-        self.assertIsNone(self.controller.calibration_display)
+        self.assertIsNone(self.controller.fit.surface)
         runtime.close_gate.set()
-        self.controller._closing_worker.join(2)
+        self.controller.cameras.closing.join(2)
         # Subsequent fixture runtimes implement the same confirmation boundary.
-        factory = self.controller.runtime_factory
+        factory = self.controller.cameras.runtime_factory
         def managed_factory():
             next_runtime = factory()
             next_runtime.camera_views_ready = Mock(return_value=True)
             return next_runtime
-        self.controller.runtime_factory = managed_factory
+        self.controller.cameras.runtime_factory = managed_factory
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 2)
         self.assertNotEqual(self.controller.runtime_id, old_id)
@@ -346,7 +333,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         runtime.camera_views_ready = Mock(return_value=False)
         runtime.confirm_camera_assignment = Mock(
             side_effect=lambda: setattr(runtime, "assignment_confirmed", True))
-        settings = SimpleNamespace(eye_mode="detail", choices=lambda: {}, confirm=Mock())
+        settings = SimpleNamespace(eye_mode="detail", choices=dict, confirm=Mock())
         self.controller.camera_settings = settings
         self.assertFalse(self.state()["readiness"]["can_calibrate"])
         with self.assertRaises(CommandError):
@@ -361,14 +348,14 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertTrue(self.state()["readiness"]["can_calibrate"])
 
     def test_profile_or_enumeration_error_keeps_controls_available_for_recovery(self):
-        original = self.controller.runtime_factory
-        self.controller.runtime_factory = Mock(side_effect=ValueError("Camera profile changed"))
+        original = self.controller.cameras.runtime_factory
+        self.controller.cameras.runtime_factory = Mock(side_effect=ValueError("Camera profile changed"))
         self.controller.start()
         self.assertEqual(self.state()["connection"]["state"], "error")
         self.assertIn("Camera profile changed", self.state()["fault"]["message"])
         self.assertEqual(self.state()["fault"]["code"], "internal")
         self.assertIsNone(self.controller.runtime)
-        self.controller.runtime_factory = original
+        self.controller.cameras.runtime_factory = original
         self.reconnect()
         self.controller.tick()
         self.assertEqual(self.state()["connection"]["state"], "connected")
@@ -384,7 +371,7 @@ class ControllerBoundaryTests(unittest.TestCase):
                 self.assertTrue(runtime.close_entered.wait(2))
                 runtime.close_gate.set()
                 if old_session_already_closed:
-                    self.controller._closing_worker.join(2)
+                    self.controller.cameras.closing.join(2)
                 self.controller.close()
                 self.assertEqual(len(self.runtimes), 1)
                 self.assertTrue(self.controller.stopped)
@@ -397,7 +384,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         runtime = self.start()
         runtime.close_error = "Injected close failure"
         self.controller.stop(restart=True)
-        self.controller._closing_worker.join(2)
+        self.controller.cameras.closing.join(2)
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 1)
         self.assertEqual(self.state()["connection"]["state"], "error")
@@ -467,7 +454,7 @@ class ControllerBoundaryTests(unittest.TestCase):
                 state = self.state()
                 ready.append(state["readiness"]["can_calibrate"])
                 badges.append(state["cameras"]["left_eye"]["status_state"])
-        toggles = lambda values: sum(a != b for a, b in zip(values[15:], values[16:]))
+        toggles = lambda values: sum(a != b for a, b in pairwise(values[15:]))
         self.assertGreater(toggles(raw_ready), 20)
         self.assertLessEqual(toggles(ready), 1)
         self.assertLessEqual(toggles(badges), 1)

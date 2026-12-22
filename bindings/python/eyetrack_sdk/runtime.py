@@ -1,25 +1,35 @@
 """Eye-only capture and tracking. No windows, HTTP, or control widgets."""
 from __future__ import annotations
 
-from contextlib import ExitStack
 import logging
 import math
 import secrets
 import threading
 import time
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack
+from typing import TYPE_CHECKING
 
-from . import SdkError
-from .camera_settings import EYE_ROLES
-from .capture import CameraCapture, CaptureApi
+from . import Orientation, Sdk, SdkError
+from .camera_profile import EYE_ROLES
+from .capture import CameraCapture, CaptureApi, CapturedFrame
 from .dot_presenter import PARK_NS, EyePresence
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
 from .eye_stream import MAX_INPUT_AGE_MS, STATS_SECONDS, EyeStream, input_age_ms, is_fresh
 from .gaze_dot import GazeDotModel
+from .live_gaze import EyeObservation, EyePair
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
-from .pupil_tracking import PupilTracker, PupilTrackingResult
-from .samples import CameraRole, SampleApi
-from .tracking import CalibrationSession, EyeObservation
+from .pupil_tracking import PupilTracker, PupilTrackingResult, Roi
+from .samples import CameraRole, SampleApi, Timestamp
+from .shared_tracking import SharedTracking
+from .tracking import CalibrationSession
+
+if TYPE_CHECKING:
+    from .app_state import StreamRow
+    from .camera_profile import CameraConfig
+    from .feature_log import FeatureRecorder
+    from .tracking import Targets
 
 logger = logging.getLogger(__name__)
 
@@ -34,48 +44,40 @@ AUTO_SEED_SECONDS = 0.35
 MIN_SEED_RADII, MAX_SEED_SHARE, MIN_SEED_QUALITY = (10, 8), 0.22, 0.16
 
 
-def eye_region_size(width, height):
+def eye_region_size(width: int, height: int) -> tuple[int, int]:
     return min(width, 240), min(height, 180)
 
 
-class TrackingRuntime:
-    def __init__(self, sdk, profile, *, eye_mode="detail", assignment_confirmed=True,
-                 connection_check=None, camera_connections=None, feature_log=None,
-                 detector=DEFAULT_DETECTOR, refresh_cameras=None):
+class TrackingRuntime(SharedTracking):
+    def __init__(self, sdk: Sdk, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
+                 assignment_confirmed: bool = True, connection_check: Callable[[], bool] | None = None,
+                 camera_connections: dict[str, str | None] | None = None, feature_log: FeatureRecorder | None = None,
+                 detector: str = DEFAULT_DETECTOR, refresh_cameras: Callable[[], None] | None = None):
         if eye_mode not in EYE_MODES:
             raise ValueError("Unknown eye mode; choose detail or fast")
-        self.eye_mode = eye_mode
-        self.assignment_confirmed = assignment_confirmed
-        self.connection_check = connection_check
+        self.sdk, self.profile, self.eye_mode, self.detector = sdk, profile, eye_mode, detector
+        self.experimental = ExperimentalApi(sdk)
+        super().__init__(CalibrationSession(self.experimental), CaptureApi(sdk), GazeDotModel(SampleApi(sdk)),
+                         assignment_confirmed=assignment_confirmed)
+        self.connection_check, self.camera_connections = connection_check, camera_connections
         self.refresh_cameras = refresh_cameras
-        self.scene_worker = None
-        self.camera_connections = camera_connections
         self.feature_log = feature_log
-        self.sdk, self.profile = sdk, profile
-        self.capture_api, self.experimental = CaptureApi(sdk), ExperimentalApi(sdk)
-        self.detector = detector
         self._seed_detector = make_detector(detector, self.experimental)
-        self.dot = GazeDotModel(SampleApi(sdk))
-        self.session = CalibrationSession(self.experimental)
-        self.lock, self.stop_event = threading.RLock(), threading.Event()
-        self.input_event = threading.Event()
-        self.previews, self.observations, self.regions = {}, {}, {}
-        self.selected_regions = set()
-        self.generation, self.ready = secrets.randbits(52), False
-        self.fault: Fault | None = None
-        self._last_usable_ns = None
-        self._streams_since_ns = None
-        self.thread = None
+        self.regions: dict[str, Roi] = {}
+        self.generation = secrets.randbits(52)
+        self._last_usable_ns: int | None = None
+        self._streams_since_ns: int | None = None
+        self.thread: threading.Thread | None = None
         self.streams: dict[str, EyeStream] = {}
 
-    def start(self):
+    def start(self) -> None:
         with self.lock:
             if self.thread is not None or self.stop_event.is_set():
                 raise RuntimeError("A stopped runtime cannot be restarted; create a new session")
             self.thread = threading.Thread(target=self._run, name="eyetrack-live", daemon=True)
             self.thread.start()
 
-    def _run(self):
+    def _run(self) -> None:
         try:
             with ExitStack() as stack:
                 if self.refresh_cameras is not None:
@@ -89,7 +91,7 @@ class TrackingRuntime:
                     workers.append(threading.Thread(target=self._eye_loop, name=f"eyetrack-{role}", daemon=True,
                                                     args=(role, capture, configs[role].orientation)))
                 self._track(workers)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - The last stop for this thread. _fail logs and shows it.
             self._fail(error)
         finally:
             with self.lock:
@@ -97,7 +99,7 @@ class TrackingRuntime:
             if self.feature_log is not None:
                 self.feature_log.close()
 
-    def _open_eye(self, stack, role, config):
+    def _open_eye(self, stack: ExitStack, role: str, config: CameraConfig) -> CameraCapture:
         width, height, fps = EYE_MODES[self.eye_mode]
         try:
             capture = stack.enter_context(CameraCapture(
@@ -117,7 +119,7 @@ class TrackingRuntime:
             self.streams[role] = EyeStream(received_frames=received, counted_at=time.monotonic())
         return capture
 
-    def _track(self, workers):
+    def _track(self, workers: Sequence[threading.Thread]) -> None:
         """Follow both eyes until the runtime stops. The cameras close only after their threads have ended."""
         try:
             if self.stop_event.is_set():
@@ -137,8 +139,9 @@ class TrackingRuntime:
                 if worker.ident is not None:
                     worker.join()
 
-    def _follow_eyes(self):
-        signature, next_seed, next_check = None, 0, time.monotonic() + CHECK_CONNECTIONS_SECONDS
+    def _follow_eyes(self) -> None:
+        signature: tuple[object, ...] | None = None
+        next_seed, next_check = 0.0, time.monotonic() + CHECK_CONNECTIONS_SECONDS
         while not self.stop_event.is_set():
             self.input_event.wait(0.05)
             if self.stop_event.is_set():
@@ -164,7 +167,7 @@ class TrackingRuntime:
                 signature = self._submit_gaze(pair, now, signature)
 
     @staticmethod
-    def _read_eye(role, capture):
+    def _read_eye(role: str, capture: CameraCapture) -> CapturedFrame | None:
         """An open camera that is no longer found was unplugged, not missing from the start."""
         try:
             return capture.read(timeout_ms=20)
@@ -174,7 +177,8 @@ class TrackingRuntime:
             raise FaultError(FaultCode.CAMERA_DISCONNECTED,
                              f"{EYE_LABELS[role]} camera was unplugged. Check the cable.") from error
 
-    def _submit_gaze(self, pair, now, last_signature):
+    def _submit_gaze(self, pair: EyePair, now: Timestamp,
+                     last_signature: tuple[object, ...] | None) -> tuple[object, ...]:
         motion = self.session.motion
         signature = (self.generation, self.session.stage, id(motion),
                      tuple(None if eye is None else eye.sequence for eye in pair))
@@ -187,12 +191,13 @@ class TrackingRuntime:
         self.dot.submit(self.session.estimate(pair, now))
         return signature
 
-    def _eye_loop(self, role, capture, orientation):
+    def _eye_loop(self, role: str, capture: CameraCapture, orientation: Orientation) -> None:
         try:
             tracker = PupilTracker(self.experimental, orientation=orientation, camera_role=CAMERA_ROLES[role],
                                    detector=make_detector(self.detector, self.experimental))
             presence, presence_failed = EyePresence(), False
-            tracker_generation, next_stats = None, time.monotonic() + STATS_SECONDS
+            tracker_generation: int | None = None
+            next_stats = time.monotonic() + STATS_SECONDS
             while not self.stop_event.is_set():
                 frame = self._read_eye(role, capture)
                 if frame is None:
@@ -236,10 +241,10 @@ class TrackingRuntime:
                         stream.count(stats, at)
                     self._publish_eye(role, frame, orientation, result, selected)
                 self.input_event.set()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - The last stop for this thread. _fail logs and shows it.
             self._fail(error)
 
-    def _find_pupil(self, tracker, frame):
+    def _find_pupil(self, tracker: PupilTracker, frame: CapturedFrame) -> PupilTrackingResult:
         """Track one frame, then make sure the result did not take so long that it is out of date."""
         result = tracker.process(frame, self.capture_api.now())
         checked_at = self.capture_api.now()
@@ -249,7 +254,8 @@ class TrackingRuntime:
         return tracker.invalidate("invalid_input_time" if age_ms is None else "stale_input",
                                   now_ns=checked_at.value_ns)
 
-    def _publish_eye(self, role, frame, orientation, result, selected):
+    def _publish_eye(self, role: str, frame: CapturedFrame, orientation: Orientation, result: PupilTrackingResult,
+                     selected: bool) -> None:
         """Hand one frame's result to the other threads. Call with the runtime lock held."""
         metadata, feature = frame.metadata, result.feature
         width, height = self.sdk.dimensions(metadata.width, metadata.height, orientation)
@@ -265,18 +271,19 @@ class TrackingRuntime:
                                                  point, feature.quality)
         self.previews[role] = (frame, feature, orientation, result.roi, result.state, result.reason)
 
-    def _streams_stalled(self, now_ns, timeout_ns):
+    def _streams_stalled(self, now_ns: int | None, timeout_ns: int) -> bool:
         with self.lock:
-            if not self.ready or self._streams_since_ns is None:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
                 return False
             if now_ns is None:
                 now_ns = self.capture_api.now().value_ns
-            return not any(0 <= now_ns - self._last_input_ns(role) < timeout_ns for role in EYE_ROLES)
+            return not any(0 <= now_ns - self._last_input_ns(role, since_ns) < timeout_ns for role in EYE_ROLES)
 
-    def _last_input_ns(self, role):
+    def _last_input_ns(self, role: str, since_ns: int) -> int:
         """When this camera last sent an image, or when the cameras started if it never has."""
         stamp = self.streams[role].last_input if role in self.streams else None
-        return stamp.value_ns if stamp is not None and stamp.valid else self._streams_since_ns
+        return stamp.value_ns if stamp is not None and stamp.valid else since_ns
 
     def stream_fault(self, now_ns: int) -> Fault | None:
         """The fault once neither eye camera has delivered an image for
@@ -286,28 +293,23 @@ class TrackingRuntime:
         return Fault(FaultCode.STREAM_STALE,
                      "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
 
-    def glasses_off(self, now_ns):
+    def glasses_off(self, now_ns: int) -> bool:
         """True once neither eye camera has shown an eye for PARK_NS while
         both still stream: the only state in which the dot may hide."""
         with self.lock:
-            if not self.ready or self._streams_since_ns is None:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
                 return False
-            return all(self._sees_no_eye(role, now_ns) for role in EYE_ROLES)
+            return all(self._sees_no_eye(role, now_ns, since_ns) for role in EYE_ROLES)
 
-    def _sees_no_eye(self, role, now_ns):
+    def _sees_no_eye(self, role: str, now_ns: int, since_ns: int) -> bool:
         stream = self.streams.get(role)
         if stream is None or stream.last_input is None or not stream.last_input.valid:
             return False
         return (0 <= now_ns - stream.last_input.value_ns < STALE_STREAM_NS and
-                now_ns - (stream.eye_seen_ns or self._streams_since_ns) >= PARK_NS)
+                now_ns - (stream.eye_seen_ns or since_ns) >= PARK_NS)
 
-    def gaze_pair(self):
-        """(right, left) observations; a missing eye is None so the session
-        can still map the other eye on its own."""
-        with self.lock:
-            return tuple(self.observations.get(role) for role in EYE_ROLES)
-
-    def _fail(self, error):
+    def _fail(self, error: Exception) -> None:
         fault = fault_from(error)
         if fault.code == FaultCode.INTERNAL:
             logger.error("Eye tracking stopped on an internal error", exc_info=error)
@@ -321,12 +323,12 @@ class TrackingRuntime:
         self.stop_event.set()
         self.input_event.set()
 
-    def reset(self, message):
+    def reset(self, message: str) -> None:
         with self.lock:
             self._restart_trackers()
             self.session.reset(message)
 
-    def _restart_trackers(self):
+    def _restart_trackers(self) -> None:
         """Nothing seen under the old generation may be used any more."""
         self.generation += 1
         self._last_usable_ns = None
@@ -334,7 +336,7 @@ class TrackingRuntime:
         self.previews.clear()
         self.dot.clear()
 
-    def set_region(self, role, x, y, width, height):
+    def set_region(self, role: str, x: float, y: float, width: int, height: int) -> None:
         if (role not in EYE_ROLES or
             type(width) is not int or type(height) is not int or width < 1 or height < 1 or
             not all(type(value) in (int, float) and math.isfinite(value) for value in (x, y)) or
@@ -353,12 +355,11 @@ class TrackingRuntime:
                 # search region is not a geometry change: restart tracking
                 # only and keep the checked mapping.
                 self._restart_trackers()
-                self.session.eye_estimates = {}
-                self.session.eye_estimates_ns = None
+                self.session.gaze.forget_eyes()
                 return
             self.reset("Pupil lock updated. Check both outlines before setting up screen gaze.")
 
-    def auto_seed_once(self):
+    def auto_seed_once(self) -> list[str]:
         """Find the pupil in each eye image that has no search region yet."""
         with self.lock:
             generation = self.generation
@@ -382,10 +383,10 @@ class TrackingRuntime:
                     seeded.append(role)
         return seeded
 
-    def _may_seed(self, generation):
+    def _may_seed(self, generation: int) -> bool:
         return generation == self.generation and self.session.stage in ("align", "live")
 
-    def _detect_pupil(self, frame, orientation):
+    def _detect_pupil(self, frame: CapturedFrame, orientation: Orientation) -> tuple[EyeFeature | None, int, int]:
         """The pupil in a whole image, or None, with the image's upright size."""
         metadata = frame.metadata
         feature = self._seed_detector.detect(
@@ -398,7 +399,8 @@ class TrackingRuntime:
                      MIN_SEED_RADII[1] <= feature.radius_y <= largest)
         return feature if plausible else None, width, height
 
-    def calibrate(self, width, height, *, mode="quick", require_presentation=False, targets=None):
+    def calibrate(self, width: int, height: int, *, mode: str = "quick", require_presentation: bool = False,
+                  targets: Targets | None = None) -> bool:
         self.check_camera_connections()
         with self.lock:
             if not self.assignment_confirmed:
@@ -423,30 +425,7 @@ class TrackingRuntime:
             self.input_event.set()
             return True
 
-    def export_calibration(self):
-        """The checked mapping as plain numbers, or None. Never imagery."""
-        with self.lock:
-            return self.session.export()
-
-    def restore_calibration(self, mapping):
-        """Install a saved mapping once the eye sides are confirmed."""
-        with self.lock:
-            if (not self.ready or not self.assignment_confirmed or
-                    self.session.stage != "align"):
-                return False
-            if not self.session.restore(mapping):
-                return False
-            self.dot.clear()
-        self.input_event.set()
-        return True
-
-    def cancel_calibration(self, message="Calibration cancelled. Eye tracking is still running."):
-        with self.lock:
-            self.session.reset(message)
-            self.dot.clear()
-        self.input_event.set()
-
-    def check_camera_connections(self):
+    def check_camera_connections(self) -> None:
         if self.connection_check is not None and not self.connection_check():
             with self.lock:
                 self.assignment_confirmed = False
@@ -454,7 +433,7 @@ class TrackingRuntime:
             raise FaultError(FaultCode.CAMERA_DISCONNECTED,
                              "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides.")
 
-    def camera_views_ready(self):
+    def camera_views_ready(self) -> bool:
         """Assignment confirmation needs fresh images, not successful pupil detection."""
         with self.lock:
             if not self.ready or self.fault or self.stop_event.is_set():
@@ -463,7 +442,7 @@ class TrackingRuntime:
             return all(role in self.previews and is_fresh(self.previews[role][0].metadata.received_time, now, 250)
                        for role in EYE_ROLES)
 
-    def confirm_camera_assignment(self):
+    def confirm_camera_assignment(self) -> None:
         self.check_camera_connections()
         with self.lock:
             if not self.camera_views_ready():
@@ -472,23 +451,7 @@ class TrackingRuntime:
             self.session.message = "Eye sides confirmed. Check the pupil outlines, then set up screen gaze."
         self.input_event.set()
 
-    def present_target(self, token):
-        with self.lock:
-            self.session.present_target(token, self.capture_api.now().value_ns)
-        self.input_event.set()
-
-    def retry_target(self):
-        with self.lock:
-            self.session.resume()
-        self.input_event.set()
-
-    def snapshot(self):
-        with self.lock:
-            return (self.session.stage, self.session.target, self.session.message,
-                    self.session.metrics, dict(self.previews), self.fault,
-                    self.session.collection(self.capture_api.now().value_ns))
-
-    def performance_snapshot(self):
+    def performance_snapshot(self) -> dict[str, StreamRow]:
         with self.lock:
             now = self.capture_api.now()
             timed_out = (self._streams_since_ns is not None and
@@ -496,7 +459,7 @@ class TrackingRuntime:
             return {role: stream.row(time.monotonic(), now, opening_timed_out=timed_out)
                     for role, stream in self.streams.items()}
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             self.stop_event.set()
             self.input_event.set()

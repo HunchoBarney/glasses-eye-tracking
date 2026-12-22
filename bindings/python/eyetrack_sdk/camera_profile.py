@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 from .native import Orientation
 
 _SIZE_LIMIT = 64 * 1024
-_ROLES = frozenset(("right_eye", "left_eye", "world"))
-_EYES = frozenset(("right_eye", "left_eye"))
+EYE_ROLES = ("right_eye", "left_eye")
+_ROLES = frozenset((*EYE_ROLES, "world"))
 _DEVICE_ID_CAPACITY = 1024  # ET_CAMERA_ID_CAPACITY, which includes the ending zero.
 
 
@@ -29,26 +29,6 @@ class CameraConfig:
     orientation: Orientation
     platform: str = "windows"
     intrinsics: CameraIntrinsics | None = None
-
-
-def orient_intrinsics(intrinsics: CameraIntrinsics | None, width: int, height: int,
-                      orientation: Orientation) -> CameraIntrinsics | None:
-    """The intrinsics of a width x height image after it has been turned."""
-    if intrinsics is None:
-        return None
-    orientation = Orientation(orientation)
-    if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
-        raise ValueError("Intrinsic orientation requires positive source dimensions")
-    fx, fy, cx, cy = astuple(intrinsics)
-    right, bottom = width - 1 - cx, height - 1 - cy
-    return CameraIntrinsics(*{
-        Orientation.IDENTITY: (fx, fy, cx, cy),
-        Orientation.ROTATE_90_CW: (fy, fx, bottom, cx),
-        Orientation.ROTATE_180: (fx, fy, right, bottom),
-        Orientation.ROTATE_270_CW: (fy, fx, cy, right),
-        Orientation.MIRROR_HORIZONTAL: (fx, fy, right, cy),
-        Orientation.MIRROR_VERTICAL: (fx, fy, cx, bottom),
-    }[orientation])
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -140,6 +120,6 @@ def load_camera_profile(path: str | Path) -> tuple[CameraConfig, ...]:
                   for camera in cameras}
     if len(identities) != len(cameras):
         raise ValueError("Camera device identities must be nonempty and unique")
-    if not _EYES <= roles:
+    if not roles.issuperset(EYE_ROLES):
         raise ValueError("Both eye camera roles are required")
     return cameras

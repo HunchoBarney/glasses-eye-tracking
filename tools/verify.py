@@ -1,4 +1,8 @@
-"""Build the C++ library, run every test, then build a small program against the installed package."""
+"""Build the C++ library, run every test, then build a small program against the installed package.
+
+With --memory-check, build the library and its C++ and C tests with AddressSanitizer
+instead, and run only those. A test that touches memory it must not then fails.
+"""
 from __future__ import annotations
 
 import argparse
@@ -17,23 +21,27 @@ class BuildPlan:
     preset: str
     generator: tuple[str, ...]
     configuration: str
+    memory_check: bool = False
 
 
-def build_plan(system: str, configuration: str, compiler: str = "auto") -> BuildPlan:
+def build_plan(system: str, configuration: str, compiler: str = "auto", memory_check: bool = False) -> BuildPlan:
     if configuration not in ("Debug", "Release"):
         raise ValueError("Unsupported build configuration")
     if compiler not in ("auto", "msvc", "clangcl"):
         raise ValueError("Unsupported compiler selection")
+    if memory_check and (configuration != "Release" or compiler == "clangcl"):
+        raise ValueError("The memory check needs a Release build with the default compiler")
     if system == "Windows":
         clang = compiler == "clangcl"
         return BuildPlan(
             "windows-clangcl" if clang else "windows-msvc",
             ("-G", "Visual Studio 17 2022", "-A", "x64") + (("-T", "ClangCL") if clang else ()),
             configuration,
+            memory_check,
         )
     if system not in ("Darwin", "Linux") or compiler != "auto":
         raise ValueError("This compiler/platform combination is not supported")
-    return BuildPlan(f"posix-{configuration.lower()}", ("-G", "Unix Makefiles"), configuration)
+    return BuildPlan(f"posix-{configuration.lower()}", ("-G", "Unix Makefiles"), configuration, memory_check)
 
 
 def discover_cmake(system: str) -> Path:
@@ -60,15 +68,15 @@ def discover_cmake(system: str) -> Path:
 def check_dependencies(system: str) -> None:
     # Without Qt the interface tests skip themselves, so Windows would pass unchecked.
     modules = ("numpy", "cv2", "PySide6.QtWidgets") if system == "Windows" else ("numpy", "cv2")
-    try:
-        for module in modules:
+    for module in modules:
+        try:
             importlib.import_module(module)
-    except (ImportError, OSError) as error:
-        command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"
-                   else ".venv/bin/python -m pip install -r requirements.txt")
-        raise RuntimeError(f"{sys.executable} could not import {module}: {error}. "
-                           f"Create a Python 3.13 project venv, run {command}, "
-                           "then run verification with that venv's Python.") from error
+        except (ImportError, OSError) as error:
+            command = (r".venv\Scripts\python -m pip install -r requirements-app.txt" if system == "Windows"
+                       else ".venv/bin/python -m pip install -r requirements.txt")
+            raise RuntimeError(f"{sys.executable} could not import {module}: {error}. "
+                               f"Create a Python 3.13 project venv, run {command}, "
+                               "then run verification with that venv's Python.") from error
 
 
 def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
@@ -79,13 +87,19 @@ def verify(root: Path, plan: BuildPlan, cmake: Path, system: str) -> None:
     def run(executable: Path, *arguments: str) -> None:
         subprocess.run([str(executable), *arguments], cwd=root, check=True)
 
+    def build_and_test(build: Path, *settings: str) -> None:
+        run(cmake, "--preset", plan.preset, "-B", str(build), *settings)
+        run(cmake, "--build", str(build), "--config", plan.configuration, "--parallel")
+        run(ctest, "--test-dir", str(build), "-C", plan.configuration,
+            "--output-on-failure", "--no-tests=error")
+
     build = root / ".build" / plan.preset
+    if plan.memory_check:
+        build_and_test(build.with_name(f"{plan.preset}-memory-check"), "-DEYETRACK_MEMORY_CHECK=ON")
+        return
     stage = build / f"stage-{plan.configuration}"
     consumer = build / f"consumer-{plan.configuration}"
-    run(cmake, "--preset", plan.preset, f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}")
-    run(cmake, "--build", str(build), "--config", plan.configuration, "--parallel")
-    run(ctest, "--test-dir", str(build), "-C", plan.configuration,
-        "--output-on-failure", "--no-tests=error")
+    build_and_test(build, f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}")
     run(cmake, "--install", str(build), "--config", plan.configuration, "--prefix", str(stage))
     run(cmake, "-S", str(root / "tests/package_consumer"), "-B", str(consumer),
         *plan.generator, f"-Deyetrack_DIR={(stage / 'lib/cmake/eyetrack').as_posix()}",
@@ -99,11 +113,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("Debug", "Release"), default="Release")
     parser.add_argument("--compiler", choices=("auto", "msvc", "clangcl"), default="auto")
+    parser.add_argument("--memory-check", action="store_true",
+                        help="run only the C++ and C tests, stopping at the first memory error")
     args = parser.parse_args()
     system = platform.system()
     try:
-        plan = build_plan(system, args.configuration, args.compiler)
-        check_dependencies(system)
+        plan = build_plan(system, args.configuration, args.compiler, args.memory_check)
+        if not plan.memory_check:
+            check_dependencies(system)
         cmake = discover_cmake(system)
         print(f"Verification host: {system} {platform.machine()}, Python {platform.python_version()}", flush=True)
         verify(Path(__file__).resolve().parents[1], plan, cmake, system)

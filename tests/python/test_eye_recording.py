@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
-from eyetrack_sdk.capture import CapturedFrame, CaptureApi
+from eyetrack_sdk.capture import CaptureApi, CapturedFrame
 from eyetrack_sdk.feature_log import read_feature_log
 from eyetrack_sdk.samples import FrameMetadata, SourceKind
 
@@ -312,9 +312,10 @@ class LabelTests(Base):
         finally:
             with contextlib.suppress(Exception):
                 app.root.destroy()
-        self.assertEqual(labeller.LabelStore(out).labels[storage.load_manifest(out)["frames"][1]["file"]]["status"], "none")
+        second = storage.load_manifest(out)["frames"][1]["file"]
+        self.assertEqual(labeller.LabelStore(out).labels[second]["status"], "none")
         store = labeller.LabelStore(out)
-        del store.labels[storage.load_manifest(out)["frames"][1]["file"]]
+        del store.labels[second]
         store.save()
         resumed = labeller.LabelApp(out, zoom=1)
         resumed.root.withdraw()
@@ -331,7 +332,7 @@ def write_recording(out, items):
     frames = []
     for index, (image, role) in enumerate(items):
         relative = f"frames/{role}_{index:08d}.png"
-        ok, png = cv2.imencode(".png", image)
+        _, png = cv2.imencode(".png", image)
         (out / relative).write_bytes(png.tobytes())
         frames.append({"file": relative, "role": role, "sequence": index, "t_ns": 1000 + index,
                        "clock_id": 1, "domain": "HOST_MONOTONIC"})
@@ -441,7 +442,7 @@ class BenchAndDeleteTests(Base):
         without_tk = ("import runpy, sys; sys.modules['tkinter'] = None; "
                       "runpy.run_path(sys.argv.pop(1), run_name='__main__')")
         result = subprocess.run([sys.executable, "-c", without_tk, str(TOOL), "delete", str(recording), "--yes"],
-                                text=True, capture_output=True)
+                                text=True, capture_output=True, check=False)
         self.assertFalse(recording.exists(), result.stderr)
 
 

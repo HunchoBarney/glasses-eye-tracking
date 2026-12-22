@@ -5,16 +5,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 from eyetrack_sdk import (
-    CameraIntrinsics, Feature, Orientation, PixelFormat, Sdk, SdkError, Status,
-    load_camera_profile, orient_intrinsics,
+    CameraIntrinsics,
+    Feature,
+    Orientation,
+    PixelFormat,
+    Sdk,
+    Status,
+    load_camera_profile,
 )
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.capture import CameraInfo
+from eyetrack_sdk.native import ImageView
 
 
 class NativeBindingTests(unittest.TestCase):
@@ -67,76 +72,14 @@ class NativeBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ABI"):
                 Sdk(self.library)
 
-    def test_all_orientations_against_known_rasters(self):
-        source = bytes([1, 2, 3, 4, 5, 6])
-        expected = [
-            [1, 2, 3, 4, 5, 6], [4, 1, 5, 2, 6, 3],
-            [6, 5, 4, 3, 2, 1], [3, 6, 2, 5, 1, 4],
-            [3, 2, 1, 6, 5, 4], [4, 5, 6, 1, 2, 3],
-        ]
-        for orientation in Orientation:
-            with self.subTest(orientation=orientation):
-                result = self.sdk.orient_image(source, 3, 2, PixelFormat.GRAY8, orientation)
-                self.assertEqual(result.data, bytes(expected[orientation]))
-                self.assertEqual((result.width, result.height),
-                                 (2, 3) if orientation in (1, 3) else (3, 2))
-                self.assertEqual(result.orientation, orientation)
-                self.assertEqual((result.source_width, result.source_height), (3, 2))
-        self.assertEqual(source, bytes([1, 2, 3, 4, 5, 6]))
-
-    def test_rgb_pixels_not_individual_channel_reversal(self):
-        result = self.sdk.orient_image(
-            bytes([1, 2, 3, 10, 20, 30]), 2, 1, PixelFormat.RGB24, Orientation.ROTATE_180
-        )
-        self.assertEqual(result.data, bytes([10, 20, 30, 1, 2, 3]))
-
-    def test_stride_without_final_padding(self):
-        result = self.sdk.orient_image(
-            bytes([1, 2, 3, 99, 99, 4, 5, 6]), 3, 2,
-            PixelFormat.GRAY8, Orientation.ROTATE_180, row_stride=5
-        )
-        self.assertEqual(result.data, bytes([6, 5, 4, 3, 2, 1]))
-        self.assertEqual(result.row_stride, 3)
-
-    def test_mutable_raw_input_preserved(self):
-        source = bytearray([1, 2, 3, 4])
-        self.sdk.orient_image(source, 2, 2, PixelFormat.GRAY8, Orientation.ROTATE_180)
-        self.assertEqual(source, bytearray([1, 2, 3, 4]))
-
-    def test_point_conventions_and_inverse(self):
-        self.assertEqual(self.sdk.map_point(640, 480, Orientation.ROTATE_180, 0, 0), (639, 479))
-        mapped = self.sdk.map_point(640, 480, Orientation.ROTATE_90_CW, 1.25, 2.5)
-        self.assertEqual(mapped, (476.5, 1.25))
-        self.assertEqual(self.sdk.map_point(
-            640, 480, Orientation.ROTATE_90_CW, *mapped, inverse=True
-        ), (1.25, 2.5))
-
-    def test_off_image_points_are_not_clamped(self):
-        self.assertEqual(self.sdk.map_point(3, 2, Orientation.ROTATE_180, -2, 4), (4, -3))
-
     def test_invalid_values_do_not_wrap(self):
         for width in (0, -1, 0x100000000, True):
             with self.subTest(width=width), self.assertRaises(ValueError):
                 self.sdk.dimensions(width, 2, Orientation.IDENTITY)
-        with self.assertRaises(SdkError):
-            self.sdk.map_point(3, 2, Orientation.IDENTITY, math.nan, 0)
-        with self.assertRaises(ValueError):
-            self.sdk.orient_image(b"\0", 0xFFFFFFFF, 2, PixelFormat.GRAY8, Orientation.IDENTITY)
 
     def test_noncontiguous_buffer_rejected(self):
         with self.assertRaises(ValueError):
-            self.sdk.orient_image(
-                memoryview(b"abcdef")[::2], 3, 1, PixelFormat.GRAY8, Orientation.IDENTITY
-            )
-
-    def test_parallel_stateless_calls(self):
-        def transform(_):
-            return self.sdk.orient_image(
-                b"\x01\x02\x03\x04", 2, 2, PixelFormat.GRAY8, Orientation.ROTATE_180
-            ).data
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            self.assertEqual(list(executor.map(transform, range(100))),
-                             [b"\x04\x03\x02\x01"] * 100)
+            ImageView.from_pixels(memoryview(b"abcdef")[::2], 3, 1, 3, PixelFormat.GRAY8)
 
     def test_diagnostic_cli_does_not_open_cameras(self):
         result = subprocess.run(
@@ -258,15 +201,6 @@ class CameraProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.load(document)
 
-    def test_intrinsics_follow_presentation_orientation(self):
-        intrinsics = CameraIntrinsics(500.0, 510.0, 320.0, 240.0)
-        self.assertEqual(
-            orient_intrinsics(intrinsics, 640, 480, Orientation.ROTATE_180),
-            CameraIntrinsics(500.0, 510.0, 319.0, 239.0))
-        self.assertEqual(
-            orient_intrinsics(intrinsics, 640, 480, Orientation.ROTATE_90_CW),
-            CameraIntrinsics(510.0, 500.0, 239.0, 320.0))
-
     def test_bad_role_transform_and_identity_rejected(self):
         for field, value in (
             ("role", "webcam"), ("role", []), ("orientation", "automatic"),
@@ -356,6 +290,16 @@ class CameraAssignmentTests(unittest.TestCase):
         self.arrivals[self.right] = "100"
         self.settings.state_path.unlink()
         self.assertFalse(self.settings.begin_session(refresh=False)[2])
+
+    def test_unusable_camera_preferences_only_cost_the_mode_and_the_confirmation(self):
+        self.confirm()
+        self.settings.set_mode("fast")
+        for contents in ("{broken", "[]", "[" * 20_000, '{"version": 2, "eye_mode": "fast"}', " " * 65537):
+            self.settings.state_path.write_text(contents, encoding="utf-8")
+            with self.subTest(contents=contents[:20]):
+                reopened = self.make_settings()
+                self.assertEqual(reopened.eye_mode, "detail")
+                self.assertFalse(reopened.begin_session()[2])
 
     def test_swap_persists_sources_keeps_mounted_rotations_and_moves_sensor_intrinsics(self):
         self.confirm()

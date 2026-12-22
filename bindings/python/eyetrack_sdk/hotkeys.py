@@ -6,7 +6,10 @@ bookkeeping and registry logic run in tests on any platform.
 from __future__ import annotations
 
 import ctypes as ct
+import re
 import sys
+from pathlib import Path
+from typing import Any
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 WM_HOTKEY = 0x0312
@@ -22,7 +25,7 @@ DEFAULT_SHORTCUTS = {
 }
 
 
-def parse_shortcut(text):
+def parse_shortcut(text: str) -> tuple[int, int]:
     """'Ctrl+Alt+J' -> (modifiers, virtual key). A shortcut needs at least one
     of Ctrl/Alt/Win and exactly one ordinary key."""
     parts = [part.strip().casefold() for part in str(text).split("+")]
@@ -44,7 +47,7 @@ def parse_shortcut(text):
 
 
 class _User32:
-    def __init__(self):
+    def __init__(self) -> None:
         from ctypes import wintypes as wt
         self.dll = ct.WinDLL("user32", use_last_error=True)
         self.dll.RegisterHotKey.argtypes = [wt.HWND, ct.c_int, wt.UINT, wt.UINT]
@@ -52,10 +55,10 @@ class _User32:
         self.dll.UnregisterHotKey.argtypes = [wt.HWND, ct.c_int]
         self.dll.UnregisterHotKey.restype = wt.BOOL
 
-    def register(self, hwnd, identifier, modifiers, key):
+    def register(self, hwnd: int, identifier: int, modifiers: int, key: int) -> bool:
         return bool(self.dll.RegisterHotKey(hwnd, identifier, modifiers, key))
 
-    def unregister(self, hwnd, identifier):
+    def unregister(self, hwnd: int, identifier: int) -> bool:
         return bool(self.dll.UnregisterHotKey(hwnd, identifier))
 
 
@@ -65,13 +68,14 @@ class GlobalHotkeys:
     fatal: the rest still work."""
     FIRST_ID = 0x4710
 
-    def __init__(self, user32=None):
+    def __init__(self, user32: _User32 | None = None) -> None:
         self.user32 = user32 or (_User32() if sys.platform == "win32" else None)
-        self.hwnd = None
-        self.registered = {}
-        self.failed = {}
+        self.hwnd: int | None = None
+        self.registered: dict[int, str] = {}
+        self.failed: dict[str, str] = {}
+        """Why a shortcut does not work, by action."""
 
-    def register(self, hwnd, shortcuts):
+    def register(self, hwnd: int, shortcuts: dict[str, str]) -> dict[str, str]:
         self.unregister_all()
         self.hwnd = hwnd
         for number, (action, text) in enumerate(shortcuts.items()):
@@ -87,14 +91,14 @@ class GlobalHotkeys:
             self.registered[identifier] = action
         return dict(self.failed)
 
-    def unregister_all(self):
+    def unregister_all(self) -> None:
         for identifier in list(self.registered):
-            if self.user32 is not None:
+            if self.user32 is not None and self.hwnd is not None:
                 self.user32.unregister(self.hwnd, identifier)
         self.registered.clear()
         self.failed.clear()
 
-    def action(self, message, identifier):
+    def action(self, message: int, identifier: int) -> str | None:
         return self.registered.get(identifier) if message == WM_HOTKEY else None
 
 
@@ -102,28 +106,37 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "EyeTrack"
 
 
+def command_works(command: str | None) -> bool:
+    """Whether the files a saved start command names are still there, so Windows can run it.
+    Only quoted full paths are checked, which is how EyeTrack writes them."""
+    if not command:
+        return False
+    return all(path.exists() for path in map(Path, re.findall(r'"([^"]+)"', command)) if path.is_absolute())
+
+
 class StartWithWindows:
     """One value under HKCU Run; nothing machine-wide, no admin rights."""
 
-    def __init__(self, registry=None):
+    def __init__(self, registry: Any = None) -> None:
         if registry is None and sys.platform == "win32":
             import winreg as registry
         self.registry = registry
 
     @property
-    def available(self):
+    def available(self) -> bool:
         return self.registry is not None
 
-    def command(self):
+    def command(self) -> str | None:
         if not self.available:
             return None
         try:
             with self.registry.OpenKey(self.registry.HKEY_CURRENT_USER, RUN_KEY) as key:
-                return self.registry.QueryValueEx(key, RUN_VALUE)[0]
+                value = self.registry.QueryValueEx(key, RUN_VALUE)[0]
         except OSError:
             return None
+        return value if isinstance(value, str) else None
 
-    def set(self, enabled, command=None):
+    def set(self, enabled: bool, command: str | None = None) -> None:
         if not self.available:
             raise OSError("Start with Windows is only available on Windows")
         with self.registry.CreateKeyEx(self.registry.HKEY_CURRENT_USER, RUN_KEY, 0,

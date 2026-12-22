@@ -12,16 +12,17 @@ from collections import defaultdict
 from itertools import groupby, islice, pairwise
 from operator import itemgetter
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
 
-from eyetrack_sdk.feature_log import read_feature_log, replay_observations, summarize  # noqa: E402
+from eyetrack_sdk.feature_log import read_feature_log, replay_observations, summarize
 
 NS_PER_MS = 1_000_000
 NS_PER_SECOND = 1_000_000_000
 
 
-def gaps_without_pupil(rows: list[dict]) -> tuple[list[int], list[float]]:
+def gaps_without_pupil(rows: list[dict[str, Any]]) -> tuple[list[int], list[float]]:
     """One eye's gaps in time order: the length of each in frames, and how long the pupil took to come back.
 
     A gap that opens or ends the log has a length but no recovery time.

@@ -18,23 +18,24 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import cv2
-import numpy as np
-from numpy.typing import NDArray
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-from bench import every_candidate, median_and_p95  # noqa: E402
-from eyetrack_sdk import PixelFormat  # noqa: E402
-from eyetrack_sdk.pure_detector import PureDetector  # noqa: E402
+from bench import every_candidate, median_and_p95
+from eyetrack_sdk import PixelFormat
+from eyetrack_sdk.pure_detector import PureDetector
+
+if TYPE_CHECKING:
+    from cv2.typing import MatLike
 
 CORRECT_PX, FAR_PX = 5, 15
 
 
-def frames(root: Path, every: int) -> Iterator[tuple[str, int, NDArray[np.uint8], tuple[float, ...]]]:
+def frames(root: Path, every: int) -> Iterator[tuple[str, int, MatLike, tuple[float, ...]]]:
     """(video, frame number, image, labelled pupil centre)"""
     for video in sorted(root.glob("*/*.avi"), key=lambda path: (int(path.parent.name), int(path.stem))):
         lines = video.with_suffix(".txt").read_text().splitlines()

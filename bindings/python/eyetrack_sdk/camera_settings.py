@@ -6,24 +6,28 @@ infer left/right from enumeration order, friendly names, or the remaining ID.
 from __future__ import annotations
 
 import ctypes as ct
-from dataclasses import asdict, replace
-from functools import cache
 import hashlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, replace
+from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from . import load_camera_profile
+from .camera_profile import EYE_ROLES, CameraConfig, load_camera_profile
 from .errors import FaultCode, FaultError
 
-EYE_ROLES = ("right_eye", "left_eye")
+if TYPE_CHECKING:
+    from .capture import CameraInfo
+
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
 
 
-def excluded(camera):
+def excluded(camera: CameraInfo) -> bool:
     text = f"{camera.name} {camera.device_id}".casefold()
     return "obsbot" in text or "vid_3564&pid_fef8" in text
 
@@ -33,7 +37,7 @@ class _PropertyKey(ct.Structure):
 
 
 @cache
-def _device_api():
+def _device_api() -> ct.CDLL:
     api = ct.WinDLL("cfgmgr32")
     api.CM_Locate_DevNodeW.argtypes = [ct.POINTER(ct.c_uint32), ct.c_wchar_p, ct.c_uint32]
     api.CM_Locate_DevNodeW.restype = ct.c_uint32
@@ -45,7 +49,7 @@ def _device_api():
     return api
 
 
-def connection_stamp(config):
+def connection_stamp(config: CameraConfig) -> str | None:
     """Windows PnP arrival FILETIME, including replug at the very same port.
 
     No registry writes, capture, or subprocess. Unknown identity is never
@@ -71,7 +75,7 @@ def connection_stamp(config):
         return None
 
 
-def write_json(path, document):
+def write_json(path: Path, document: dict[str, Any]) -> None:
     """Replace a file in one step, so a failed write leaves the old one whole."""
     temporary = None
     try:
@@ -89,15 +93,15 @@ def write_json(path, document):
             temporary.unlink(missing_ok=True)
 
 
-def _identity(device_id, platform):
+def _identity(device_id: str, platform: str) -> str:
     return device_id.casefold() if platform == "windows" else device_id
 
 
-def device_key(device_id, platform):
+def device_key(device_id: str, platform: str) -> str:
     return hashlib.sha256(_identity(device_id, platform).encode()).hexdigest()[:24]
 
 
-def _profile_key(profile):
+def _profile_key(profile: tuple[CameraConfig, ...]) -> str:
     return hashlib.sha256(json.dumps(
         [asdict(config) for config in profile], sort_keys=True).encode()).hexdigest()
 
@@ -105,34 +109,35 @@ def _profile_key(profile):
 class CameraSettings:
     """Desktop-owned preferences; raw device IDs never need to enter UI reports."""
 
-    def __init__(self, path, enumerate_cameras, *, eye_mode=None, read_connection=connection_stamp):
+    def __init__(self, path: str | Path, enumerate_cameras: Callable[[], Iterable[CameraInfo]], *,
+                 eye_mode: str | None = None, read_connection: Callable[[CameraConfig], str | None] = connection_stamp):
         self.path = Path(path).resolve()
         self.state_path = self.path.with_name(self.path.stem + ".settings.json")
         self.enumerate_cameras, self.read_connection = enumerate_cameras, read_connection
         self.profile = load_camera_profile(self.path)
-        self.available = ()
+        self.available: tuple[CameraInfo, ...] = ()
         self.saved = self._load_state()
         self.eye_mode = eye_mode or self.saved.get("eye_mode", "detail")
         if self.eye_mode not in ("detail", "fast"):
             self.eye_mode = "detail"
 
-    def _load_state(self):
+    def _load_state(self) -> dict[str, Any]:
         try:
             with self.state_path.open("rb") as source:
                 payload = source.read(65537)
             saved = json.loads(payload) if len(payload) <= 65536 else {}
             return saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {}
 
-    def connections(self, profile):
+    def connections(self, profile: tuple[CameraConfig, ...]) -> dict[str, str | None]:
         return {config.role: self.read_connection(config)
                 for config in profile if config.role in EYE_ROLES}
 
-    def refresh(self):
+    def refresh(self) -> None:
         self.available = tuple(camera for camera in self.enumerate_cameras() if not excluded(camera))
 
-    def check_eye_pair(self):
+    def check_eye_pair(self) -> None:
         """Run in the capture worker before opening either saved device."""
         self.refresh()
         for config in self.profile:
@@ -143,7 +148,7 @@ class CameraSettings:
                 raise FaultError(FaultCode.CAMERA_MISSING,
                                  "Eye cameras could not open. The saved pair was not found.")
 
-    def begin_session(self, *, refresh=True):
+    def begin_session(self, *, refresh: bool = True) -> tuple[tuple[CameraConfig, ...], dict[str, str | None], bool]:
         # Reconnect must read saved changes, not a profile captured by an old lambda.
         self.profile = load_camera_profile(self.path)
         self.saved = self._load_state()
@@ -158,28 +163,28 @@ class CameraSettings:
         })
         return self.profile, connections, bool(confirmed)
 
-    def _save(self, **changes):
+    def _save(self, **changes: object) -> None:
         document = {**self.saved, "version": 1, "eye_mode": self.eye_mode, **changes}
         write_json(self.state_path, document)
         self.saved = document
 
-    def forget_confirmation(self):
+    def forget_confirmation(self) -> None:
         """The wearer must match the pictures again before these cameras are trusted."""
         self._save(confirmation=None)
 
-    def confirm(self, profile, connections):
+    def confirm(self, profile: tuple[CameraConfig, ...], connections: dict[str, str | None] | None) -> None:
         if (profile != self.profile or load_camera_profile(self.path) != profile or
                 self.connections(profile) != connections):
             raise ValueError("The camera connections changed. Reconnect before confirming the eye sides.")
         self._save(confirmation={"profile": _profile_key(profile), "connections": connections})
 
-    def set_mode(self, mode):
+    def set_mode(self, mode: str) -> None:
         if mode not in ("detail", "fast"):
             raise ValueError("Choose wide view or fast eye capture.")
         self._save(eye_mode=mode)
         self.eye_mode = mode
 
-    def _matches_family(self, config, camera):
+    def _matches_family(self, config: CameraConfig, camera: CameraInfo) -> bool:
         # Explicit selection is restricted to the configured USB hardware family.
         # In particular, an unrelated webcam is never substituted for a rig camera.
         if config.platform != "windows":
@@ -189,7 +194,7 @@ class CameraSettings:
         return any(family == _identity(item.device_instance_id, "windows").split("\\")[:2]
                    for item in allowed if item.role in EYE_ROLES or item.role == config.role)
 
-    def choices(self):
+    def choices(self) -> dict[str, dict[str, Any]]:
         result = {}
         for config in self.profile:
             current = device_key(config.device_instance_id, config.platform)
@@ -205,7 +210,7 @@ class CameraSettings:
             result[config.role] = {"selected": current, "options": options}
         return result
 
-    def assign(self, bindings):
+    def assign(self, bindings: dict[str, str]) -> None:
         if (not isinstance(bindings, dict) or
                 set(bindings) != {config.role for config in self.profile} or
                 not all(isinstance(key, str) for key in bindings.values())):
@@ -237,20 +242,20 @@ class CameraSettings:
             # the physical camera. New, unmeasured devices have no intrinsics.
             result.append(replace(config, device_instance_id=device_id,
                                   intrinsics=previous.intrinsics if previous else None))
-        document = {"schema_version": 3, "platform": result[0].platform, "cameras": []}
+        cameras = []
         for config in result:
-            camera = {"role": config.role, "device_instance_id": config.device_instance_id,
-                      "orientation": config.orientation.name.lower()}
+            camera: dict[str, Any] = {"role": config.role, "device_instance_id": config.device_instance_id,
+                                      "orientation": config.orientation.name.lower()}
             if config.intrinsics is not None:
                 camera["intrinsics"] = asdict(config.intrinsics)
-            document["cameras"].append(camera)
+            cameras.append(camera)
         # Clear confirmation first, including when explicitly reapplying the same
         # IDs. If either atomic write fails, the next session remains unconfirmed.
         self.forget_confirmation()
-        write_json(self.path, document)
+        write_json(self.path, {"schema_version": 3, "platform": result[0].platform, "cameras": cameras})
         self.profile = tuple(result)
 
-    def swap_eyes(self):
+    def swap_eyes(self) -> None:
         bindings = {role: choice["selected"] for role, choice in self.choices().items()}
         bindings["right_eye"], bindings["left_eye"] = bindings["left_eye"], bindings["right_eye"]
         self.assign(bindings)

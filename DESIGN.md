@@ -51,7 +51,7 @@ Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.
 
 Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
-The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
+The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. Windows sometimes gives a screen another name, for example after a restart or a new cable. The fit is still used then, but only if every screen has the same place and size and is known to be the same monitor model. If Windows cannot say which model it is, EyeTrack asks for a new fit, because the same number of pixels on a larger monitor would put the dot in the wrong place. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
 
 ## The dot
 
@@ -105,6 +105,40 @@ Unexpected errors also go to a small log on this PC, `errors.log`. It holds no p
 ## Look and wording
 
 The app follows the look of the Nothing Headphone (1) page in Nothing's own app: black or off-white surfaces, stacked rounded groups, one red signal colour and a dot-matrix wordmark. Dark is the default; Light and System are in General. All drawings are original. Colour is never the only sign of a problem, and every message says what to do next.
+
+## Who does what in the engine
+
+The engine is the part of the Python package without windows. Each part has one job:
+
+| Part | Job |
+|---|---|
+| `TrackingRuntime` | Runs the threads: one reads each eye camera, one turns pupils into gaze |
+| `CalibrationSession` | Guides one screen fit from the first dot to live gaze |
+| `Hold` | The pictures collected on one dot, and whether they are good enough |
+| `LiveGaze` | One gaze point from each new pair of pupils, or the reason there is none |
+| `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
+| `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
+| `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
+| `AppController` | The one object the windows talk to. It passes each request to the right part |
+
+One lock guards everything the threads share. [shared_tracking.py](bindings/python/eyetrack_sdk/shared_tracking.py) lists what that is and who may change it. Nothing may wait for a disk, a camera or a window while holding it, because the eyes would not be followed meanwhile.
+
+## Who does what in the tray app
+
+The tray app is everything in `shell/`, plus the steps of setup and the words of the tray. The windows read what `AppController` publishes, which [app_state.py](bindings/python/eyetrack_sdk/app_state.py) describes.
+
+| Part | Job |
+|---|---|
+| `TrayApp` | Puts the parts together, ticks them, runs the commands and opens the windows |
+| `SetupFlow` | Decides which step of setup comes next. It knows no windows |
+| `SetupHost` | What setup may ask of the app: cameras, eye sides, pictures and the dots |
+| `SetupWindow`, `SettingsWindow` | Turn the pages. Each page is a class of its own |
+| `tray_status` | Turns the situation into one message and at most one fix |
+| `Wearers` | Who is selected, and the person being added until their fit passes |
+| `Cameras`, `CameraMode` | The saved pair and its sessions, and the way back to the mode a fit was made in |
+| `Preferences`, `Shortcuts` | Put a changed setting to work at once |
+| `ScreenFit` (in `shell/`), `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
+| `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
 
 ## What is not proven
 

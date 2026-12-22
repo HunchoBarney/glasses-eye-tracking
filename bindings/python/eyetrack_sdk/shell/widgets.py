@@ -3,26 +3,39 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, Signal, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSignalBlocker, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from . import theme
 
-_ICONS = {
-    "eye": ["M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],
+if TYPE_CHECKING:
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QKeyEvent, QMouseEvent, QPaintEvent
+
+_ICONS: dict[str, list[str | tuple[str, float, float, float]]] = {
+    "eye": [
+        "M1.5 8 C3.5 4 6 3 8 3 C10 3 12.5 4 14.5 8 C12.5 12 10 13 8 13 C6 13 3.5 12 1.5 8 Z", ("circle", 8, 8, 2.3)],
     "orbit": [("circle", 8, 8, 6.3), ("circle", 8, 8, 2.4)],
     "sliders": ["M2 5 H4 M8 5 H14 M2 11 H8 M12 11 H14", ("circle", 6, 5, 2), ("circle", 10, 11, 2)],
     "target": [("circle", 8, 8, 4.5), "M8 1.5 V4 M8 12 V14.5 M1.5 8 H4 M12 8 H14.5"],
-    "glasses": [("circle", 4.3, 9.5, 2.8), ("circle", 11.7, 9.5, 2.8), "M7.1 9.3 C7.7 8.7 8.3 8.7 8.9 9.3 M1.5 9 L2.5 5.5 M14.5 9 L13.5 5.5"],
+    "glasses": [
+        ("circle", 4.3, 9.5, 2.8), ("circle", 11.7, 9.5, 2.8),
+        "M7.1 9.3 C7.7 8.7 8.3 8.7 8.9 9.3 M1.5 9 L2.5 5.5 M14.5 9 L13.5 5.5"],
     "pause": ["M5.5 3.5 V12.5 M10.5 3.5 V12.5"],
     "play": ["M5 3.5 L12.5 8 L5 12.5 Z"],
     "person": [("circle", 8, 5.5, 2.8), "M2.5 14 C3 10.8 5.2 9.5 8 9.5 C10.8 9.5 13 10.8 13.5 14"],
-    "gear": [("circle", 8, 8, 2.2), "M8 1.5 V3.3 M8 12.7 V14.5 M1.5 8 H3.3 M12.7 8 H14.5 M3.4 3.4 L4.7 4.7 M11.3 11.3 L12.6 12.6 M3.4 12.6 L4.7 11.3 M11.3 4.7 L12.6 3.4", ("circle", 8, 8, 4.7)],
-    "power": ["M8 1.8 V7.5", "M4.6 3.9 C2.6 5.3 2.2 8.2 3.5 10.3 C4.8 12.4 7.6 13.3 9.9 12.4 C12.2 11.5 13.6 9 13 6.6 C12.7 5.5 12.1 4.6 11.4 3.9"],
+    "gear": [
+        ("circle", 8, 8, 2.2), "M8 1.5 V3.3 M8 12.7 V14.5 M1.5 8 H3.3 M12.7 8 H14.5",
+        "M3.4 3.4 L4.7 4.7 M11.3 11.3 L12.6 12.6 M3.4 12.6 L4.7 11.3 M11.3 4.7 L12.6 3.4", ("circle", 8, 8, 4.7)],
+    "power": [
+        "M8 1.8 V7.5",
+        ("M4.6 3.9 C2.6 5.3 2.2 8.2 3.5 10.3 C4.8 12.4 7.6 13.3 9.9 12.4 "
+         "C12.2 11.5 13.6 9 13 6.6 C12.7 5.5 12.1 4.6 11.4 3.9")],
     "chevron": ["M6 3.5 L10.5 8 L6 12.5"],
     "chevron_down": ["M3.5 6 L8 10.5 L12.5 6"],
     "check": ["M3 8.5 L6.5 12 L13 4.5"],
@@ -45,12 +58,12 @@ _ICONS = {
 
 
 @lru_cache(maxsize=128)
-def vector_path(spec):
+def vector_path(spec: str) -> QPainterPath:
     path = QPainterPath()
     tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", spec)
     index, command, start = 0, None, QPointF()
 
-    def number():
+    def number() -> float:
         nonlocal index
         index += 1
         return float(tokens[index - 1])
@@ -101,7 +114,7 @@ def vector_path(spec):
     return path
 
 
-def _arc_centre(p0, p1, r, large, sweep):
+def _arc_centre(p0: QPointF, p1: QPointF, r: float, large: float, sweep: float) -> QPointF:
     mx, my = (p0.x() + p1.x()) / 2, (p0.y() + p1.y()) / 2
     dx, dy = p1.x() - p0.x(), p1.y() - p0.y()
     distance = math.hypot(dx, dy) or 1e-6
@@ -111,7 +124,7 @@ def _arc_centre(p0, p1, r, large, sweep):
     return QPointF(mx + sign * h * ux, my + sign * h * uy)
 
 
-def draw_icon(painter, name, rect, color, stroke=1.5):
+def draw_icon(painter: QPainter, name: str, rect: QRectF, color: str | QColor, stroke: float = 1.5) -> None:
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.translate(rect.x(), rect.y())
@@ -131,7 +144,7 @@ def draw_icon(painter, name, rect, color, stroke=1.5):
     painter.restore()
 
 
-def icon(name, color=None, size=16):
+def icon(name: str, color: str | None = None, size: int = 16) -> QIcon:
     pixmap = QPixmap(size * 2, size * 2)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -142,19 +155,19 @@ def icon(name, color=None, size=16):
 
 
 class Icon(QWidget):
-    def __init__(self, name, size=16, color=None, parent=None):
-        super().__init__(parent)
+    def __init__(self, name: str, size: int = 16, color: str | None = None) -> None:
+        super().__init__()
         self.name, self.color = name, color
         self.setFixedSize(size, size)
 
-    def set(self, name=None, color=None):
+    def set(self, name: str | None = None, color: str | None = None) -> None:
         if (name or self.name, color) == (self.name, self.color):
             return
         self.name = name or self.name
         self.color = color
         self.update()
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         painter = QPainter(self)
         draw_icon(painter, self.name, QRectF(self.rect()), theme.current().color(self.color or "muted"), 1.35)
 
@@ -173,7 +186,7 @@ _DOTS = {
 }
 
 
-def matrix(painter, text, centre, pitch, ink):
+def matrix(painter: QPainter, text: str, centre: QPointF, pitch: float, ink: str) -> None:
     glyphs = [_DOTS[letter] for letter in text]
     widths = [max(rows).bit_length() for rows in glyphs]
     x = centre.x() - (sum(widths) + 2 * len(text) - 3) * pitch / 2
@@ -188,7 +201,7 @@ def matrix(painter, text, centre, pitch, ink):
         x += (width + 2) * pitch
 
 
-def app_image():
+def app_image() -> QImage:
     image = QImage(128, 128, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
@@ -207,12 +220,12 @@ def app_image():
 
 
 class Wordmark(QWidget):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.setFixedSize(146, 34)
         self.setAccessibleName("EyeTrack")
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -222,8 +235,9 @@ class Wordmark(QWidget):
 
 
 class Label(QLabel):
-    def __init__(self, text="", *, size=14, weight=QFont.Weight.Normal, role=None, wrap=False,
-                 display=False, parent=None):
+    def __init__(self, text: str = "", *, size: int = 14, weight: QFont.Weight = QFont.Weight.Normal,
+                 role: str | None = None, wrap: bool = False, display: bool = False,
+                 parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setFont(theme.font(size, weight, display))
@@ -234,25 +248,25 @@ class Label(QLabel):
 
 
 class Button(QPushButton):
-    def __init__(self, text, kind, icon_name):
+    def __init__(self, text: str, kind: str | None, icon_name: str | None) -> None:
         super().__init__(text)
         self.icon_name = icon_name
         if kind:
             self.setProperty("kind", kind)
         self._refresh_icon()
 
-    def _refresh_icon(self):
+    def _refresh_icon(self) -> None:
         if self.icon_name:
             p = theme.current()
             self.setIcon(icon(self.icon_name, "#ffffff" if self.property("kind") == "accent" else p.muted))
 
-    def changeEvent(self, event):
+    def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
         if event.type() == event.Type.StyleChange:
             self._refresh_icon()
 
 
-def button(text, kind=None, icon_name=None):
+def button(text: str, kind: str | None = None, icon_name: str | None = None) -> Button:
     widget = Button(text, kind, icon_name)
     widget.setFont(theme.font(14))
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -260,8 +274,8 @@ def button(text, kind=None, icon_name=None):
 
 
 class Switch(QCheckBox):
-    def __init__(self, checked=False, label="", parent=None):
-        super().__init__(parent)
+    def __init__(self, checked: bool, label: str) -> None:
+        super().__init__()
         self.setFixedSize(50, 36)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -273,28 +287,28 @@ class Switch(QCheckBox):
         self.slide.valueChanged.connect(lambda _: self.update())
         self.toggled.connect(self._slide)
 
-    def _slide(self, value):
+    def _slide(self, value: bool) -> None:
         self.slide.stop()
         self.slide.setStartValue(15 if value else 35)
         self.slide.setEndValue(35 if value else 15)
         self.slide.start()
 
-    def setChecked(self, value):
+    def setChecked(self, value: bool) -> None:
         if self.isChecked() != bool(value):
             with QSignalBlocker(self):
                 super().setChecked(value)
             self._slide(value)
 
-    def hitButton(self, point):
+    def hitButton(self, point: QPoint) -> bool:
         return self.rect().contains(point)
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
             self.click()
         else:
             super().keyPressEvent(event)
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -305,7 +319,8 @@ class Switch(QCheckBox):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.text if checked else "#707070" if p.dark else "#868686"))
         painter.drawRoundedRect(rect, 11, 11)
-        x = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else 35 if checked else 15
+        sliding = self.slide.state() == QVariantAnimation.State.Running
+        x = self.slide.currentValue() if sliding else 35 if checked else 15
         painter.setBrush(QColor(p.bg if checked else "#ffffff"))
         radius = 9 if self.isDown() else 8
         painter.drawEllipse(QPointF(x, 18), radius, radius)
@@ -318,38 +333,39 @@ class Switch(QCheckBox):
 class Segmented(QWidget):
     changed = Signal(str)
 
-    def __init__(self, options, value, parent=None):
-        super().__init__(parent)
+    def __init__(self, options: Iterable[tuple[str, str]], value: str) -> None:
+        super().__init__()
         self.options, self.value = list(options), value
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFont(theme.font(13))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._size()
         self.setMouseTracking(True)
-        self.hover = None
+        self.hover: str | None = None
         self.slide = QVariantAnimation(self)
         self.slide.setDuration(125)
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.slide.valueChanged.connect(lambda _: self.update())
         self.set_value(value)
 
-    def _size(self):
+    def _size(self) -> None:
         metrics = self.fontMetrics()
         self.widths = [metrics.horizontalAdvance(label) + 24 for _, label in self.options]
         self.setFixedSize(sum(self.widths) + 4, 36)
 
-    def _positions(self):
+    def _positions(self) -> Iterator[tuple[str, str, QRectF]]:
         x = 2
         for (key, label), width in zip(self.options, self.widths):
             yield key, label, QRectF(x, 4, width, 28)
             x += width
 
-    def _selected(self):
+    def _selected(self) -> QRectF:
         if self.slide.state() == QVariantAnimation.State.Running:
-            return self.slide.currentValue()
+            sliding: QRectF = self.slide.currentValue()
+            return sliding
         return next(rect for key, _, rect in self._positions() if key == self.value)
 
-    def set_value(self, value):
+    def set_value(self, value: str) -> None:
         previous = self._selected()
         self.slide.stop()
         self.value = value
@@ -360,23 +376,24 @@ class Segmented(QWidget):
         self.setAccessibleName(dict(self.options)[value])
         self.update()
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() not in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-            return super().keyPressEvent(event)
+            super().keyPressEvent(event)
+            return
         keys = [key for key, _ in self.options]
         step = 1 if event.key() == Qt.Key.Key_Right else -1
         self.set_value(keys[(keys.index(self.value) + step) % len(keys)])
         self.changed.emit(self.value)
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self.hover = next((key for key, _, rect in self._positions() if rect.contains(event.position())), None)
         self.update()
 
-    def leaveEvent(self, event):
+    def leaveEvent(self, event: QEvent) -> None:
         self.hover = None
         self.update()
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
         for key, _, rect in self._positions():
@@ -386,7 +403,7 @@ class Segmented(QWidget):
                     self.changed.emit(key)
                 return
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -413,23 +430,23 @@ class Segmented(QWidget):
 class Badge(QWidget):
     """A short status label with an optional check or warning mark."""
 
-    def __init__(self, text="", color="neutral", parent=None):
-        super().__init__(parent)
+    def __init__(self, text: str, color: str) -> None:
+        super().__init__()
         self.text, self.color = text, color
         self.setFont(theme.font(13))
         self._size()
 
-    def _size(self):
+    def _size(self) -> None:
         self.setAccessibleName(self.text)
         self.setFixedSize(self.fontMetrics().horizontalAdvance(self.text) + 30, 24)
 
-    def set(self, text, color):
+    def set(self, text: str, color: str) -> None:
         if (text, color) != (self.text, self.color):
             self.text, self.color = text, color
             self._size()
             self.update()
 
-    def paintEvent(self, _event):
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
         tone = QColor(p.status(self.color))
         painter = QPainter(self)
@@ -440,38 +457,26 @@ class Badge(QWidget):
         painter.drawText(QRectF(22, 0, self.width() - 22, 24), Qt.AlignmentFlag.AlignVCenter, self.text)
 
 
-def paint_coverage(painter, centre, radius, filled, total=8, *, done_color=None, track=None):
-    p = theme.current()
-    pen = QPen(QColor(p.border), radius * 0.27)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    rect = QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
-    for index in range(total):
-        start = 90 - index * 360 / total - 5
-        pen.setColor(QColor(done_color or p.success) if filled[index] else QColor(track or p.border))
-        painter.setPen(pen)
-        painter.drawArc(rect, int(start * 16), int(-(360 / total - 10) * 16))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(done_color or p.success) if all(filled) else QColor(p.faint))
-    painter.drawEllipse(centre, radius * 0.24, radius * 0.24)
-
 
 class Kbd(QLabel):
-    def __init__(self, text, parent=None):
-        super().__init__(text, parent)
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
         self.setFont(theme.font(13))
         self.setProperty("role", "key")
 
 
-def card():
-    frame = QFrame()
-    frame.setProperty("role", "card")
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    return frame
+class Card(QFrame):
+    """A rounded box. What it holds goes in body, from top to bottom."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setProperty("role", "card")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(0)
 
 
-def setting_row(title, detail=None, control=None, first=False):
+def setting_row(title: str, detail: str | None, control: QWidget | Sequence[QWidget], first: bool = False) -> QFrame:
     row = QFrame()
     row.setProperty("role", "row")
     row.setProperty("first", "true" if first else "false")
@@ -485,16 +490,12 @@ def setting_row(title, detail=None, control=None, first=False):
     if detail:
         text.addWidget(Label(detail, size=13, role="muted", wrap=True))
     layout.addLayout(text, 1)
-    if control is not None:
-        if isinstance(control, (list, tuple)):
-            for item in control:
-                layout.addWidget(item, 0, Qt.AlignmentFlag.AlignVCenter)
-        else:
-            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignVCenter)
+    for item in [control] if isinstance(control, QWidget) else control:
+        layout.addWidget(item, 0, Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignVCenter)
     return row
 
 
-def section(title, rows, note=None):
+def section(title: str, rows: Iterable[QWidget], note: str | None = None) -> QWidget:
     box = QWidget()
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -502,25 +503,9 @@ def section(title, rows, note=None):
     layout.addWidget(Label(title, size=14))
     if note:
         layout.addWidget(Label(note, size=13, role="muted", wrap=True))
-    frame = card()
+    frame = Card()
     for index, row in enumerate(rows):
-        if isinstance(row, QFrame) and row.property("role") == "row":
-            row.setProperty("first", "true" if index == 0 else "false")
-        frame.layout().addWidget(row)
+        row.setProperty("first", "true" if index == 0 else "false")
+        frame.body.addWidget(row)
     layout.addWidget(frame)
     return box
-
-
-def clear_layout(layout):
-    while layout.count():
-        item = layout.takeAt(0)
-        if item.widget() is not None:
-            item.widget().deleteLater()
-        elif item.layout() is not None:
-            clear_layout(item.layout())
-
-
-def expanding():
-    widget = QWidget()
-    widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-    return widget

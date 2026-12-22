@@ -5,6 +5,7 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -55,7 +56,7 @@ class LabelStore:
 
     def __init__(self, folder: str | Path):
         self.path = Path(folder) / LABELS
-        self.labels: dict[str, dict] = {}
+        self.labels: dict[str, dict[str, Any]] = {}
         if self.path.is_file():
             document = json.loads(self.path.read_text(encoding="utf-8"))
             if (not isinstance(document, dict) or document.get("version") != self.VERSION
@@ -112,13 +113,17 @@ class LabelApp:
             "<Left>": lambda: self.step(-1), "<Right>": lambda: self.step(1)}
         for key, action in actions.items():
             for variant in {key, key.upper()} if len(key) == 1 else {key}:
-                self.root.bind(variant, lambda _event, action=action: action())
+                self.root.bind(variant, self._on_key(action))
         self.canvas.bind("<Button-1>", lambda event: self.click(event.x, event.y))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
 
+    @staticmethod
+    def _on_key(action: Callable[[], None]) -> Callable[[object], None]:
+        return lambda _event: action()
+
     @property
     def file(self) -> str:
-        return self.frames[self.index]["file"]
+        return str(self.frames[self.index]["file"])
 
     def _zoom_to_fit(self, width: int, height: int) -> int:
         across = int(self.root.winfo_screenwidth() * 0.9) // width

@@ -6,11 +6,19 @@ from dataclasses import replace
 from pathlib import Path
 
 from eyetrack_sdk import Orientation, load_camera_profile
-from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.camera_settings import CameraSettings
+from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.errors import FaultCode, FaultError
-from eyetrack_sdk.onboarding import (NO_EYE_CAMERAS, TOO_MANY_PAIRS, CameraPlan, FitCheck, SetupFlow,
-                                     WinkMatcher, plan_cameras, write_profile)
+from eyetrack_sdk.onboarding import (
+    NO_EYE_CAMERAS,
+    TOO_MANY_PAIRS,
+    CameraPlan,
+    FitCheck,
+    SetupFlow,
+    WinkMatcher,
+    plan_cameras,
+    write_profile,
+)
 from eyetrack_sdk.wearers import WearerStore
 
 OBSBOT = CameraInfo(r"USB\VID_3564&PID_FEF8&MI_00\7&AABBCC&0&0000", "OBSBOT Tiny 2", 1)
@@ -199,7 +207,7 @@ class FakeEnv:
         self.calls.append("confirm")
         self.confirmed = True
 
-    def start_screen_fit(self):
+    def start_screen_fit(self, scope, check):
         self.calls.append("screen")
 
     def screen_fit_state(self):
@@ -323,7 +331,7 @@ class SetupFlowTests(unittest.TestCase):
         flow = SetupFlow(self.env, mode="fit")
         self.assertEqual(flow.steps, ("fit",))
         flow = SetupFlow(self.env, mode="screen")
-        flow.skip_screen_fit()
+        flow.finish()
         self.assertTrue(flow.finished)
         self.assertEqual(self.env.calls[-1], "finish")
 

@@ -8,14 +8,20 @@ wearer saw can still be mapped back to that frame.
 """
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
 import math
 import threading
+from collections import deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from .camera_settings import EYE_ROLES
+from .camera_profile import EYE_ROLES
 from .eye_stream import MAX_INPUT_AGE_MS, is_fresh
-from .performance import preview_ppm_raw
+from .performance import preview_rgb
+
+if TYPE_CHECKING:
+    from .pupil_tracking import Roi
+    from .samples import Timestamp
+    from .shared_tracking import SharedTracking
 
 
 @dataclass(frozen=True)
@@ -29,13 +35,13 @@ class EyeView:
     view_width: int
     view_height: int
     factor: int
-    pupil: dict | None
-    roi: tuple
+    pupil: dict[str, Any] | None
+    roi: Roi
     state: str
     reason: str | None
-    received_time: object
+    received_time: Timestamp
 
-    def fresh(self, now, limit_ms=MAX_INPUT_AGE_MS):
+    def fresh(self, now: Timestamp, limit_ms: float = MAX_INPUT_AGE_MS) -> bool:
         return is_fresh(self.received_time, now, limit_ms)
 
 
@@ -45,13 +51,14 @@ class EyeViews:
     MAX_EDGE = 320
     CLICK_AGE_MS = 150  # Longer than a frame stays fresh, because the wearer clicks what they saw.
 
-    def __init__(self, runtime):
+    def __init__(self, runtime: SharedTracking):
         self.runtime = runtime
         self._locks = {role: threading.Lock() for role in EYE_ROLES}
-        self._latest = {}
-        self._geometry = {role: deque(maxlen=4) for role in EYE_ROLES}
+        self._latest: dict[str, tuple[tuple[int, int], EyeView]] = {}
+        self._geometry: dict[str, deque[tuple[tuple[int, int], int, int, Timestamp]]] = {
+            role: deque(maxlen=4) for role in EYE_ROLES}
 
-    def get(self, role):
+    def get(self, role: str) -> EyeView | None:
         if role not in EYE_ROLES:
             raise ValueError("Unknown eye camera")
         with self._locks[role]:
@@ -67,16 +74,15 @@ class EyeViews:
             if cached is not None and cached[0] == key:
                 return cached[1]
             factor = max(1, math.ceil(max(meta.width / self.MAX_EDGE, meta.height / self.MAX_EDGE)))
-            rgb, factor, view_width, view_height = preview_ppm_raw(
-                frame.data, meta.width, meta.height, frame.row_stride, meta.pixel_format,
-                orientation, factor=factor, rgb_only=True)
+            rgb, view_width, view_height = preview_rgb(
+                frame.data, meta.width, meta.height, frame.row_stride, meta.pixel_format, orientation, factor=factor)
             width, height = (view_width + factor - 1) // factor, (view_height + factor - 1) // factor
             pupil = None
             values = (feature.x, feature.y, feature.radius_x, feature.radius_y, feature.angle_radians)
             if feature.valid and all(math.isfinite(value) for value in values):
                 pupil = dict(zip(("x", "y", "radius_x", "radius_y", "angle"), values))
             view = EyeView(role, generation, meta.sequence, rgb, width, height,
-                           view_width, view_height, factor, pupil, tuple(roi), state, reason,
+                           view_width, view_height, factor, pupil, roi, state, reason,
                            meta.received_time)
             with self.runtime.lock:
                 if generation != self.runtime.generation or self.runtime.stop_event.is_set():
@@ -85,7 +91,7 @@ class EyeViews:
             self._geometry[role].append((key, view_width, view_height, meta.received_time))
             return view
 
-    def select_pupil(self, role, *, sequence, generation, x, y):
+    def select_pupil(self, role: str, *, sequence: int, generation: int, x: float, y: float) -> None:
         """Lock the tracker onto a point the wearer clicked in a view, in the
         full-resolution oriented coordinates of that view's frame."""
         if (role not in EYE_ROLES or type(sequence) is not int or type(generation) is not int or

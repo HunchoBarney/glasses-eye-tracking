@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NotRequired, get_args, get_origin, get_type_hints, is_typeddict
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -73,20 +74,19 @@ def _observed(gaze):
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class ImportTests(unittest.TestCase):
-    def test_source_text_only_the_engine_needs_is_not_kept_in_memory(self):
+    def test_source_text_is_not_kept_in_memory(self):
         kept = subprocess.run(
-            [sys.executable, "-c", "import linecache, eyetrack_sdk.shell.app\n"
-             "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')"],
+            [sys.executable, "-c",
+             ("import linecache, eyetrack_sdk.shell.app\n"
+              "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')")],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=True)
-        names = {Path(line).name for line in kept.stdout.splitlines()}
-        self.assertIn("setup_window.py", names, "PySide6 still reads what is imported after it")
-        self.assertFalse(names & {"tracking.py", "statistics.py"})
+        self.assertEqual(kept.stdout.split(), [])
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class OverlayTests(unittest.TestCase):
     def test_launcher_prefers_both_release_builds_before_debug_postfix(self):
-        from eyetrack_sdk.shell.app import LIBRARY_CANDIDATES
+        from eyetrack_sdk.shell.cameras import LIBRARY_CANDIDATES
         self.assertEqual([(item.parent.name, item.name) for item in LIBRARY_CANDIDATES],
                          [("Release", "eyetrack_sdk.dll")] * 2 + [("Debug", "eyetrack_sdkd.dll")] * 2)
 
@@ -153,8 +153,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.wearer = WearerStore(self.data / "wearers").create("Priya Raman")
         AppSettings(self.data / "settings.json").set(wearer=self.wearer.id)
         shell = self.shell(start=False)
-        fingerprint = shell.controller.screens.fingerprint(
-            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode), "all")
+        fingerprint = shell.controller.fit.screens.fingerprint(
+            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode, detector="v9"), "all")
         shell.quit()
         targets = [(x, y) for y in (0.1, 0.5, 0.9) for x in (0.1, 0.5, 0.9)]
         self.wearer.store.save(fingerprint, {
@@ -165,17 +165,16 @@ class TrayAppSimulationTests(unittest.TestCase):
     def shell(self, **options):
         from eyetrack_sdk.shell.app import TrayApp
         self.pointer = FakePointer()
-        shell = TrayApp(APP, data_dir=self.data, simulate=self.world, pointer=self.pointer,
-                        hotkeys=GlobalHotkeys(user32=None), login=FakeLogin(), tray=False, **options)
-        return shell
+        return TrayApp(APP, data_dir=self.data, simulate=self.world, pointer=self.pointer,
+                       hotkeys=GlobalHotkeys(user32=None), login=FakeLogin(), tray=False, **options)
 
     def everyday(self):
         shell = self.shell()
         self.addCleanup(shell.quit)
         started = time.monotonic_ns()
-        self.assertTrue(pump(lambda: "first_dot_ns" in shell.measure, 15), "no dot within 15 s")
+        self.assertTrue(pump(lambda: shell.first_dot_ns is not None, 15), "no dot within 15 s")
         self.assertIsNone(shell.setup_window, "an everyday start opens no window")
-        self.assertLess((shell.measure["first_dot_ns"] - started) / 1e9, 10)
+        self.assertLess((shell.first_dot_ns - started) / 1e9, 10)
         return shell
 
     def test_everyday_start_shows_the_dot_with_zero_clicks_and_says_tracking(self):
@@ -184,21 +183,52 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
         self.assertTrue(shell.overlay.visible)
 
+    def assert_described(self, value, kind):
+        """Every key is in the type, and every key the type requires is there."""
+        fields = get_type_hints(kind, include_extras=True)
+        optional = {name for name, hint in fields.items() if get_origin(hint) is NotRequired}
+        self.assertLessEqual(value.keys(), fields.keys())
+        self.assertLessEqual(fields.keys() - optional, value.keys())
+        for name, hint in fields.items():
+            nested = next((part for part in (hint, *get_args(hint)) if is_typeddict(part)), None)
+            if nested and value.get(name) is not None:
+                rows = value[name].values() if get_origin(hint) is dict else (value[name],)
+                for row in rows:
+                    self.assert_described(row, nested)
+
+    def test_the_published_state_is_what_its_type_says(self):
+        from eyetrack_sdk.app_state import AppState
+        shell = self.everyday()
+        shell.controller.tick()
+        self.assertEqual(set(shell.controller.state["cameras"]), {"left_eye", "right_eye"})
+        self.assert_described(shell.controller.state, AppState)
+        self.world.detection = {"left": 1, "right": 1}
+        self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
+        shell.screen_fit.start("main")
+        self.assertTrue(pump(lambda: shell.controller.state["calibration"]["collection"]["phase"] == "capture", 8))
+        self.assert_described(shell.controller.state, AppState)
+        self.world.plugged = False
+        self.assertTrue(pump(lambda: shell.controller.connection_state == "error", 5))
+        self.assert_described(shell.controller.state, AppState)
+
     def test_one_failed_drawing_changes_nothing_the_wearer_sees_for_long(self):
         from unittest.mock import patch
         shell = self.everyday()
         self.assertTrue(pump(lambda: shell.status().title == "Tracking", 3), shell.status())
-        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place, \
+                self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.assertTrue(pump(lambda: place.called, 2))
+            self.assertFalse(shell.overlay.visible, "the old dot must not look live")
         self.assertTrue(shell.controller.has_mapping)
         self.assertTrue(pump(lambda: shell.overlay.visible and shell.status().title == "Tracking", 2),
                         shell.status())
 
     def test_head_movement_uses_only_opt_in_scene_and_holds_when_hidden(self):
-        from dataclasses import replace
         from unittest.mock import Mock, patch
+
         import cv2
         import numpy as np
+
         from eyetrack_sdk import Orientation, PixelFormat
         from eyetrack_sdk.capture import CapturedFrame
         from eyetrack_sdk.samples import CameraRole, FrameMetadata
@@ -231,9 +261,9 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.world.scene.read.assert_not_called()
         initial = self.wearer.store.load()
         shell.open_settings("cameras")
-        controls = shell.settings_window.dynamic
+        controls = shell.settings_window.body
         with patch("eyetrack_sdk.head_motion.CameraCapture", side_effect=AssertionError("Real camera")) as camera:
-            controls["motion"].click()
+            controls.motion.click()
             motion = shell.head_movement.current()
             self.assertIsNotNone(motion)
             self.assertTrue(pump(lambda: motion.tags is not None, 5))
@@ -259,10 +289,10 @@ class TrayAppSimulationTests(unittest.TestCase):
                 previous = sequence
                 self.assertTrue(pump(lambda: sequence >= previous+3, 1))
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
+                                 abs(shell.controller.output.dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
             self.world.gaze_override = (.65 - 60/620, .5)
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
+                                 abs(shell.controller.output.dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
             self.assertIsNone(shell.pointer_actions.jump())
             self.assertIsNone(shell.pointer_actions.adjust())
@@ -317,13 +347,13 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.overlay.visible, 3))
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.runtime is None, 5))
-        shell._status = None
         self.assertEqual(shell.status().title, "Paused")
         shell.hotkey("pause")
         self.assertTrue(pump(lambda: shell.controller.has_mapping, 10))
 
     def test_simulation_never_constructs_the_desktop_pointer(self):
         from unittest.mock import patch
+
         from eyetrack_sdk.shell.app import TrayApp
 
         with patch("eyetrack_sdk.shell.app.PhysicalPointer", side_effect=AssertionError("real pointer")):
@@ -349,6 +379,7 @@ class TrayAppSimulationTests(unittest.TestCase):
 
     def test_corrupt_profile_opens_recovery_and_a_slow_scan_does_not_block_the_ui(self):
         from threading import Event
+
         from eyetrack_sdk.shell.app import TrayApp
 
         (self.data / "cameras.json").write_text("{")
@@ -362,13 +393,13 @@ class TrayAppSimulationTests(unittest.TestCase):
             self.assertTrue(release.wait(3))
             return self.world.cameras()
 
-        shell.enumerate_cameras = discover
+        shell.cameras.plugged_in = discover
         shell.startup()
         window = shell.setup_window
         self.assertTrue(entered.wait(2))
         self.assertTrue(window.isVisible())
         self.assertFalse(window.next.isEnabled())
-        window.pages["connect"]["name"].setText("New wearer")
+        window.pages["connect"].name.setText("New wearer")
         self.assertIsNone(window.flow.plan)
         release.set()
         self.assertTrue(pump(window.next.isEnabled, 3))
@@ -391,10 +422,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertEqual(window.flow.match_phase, "swapping")
         epoch = 2
         self.assertTrue(pump(lambda: window.flow.match_phase == "waiting", 5))
-        self.assertFalse(shell.assignment_confirmed())
+        self.assertFalse(shell.setup.assignment_confirmed())
         self.assertIsNone(window.flow.pending_swap)
         window.flow.match_left("left_eye", time.monotonic_ns())
-        self.assertTrue(shell.assignment_confirmed())
+        self.assertTrue(shell.setup.assignment_confirmed())
         self.assertTrue(pump(lambda: window.flow.step == "fit", 4))
 
     def test_stage_pause_resume_escape_and_cancelled_refit_restores_the_checked_fit(self):
@@ -416,43 +447,44 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(window.isVisible, 2))
         self.assertEqual(window.next.text(), "Try again")
         self.assertFalse(shell.stage.active)
-        self.assertTrue(pump(lambda: shell.has_mapping() and shell.overlay.visible, 3))
+        self.assertTrue(pump(lambda: shell.controller.has_mapping and shell.overlay.visible, 3))
 
     def test_restored_live_map_does_not_mask_failed_refit_or_poison_next_success(self):
         shell = self.everyday()
         window = shell.open_setup("screen")
         window.flow.screen_phase = "running"
         window.hide()
-        shell.controller.fit_failure = "The replacement failed its checks."
+        shell.controller.fit.failure = "The replacement failed its checks."
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "failed")
-        self.assertEqual(window.pages["screen"]["message"].text(), shell.controller.fit_failure)
+        self.assertEqual(window.pages["screen"].message.text(), shell.controller.fit_failure)
         self.assertEqual(window.next.text(), "Try again")
-        self.assertTrue(shell.has_mapping())
-        shell.controller.fit_failure = None
+        self.assertTrue(shell.controller.has_mapping)
+        shell.controller.fit.failure = None
         window.flow.screen_phase = "running"
         window.tick(time.monotonic_ns())
         self.assertEqual(window.flow.screen_phase, "passed")
-        self.assertEqual(window.pages["screen"]["message"].text(), "")
+        self.assertEqual(window.pages["screen"].message.text(), "")
 
     def test_failed_session_survives_until_controller_handles_the_replacement(self):
         shell = self.everyday()
-        shell.controller.fit_failure = None
+        shell.controller.fit.failure = None
         self.world.detection = {"left": 1, "right": 1}
         self.assertTrue(pump(lambda: shell.controller.state["readiness"]["can_calibrate"], 5))
-        shell.start_screen_fit()
+        shell.screen_fit.start(shell.controller.fit_scope)
         runtime = shell.controller.runtime
         with runtime.lock:
             runtime.session.stage, runtime.session.message = "failed", "Declined by validation."
-            self.assertEqual(shell.screen_fit_state(), ("failed", "Declined by validation."))
+            self.assertEqual(shell.screen_fit.result(), ("failed", "Declined by validation."))
             self.assertEqual(runtime.session.stage, "failed")
 
     def test_final_capture_shows_all_completed_points_not_the_previous_index(self):
         shell = self.shell(start=False)
         self.addCleanup(shell.quit)
         shell.controller.state["calibration"] = {
-            "stage": "validate", "collection": {"target": [10, 10], "phase": "captured", "completed": 10}}
-        shell._update_stage()
+            "stage": "validate", "message": "",
+            "collection": {"target": [10, 10], "phase": "captured", "completed": 10}}
+        shell.screen_fit.show_progress()
         self.assertEqual(shell.stage.progress, 1.0)
         self.assertIn("10 of 10", shell.stage.detail)
 
@@ -467,7 +499,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         window.next.click()
         self.assertTrue(pump(lambda: shell.setup_window is None, 2))
         settings = shell.open_settings("dot")
-        switch = settings.dynamic["switches"]["show_dot"]
+        switch = settings.body.switches["show_dot"]
         self.assertTrue(switch.isChecked())
         shell.hotkey("toggle_dot")
         self.assertFalse(switch.isChecked())
@@ -481,7 +513,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(shell.flyout.fix.isEnabled())
         self.world.closed = {"left", "right"}
         self.assertTrue(pump(lambda: (shell.controller.dot_status or {}).get("state") == "lost", 4))
-        shell._refresh_status(time.monotonic_ns())
+        shell.refresh_status(time.monotonic_ns())
         self.assertFalse(shell.flyout.fix.isEnabled())
         self.assertEqual(shell.status().title, "Gaze on hold")
         self.assertIsNone(shell.pointer_actions.jump())
@@ -495,10 +527,10 @@ class TrayAppSimulationTests(unittest.TestCase):
         shell = self.shell()
         self.addCleanup(shell.quit)
         window = shell.setup_window
-        window.pages["connect"]["name"].setText("Test")
+        window.pages["connect"].name.setText("Test")
         self.assertTrue(pump(window.next.isEnabled, 3))
         window.next.click()
-        self.assertTrue(pump(shell.views_ready, 5))
+        self.assertTrue(pump(shell.setup.views_ready, 5))
         window.close()
         self.assertTrue(pump(lambda: shell.controller.runtime is None, 3))
         self.assertTrue(shell.setup_needed)

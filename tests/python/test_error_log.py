@@ -40,7 +40,7 @@ class ErrorLogTests(unittest.TestCase):
 
     def test_a_handled_error_keeps_its_cause_and_line(self):
         try:
-            1 / 0
+            1 / 0  # noqa: B018 - It is here to fail.
         except ZeroDivisionError:
             self.logger.warning("Preview stopped", exc_info=True)
         text = self.text()

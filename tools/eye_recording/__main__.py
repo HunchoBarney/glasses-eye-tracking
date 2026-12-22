@@ -20,14 +20,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
 
-from eyetrack_sdk import Sdk, load_camera_profile  # noqa: E402
-from eyetrack_sdk.capture import CameraCapture, CaptureApi  # noqa: E402
-from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS  # noqa: E402
-
-from labeller import MAX_ZOOM, LabelApp  # noqa: E402
-from recorder import record  # noqa: E402
-from scoring import bench  # noqa: E402
-from storage import EYE_ROLES, FEATURES, MANIFEST, check_output_folder, default_folder, delete_recording  # noqa: E402
+from eyetrack_sdk import Sdk, load_camera_profile
+from eyetrack_sdk.capture import CameraCapture, CaptureApi
+from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS
+from labeller import MAX_ZOOM, LabelApp
+from recorder import record
+from scoring import bench
+from storage import EYE_ROLES, FEATURES, MANIFEST, check_output_folder, default_folder, delete_recording
 
 REMINDER = ("REMINDER: {folder} holds camera images of your eyes. Keep it local and delete it after use:\n"
             "    python tools/eye_recording delete \"{folder}\" --yes")
@@ -77,7 +76,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     built = os.environ.get("EYETRACK_LIBRARY")
     library.add_argument("--library", default=built, required=not built, help="eyetrack_sdk library")
 
-    command = commands.add_parser("record", parents=[library], help="Record the two eye cameras (approved sessions only)")
+    command = commands.add_parser("record", parents=[library],
+                                  help="Record the two eye cameras (approved sessions only)")
     command.add_argument("--profile", required=True, help="Camera profile that says which camera sees which eye")
     command.add_argument("--seconds", type=float, default=60)
     command.add_argument("--every", type=int, default=3, help="Save every Nth frame per eye")

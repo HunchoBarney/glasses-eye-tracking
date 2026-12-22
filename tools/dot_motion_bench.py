@@ -8,20 +8,21 @@ first of two consecutive points within a third of a move (24 px cap), measured
 from the first valid input for that target. Over is mean peak overshoot.
 """
 import argparse
-from itertools import groupby, pairwise
 import math
-from pathlib import Path
 import random
 import statistics
 import sys
+from collections.abc import Iterator
+from itertools import groupby, pairwise
+from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
 
 from eyetrack_sdk.dot_presenter import DotPresenter
+from eyetrack_sdk.live_gaze import EyeObservation, Point
 from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
-from eyetrack_sdk.tracking import CalibrationSession, EyeObservation
-
+from eyetrack_sdk.tracking import CalibrationSession
 
 WIDTH, HEIGHT = 2560, 1440
 STEPS = {"word": 12, "line": 36, "jump": 480, "blink": 480}
@@ -32,12 +33,19 @@ WRONG_PX = 48
 
 class Row(NamedTuple):
     t: float
-    goal: tuple[float, float]
+    goal: Point
     valid: bool
-    point: tuple[float, float] | None
+    point: Point | None
 
 
-def target(case, t):
+class Hit(NamedTuple):
+    """A valid row that has a point."""
+    t: float
+    goal: Point
+    point: Point
+
+
+def target(case: str, t: float) -> Point:
     if case in PURSUIT:
         scale = PURSUIT[case]
         return 1280 + scale * 358 * math.sin(3*t), 720 + scale * 180 * math.sin(2*t)
@@ -46,7 +54,7 @@ def target(case, t):
     return 1280 + distance * (step if case in ("word", "line") else step % 2), 720
 
 
-def trial(case, hz, seed):
+def trial(case: str, hz: str, seed: int) -> Iterator[tuple[float, Point, bool, list[Point | None]]]:
     session = CalibrationSession(None, source_kind=SourceKind.SIMULATED)
     training = [[x, y, x, y, x, y] for x, y in ((.1, .1), (.1, .9), (.9, .1), (.9, .9), (.5, .5))]
     if not session.restore(dict(mode="quick", feature_mode="pupil_center", world_mode=False,
@@ -54,7 +62,7 @@ def trial(case, hz, seed):
         raise RuntimeError("Synthetic identity fit failed")
     rng = random.Random(seed)
     dot = DotPresenter((WIDTH, HEIGHT))
-    t = 0
+    t = 0.0
     frame = 0
     while True:
         frame += 1
@@ -67,18 +75,18 @@ def trial(case, hz, seed):
         x, y = target(case, t)
         sigma = {"noisy": 25, "rough": 12}.get(case, 3)
         dx, dy = rng.gauss(0, sigma), rng.gauss(0, sigma)
-        pair = []
+        pair: list[EyeObservation | None] = []
         for side in (0, 1):
             bias = (36 if side else -36) if case == "one-eye" else 0
             point = ((x + dx + bias + rng.gauss(0, 2))/WIDTH, (y + dy + rng.gauss(0, 2))/HEIGHT)
             absent = ((case == "one-eye" and t > 1 and ns // 400_000_000 % 3 == side)
                       or (case == "blink" and t > .5 and ns % 400_000_000 < 150_000_000))
             pair.append(None if absent else EyeObservation(frame, stamp, SourceKind.SIMULATED, point, .9))
-        sample = session.estimate(pair, stamp)
-        dot.update(ns, session.eye_estimates)
+        sample = session.estimate((pair[0], pair[1]), stamp)
+        dot.update(ns, session.gaze.eyes)
         view = dot.render(ns)
         if t >= 1.3:
-            points = (session.unfiltered_point, (sample.x, sample.y) if sample.valid else None, view.point)
+            points = (session.gaze.unfiltered_point, (sample.x, sample.y) if sample.valid else None, view.point)
             yield t, (x, y), sample.valid, [
                 (p[0]*WIDTH, p[1]*HEIGHT) if p is not None else None for p in points]
 
@@ -89,7 +97,8 @@ def rms(values: list[float]) -> float:
 
 def score(case: str, trials: list[list[Row]]) -> str:
     rows = [row for trial_rows in trials for row in trial_rows]
-    accepted = [[row for row in trial_rows if row.valid and row.point] for trial_rows in trials]
+    accepted = [[Hit(row.t, row.goal, row.point) for row in trial_rows if row.valid and row.point]
+                for trial_rows in trials]
     errors = [math.dist(row.goal, row.point) for trial_rows in accepted for row in trial_rows]
     held = [math.dist(row.goal, row.point) for row in rows if row.point and not row.valid]
     absent = sum(row.point is None for row in rows)
@@ -99,7 +108,7 @@ def score(case: str, trials: list[list[Row]]) -> str:
             + (f" held RMS {rms(held):.1f} px" if held else ""))
 
 
-def pursuit_text(case: str, trials: list[list[Row]]) -> str:
+def pursuit_text(case: str, trials: list[list[Hit]]) -> str:
     along = speed = 0.
     steps = []
     for rows in trials:
@@ -112,7 +121,7 @@ def pursuit_text(case: str, trials: list[list[Row]]) -> str:
     return f"lag {along / speed:.1f} ms step RMS {rms(steps):.2f} px"
 
 
-def moves_text(case: str, trials: list[list[Row]]) -> str:
+def moves_text(case: str, trials: list[list[Hit]]) -> str:
     near = min(24, STEPS[case] / 3)
     reached, overshoot = [], []
     for rows in trials:
@@ -130,7 +139,7 @@ def moves_text(case: str, trials: list[list[Row]]) -> str:
             f"over {statistics.mean(overshoot):.1f} px")
 
 
-def jitter_text(_case: str, trials: list[list[Row]]) -> str:
+def jitter_text(_case: str, trials: list[list[Hit]]) -> str:
     spread = []
     for rows in filter(None, trials):
         points = [row.point for row in rows]
@@ -139,7 +148,7 @@ def jitter_text(_case: str, trials: list[list[Row]]) -> str:
     return f"jitter {rms(spread):.2f} px"
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     rates = ("30", "uneven", "60", "120")
     parser.add_argument("--hz", nargs="+", choices=rates, default=rates, help="uneven = 13-53 ms")

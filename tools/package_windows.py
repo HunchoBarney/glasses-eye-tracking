@@ -11,6 +11,7 @@ import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path, PurePath
+from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -186,9 +187,9 @@ def smoke_test(folder: Path, scratch: Path) -> None:
                               "QT_PLUGIN_PATH"), str(scratch))
     env = {**os.environ, **isolated, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
 
-    def self_test(**options: bool) -> subprocess.CompletedProcess:
+    def self_test(**options: Any) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
-                              timeout=SELF_TEST_SECONDS, **options)
+                              timeout=SELF_TEST_SECONDS, check=False, **options)
 
     # No output is captured here: like a double-clicked app, it must work without any.
     if self_test().returncode != 0:

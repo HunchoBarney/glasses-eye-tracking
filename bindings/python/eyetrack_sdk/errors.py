@@ -38,7 +38,7 @@ class FaultError(RuntimeError):
         self.fault = Fault(code, message)
 
 
-_CODE_FOR_STATUS = {
+_CODE_FOR_STATUS: dict[int, FaultCode] = {
     Status.DEVICE_NOT_FOUND: FaultCode.CAMERA_MISSING,
     Status.PERMISSION_DENIED: FaultCode.CAMERA_DENIED,
     Status.DEVICE_BUSY: FaultCode.CAMERA_BUSY,

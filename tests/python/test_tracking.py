@@ -3,17 +3,27 @@ import random
 import statistics
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 
 from eyetrack_sdk import Sdk
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
 from eyetrack_sdk.experimental import ExperimentalApi
+from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import (
-    ClockDomain, EstimateKind, InvalidReason, SampleApi, SourceKind, Timestamp,
+    ClockDomain,
+    EstimateKind,
+    InvalidReason,
+    SampleApi,
+    SourceKind,
+    Timestamp,
 )
 from eyetrack_sdk.screen_map import AffineMap
 from eyetrack_sdk.tracking import (
-    CalibrationSession, EyeObservation, TRAIN_TARGETS, VALIDATION_TARGETS,
-    QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS,
+    QUICK_TRAIN_TARGETS,
+    QUICK_VALIDATION_TARGETS,
+    TRAIN_TARGETS,
+    VALIDATION_TARGETS,
+    CalibrationSession,
 )
 
 
@@ -190,7 +200,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         sides = [point[0] < 0 for point in points]
         self.assertEqual(len(sides), 21)
         self.assertEqual(sum(sides), 10)
-        self.assertLessEqual(sum(a != b for a, b in zip(sides, sides[1:])), 3)
+        self.assertLessEqual(sum(a != b for a, b in pairwise(sides)), 3)
         for _ in points:
             self.collect_target()
         self.assertEqual(self.session.stage, "live")
@@ -241,8 +251,8 @@ class CalibrationWorkflowTests(unittest.TestCase):
         self.assertIn("Too few", self.session.message)
 
     def test_no_calibration_live_event_is_valid_contract_but_has_no_point(self):
-        from eyetrack_sdk.samples import InvalidReason
         from eyetrack_sdk.capture import CaptureApi
+        from eyetrack_sdk.samples import InvalidReason
         session = CalibrationSession(self.api)
         sample = session.estimate(None, CaptureApi(self.sdk).now())
         SampleApi(self.sdk).validate_sample(sample)
@@ -293,16 +303,16 @@ class CalibrationWorkflowTests(unittest.TestCase):
         pair = self.pair(self.time, self.session.target)
         self.session.tick(pair, stamp(self.time))
         self.assertIsNone(self.session.next_collect_at)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
         self.session.present_target(("stale",), self.time)
         self.assertIsNone(self.session.next_collect_at)
         self.session.present_target(token, self.time)
         self.time += 2_400_000_000  # The acknowledged start countdown precedes settling.
         self.session.tick(pair, stamp(self.time + self.session.SETTLE_NS))
-        self.assertIsNone(self.session.collect_start)  # Pair is now stale.
+        self.assertIsNone(self.session.hold.start)  # Pair is now stale.
         time_ns = self.time + self.session.SETTLE_NS + 1
         self.session.tick(self.pair(time_ns, self.session.target), stamp(time_ns))
-        self.assertEqual(self.session.collect_start, time_ns)
+        self.assertEqual(self.session.hold.start, time_ns)
         for index in range(1, 30):
             ns = time_ns + index * 40_000_000
             self.session.tick(self.pair(ns, (0.5, 0.5)), stamp(ns))
@@ -316,7 +326,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         ns += 600_000_000
         self.session.tick(None, stamp(ns))
         self.assertEqual(self.session.index, 1)
-        self.assertIsNone(self.session.collect_end)
+        self.assertIsNone(self.session.hold.end)
         self.assertNotEqual(token, self.session.target_token)
         self.session.present_target(token, ns)
         self.assertIsNone(self.session.next_collect_at)
@@ -329,7 +339,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
         self.session.tick(None, stamp(self.time + 6_600_000_000))
         self.assertTrue(self.session.paused)
         self.assertEqual(self.session.index, 0)
-        self.assertIsNone(self.session.collect_end)
+        self.assertIsNone(self.session.hold.end)
 
     def test_retry_keeps_completed_targets_and_is_bounded(self):
         self.session.start(1200, 700)
@@ -400,7 +410,7 @@ class CalibrationWorkflowTests(unittest.TestCase):
             _, left = self.pair(self.time, (0.7, 0.5))
             value = self.session.estimate((None, left), stamp(self.time))
             self.assertEqual(value.invalid_reason, InvalidReason.LOW_CONFIDENCE)
-            self.assertFalse(self.session.eye_estimates)
+            self.assertFalse(self.session.gaze.eyes)
         self.time += 33_000_000
         pair = self.pair(self.time, (0.5, 0.5))
         self.assertTrue(self.session.estimate(pair, stamp(self.time)).valid)
@@ -456,14 +466,14 @@ class CalibrationWorkflowTests(unittest.TestCase):
     def test_hold_spread_gate_adapts_to_the_wearers_typical_jitter(self):
         self.session.start(1200, 700)
         rows = [tuple(0.5 + (0.016 if index % 2 else -0.016) for _ in range(4)) for index in range(24)]
-        self.session.collected = list(rows)
+        self.session.hold.frames = list(rows)
         self.assertIsNone(self.session._stable_center())
-        self.session.collected = list(rows)
+        self.session.hold.frames = list(rows)
         self.assertIsNone(self.session._stable_center())
-        self.session.collected = list(rows)
+        self.session.hold.frames = list(rows)
         self.assertIsNotNone(self.session._stable_center())
         # A hold far beyond the wearer's jitter (a glance away) still fails.
-        self.session.collected = [tuple(0.5 + (0.03 if index % 2 else -0.03) for _ in range(4))
+        self.session.hold.frames = [tuple(0.5 + (0.03 if index % 2 else -0.03) for _ in range(4))
                                   for index in range(24)]
         self.assertIsNone(self.session._stable_center())
 
@@ -542,11 +552,11 @@ class CalibrationPacingTests(unittest.TestCase):
         # No usable input before the deadline, to isolate acquisition from the settling tests.
         self.tick(presented + 1_199_999_999)
         self.feed(presented + 1_200_000_000, target)
-        self.assertIsNotNone(self.session.collect_start)
+        self.assertIsNotNone(self.session.hold.start)
         return self.time, token, target
 
     def capture_current(self):
-        started, token, target = self.start_capture()
+        started, _, target = self.start_capture()
         for index in range(1, 31):
             self.feed(started + index * 40_000_000, target)
         self.assertEqual(self.session.collection(self.time)["phase"], "captured")
@@ -578,31 +588,31 @@ class CalibrationPacingTests(unittest.TestCase):
         self.feed(self.time + 250_000_000)
         self.assertEqual(self.session.collection(self.time)["phase"], "countdown")
         self.assertEqual(self.session.completed, 0)
-        self.assertEqual(len(self.session.collected), 0)
+        self.assertEqual(len(self.session.hold.frames), 0)
         self.assert_no_gaze()
         self.feed(presented + 2_399_999_999)
         self.assertEqual(self.session.collection(self.time)["phase"], "countdown")
         self.feed(presented + 2_400_000_000)
         self.assertEqual(self.session.collection(self.time)["phase"], "settle")
         self.assertEqual(self.session.target_token, token)
-        self.assertEqual(len(self.session.collected), 0)
+        self.assertEqual(len(self.session.hold.frames), 0)
         self.feed(presented + 3_599_999_999)
-        self.assertEqual(len(self.session.collected), 0)
+        self.assertEqual(len(self.session.hold.frames), 0)
         self.feed(presented + 3_600_000_000)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(len(self.session.hold.frames), 1)
 
     def test_good_frames_before_the_settle_ends_cannot_shorten_it(self):
         self.start()
         presented, token, target = self.present()
         for offset in (0, 1, 100_000_000, 400_000_000, 800_000_000, 1_199_999_999):
             self.feed(presented + offset, target)
-            self.assertEqual(len(self.session.collected), 0)
+            self.assertEqual(len(self.session.hold.frames), 0)
             self.assertEqual(self.session.completed, 0)
             self.assertEqual(self.session.target_token, token)
             self.assertNotEqual(self.session.collection(self.time)["phase"], "capture")
         self.feed(presented + 1_200_000_000, target)
-        self.assertEqual(self.session.collect_start, presented + 1_200_000_000)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(self.session.hold.start, presented + 1_200_000_000)
+        self.assertEqual(len(self.session.hold.frames), 1)
 
     def test_automatic_settle_is_measured_from_ack_not_request_or_first_frame(self):
         self.start()
@@ -611,20 +621,20 @@ class CalibrationPacingTests(unittest.TestCase):
         requested = self.time
         for offset in (0, 400_000_000, 2_000_000_000, 5_000_000_000):
             self.feed(requested + offset, target)
-            self.assertEqual(len(self.session.collected), 0)
-            self.assertIsNone(self.session.collect_start)
+            self.assertEqual(len(self.session.hold.frames), 0)
+            self.assertIsNone(self.session.hold.start)
         self.session.present_target(("obsolete",), self.time)
         self.assertIsNone(self.session.next_collect_at)
         presented, token, target = self.present()
         self.assertEqual(token, old_token)
         for offset in (0, 400_000_000, 800_000_000, 1_199_999_999):
             self.feed(presented + offset, target)
-            self.assertEqual(len(self.session.collected), 0)
+            self.assertEqual(len(self.session.hold.frames), 0)
         # A duplicate after_idle acknowledgement must not restart the settling timer.
         self.session.present_target(token, self.time)
         self.feed(presented + 1_200_000_000, target)
-        self.assertEqual(self.session.collect_start, presented + 1_200_000_000)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(self.session.hold.start, presented + 1_200_000_000)
+        self.assertEqual(len(self.session.hold.frames), 1)
 
     def test_dense_samples_do_not_shorten_acquisition_or_captured_feedback(self):
         self.start()
@@ -634,7 +644,7 @@ class CalibrationPacingTests(unittest.TestCase):
             self.assertEqual(self.session.completed, 0, "Twelve samples are a minimum, not a timer")
             self.assertEqual(self.session.target_token, token)
         self.feed(started + 1_199_999_999, target)
-        self.assertGreater(len(self.session.collected), 12)
+        self.assertGreater(len(self.session.hold.frames), 12)
         self.assertLess(self.session.collection(self.time)["progress"], 1)
         self.assertEqual(self.session.training, [])
         self.feed(started + 1_200_000_000, target)
@@ -691,19 +701,19 @@ class CalibrationPacingTests(unittest.TestCase):
         for index in range(1, 51):
             self.feed(unpresented + index * 100_000_000, self.session.target)
         self.assertEqual(self.session.completed, 1)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
         self.assertEqual(self.session.collection(self.time)["phase"], "presenting")
         presented, _, target = self.present()
         self.feed(presented + 1_199_999_999, target)
-        self.assertEqual(len(self.session.collected), 0)
+        self.assertEqual(len(self.session.hold.frames), 0)
         self.feed(presented + 1_200_000_000, target)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(len(self.session.hold.frames), 1)
 
     def test_acquisition_rejects_bad_times_and_duplicate_or_half_new_pairs(self):
         self.start()
         started, _, target = self.start_capture()
-        first = self.session.last_collected
-        self.assertEqual(len(self.session.collected), 1)
+        first = self.session.hold.sequence
+        self.assertEqual(len(self.session.hold.frames), 1)
         for index, change in enumerate((
             lambda eye, ns: replace(eye, timestamp=stamp(started - 1_200_000_001)),
             lambda eye, ns: replace(eye, timestamp=stamp(started - 1)),
@@ -717,19 +727,19 @@ class CalibrationPacingTests(unittest.TestCase):
             ns = started + index * 2_000_000
             pair = self.pair(ns, target)
             self.tick(ns, (change(pair[0], ns), pair[1]))
-            self.assertEqual(len(self.session.collected), 1)
-            self.assertEqual(self.session.last_collected, first)
-        for index, eye_index in enumerate((0, 1, 0, 1), 1):
+            self.assertEqual(len(self.session.hold.frames), 1)
+            self.assertEqual(self.session.hold.sequence, first)
+        for eye_index in (0, 1, 0, 1):
             ns = self.time + 2_000_000
             pair = list(self.pair(ns, target))
             pair[eye_index] = replace(pair[eye_index], sequence=first[eye_index])
             self.tick(ns, tuple(pair))
-            self.assertEqual(len(self.session.collected), 1)
+            self.assertEqual(len(self.session.hold.frames), 1)
         pair = self.feed(self.time + 2_000_000, target)
-        self.assertEqual(len(self.session.collected), 2)
+        self.assertEqual(len(self.session.hold.frames), 2)
         for _ in range(30):
             self.tick(self.time + 1_000_000, pair)
-        self.assertEqual(len(self.session.collected), 2)
+        self.assertEqual(len(self.session.hold.frames), 2)
         self.tick(started + 1_200_000_000)
         self.assertEqual(self.session.completed, 0)
         self.assertEqual(self.session.training, [])
@@ -740,7 +750,7 @@ class CalibrationPacingTests(unittest.TestCase):
         started, _, target = self.start_capture()
         self.tick(started + 1_100_000_000)
         self.assertLess(self.session.collection(self.time)["progress"], 0.1)
-        for i in range(10):
+        for _ in range(10):
             self.feed(self.time + 8_000_000, target)
         end = started + self.session.COLLECT_NS
         right, left = self.pair(end + 5_000_000, target)
@@ -754,18 +764,18 @@ class CalibrationPacingTests(unittest.TestCase):
         training = list(self.session.training)
         started, token, target = self.start_capture()
         self.feed(started + 40_000_000, target)
-        self.assertGreater(len(self.session.collected), 0)
+        self.assertGreater(len(self.session.hold.frames), 0)
         self.session.pause("Injected tracking loss.")
         self.feed(self.time + 10_000_000_000, target)
         self.assertEqual(self.session.collection(self.time)["phase"], "paused")
         self.assertEqual(self.session.training, training)
         self.assertEqual(self.session.completed, 1)
-        self.assertEqual(self.session.collected, [])
+        self.assertEqual(self.session.hold.frames, [])
         self.session.resume()
         self.assertNotEqual(self.session.target_token, token)
         self.session.present_target(token, self.time)
         self.feed(self.time + 2_000_000_000, target)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
         self.assertEqual(self.session.training, training)
         self.assertEqual(self.session.collection(self.time)["phase"], "presenting")
         self.complete_current()
@@ -812,7 +822,7 @@ class CalibrationPacingTests(unittest.TestCase):
                 retry_sample_counts.append(self.session.collection(self.time)["samples"])
                 self.session.present_target(token, self.time)
                 self.feed(self.time + 2_000_000_000, target)
-                self.assertIsNone(self.session.collect_start)
+                self.assertIsNone(self.session.hold.start)
         self.assertTrue(self.session.paused)
         self.session.resume()
         self.assertFalse(self.session.paused)
@@ -830,7 +840,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.feed(self.time + 5_000_000_000, target)
         self.assertEqual(self.session.stage, "align")
         self.assertIsNone(self.session.target)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
         self.assertIsNone(self.session.next_collect_at)
         self.assertEqual(self.session.training, [])
         self.assertEqual(self.session.checks.dots, [])
@@ -839,7 +849,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertNotEqual(self.session.target_token, token)
         self.session.present_target(token, self.time)
         self.feed(self.time + 2_000_000_000)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
 
     def test_changed_input_clock_invalidates_partial_calibration(self):
         self.start()
@@ -863,7 +873,7 @@ class CalibrationPacingTests(unittest.TestCase):
                 spacing = 5_000_000 if scenario == "brief_burst" else 40_000_000
                 for index in range(1, 21):
                     self.feed(started + index * spacing, target)
-                self.assertGreaterEqual(len(self.session.collected), 12)
+                self.assertGreaterEqual(len(self.session.hold.frames), 12)
                 self.tick(started + 1_200_000_000)
                 self.assertEqual(self.session.completed, 0)
                 self.assertEqual(self.session.training, [])
@@ -877,7 +887,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.session.tick(self.pair(started - 1, target), stamp(started - 1))
         self.assertEqual(self.session.stage, "align")
         self.assertEqual(self.session.training, [])
-        self.assertIsNone(self.session.collect_end)
+        self.assertIsNone(self.session.hold.end)
 
     def test_blink_at_end_gets_a_bounded_continuation_not_an_invented_sample(self):
         self.start()
@@ -891,7 +901,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.feed(start + 1_320_000_000, target)
         self.assertEqual(self.session.completed, 1)
         self.assertEqual(self.session.collection(self.time)["phase"], "captured")
-        self.assertEqual(self.session.collected_times[-1], self.time)
+        self.assertEqual(self.session.hold.times[-1], self.time)
 
     def test_slow_continuous_input_needs_all_twelve_fresh_pairs_and_cannot_extend_twice(self):
         self.start()
@@ -904,7 +914,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertEqual(self.session.completed, 0)
         self.feed(start + 11 * 125_000_000, target)
         self.assertEqual(self.session.completed, 1)
-        self.assertEqual(len(self.session.collected), 12)
+        self.assertEqual(len(self.session.hold.frames), 12)
         self.session.present_target(self.session.target_token, self.time)
         self.tick(self.time + self.session.FEEDBACK_NS)
         start, token, target = self.start_capture()
@@ -914,7 +924,7 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertNotEqual(self.session.target_token, token)
         self.assertEqual(self.session.attempt, 1)
         self.assertEqual(self.session.completed, 1)
-        self.assertEqual(self.session.collected, [])
+        self.assertEqual(self.session.hold.frames, [])
 
     def test_late_binocular_step_retries_with_more_time_and_no_old_samples(self):
         self.start()
@@ -926,12 +936,12 @@ class CalibrationPacingTests(unittest.TestCase):
         self.assertEqual(self.session.completed, 1)
         self.assertNotEqual(self.session.target_token, token)
         self.assertEqual(self.session.training[0][1], (0.5, 0.5))
-        self.assertEqual(self.session.collected, [])
+        self.assertEqual(self.session.hold.frames, [])
         self.session.present_target(self.session.target_token, self.time)
         self.feed(self.time + self.session.SETTLE_NS, target)
-        self.assertIsNone(self.session.collect_start)
+        self.assertIsNone(self.session.hold.start)
         self.feed(self.session.next_collect_at, target)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(len(self.session.hold.frames), 1)
         self.assert_no_gaze()
 
     def test_last_training_point_is_confirmed_before_a_distinct_check_boundary(self):
@@ -963,13 +973,13 @@ class CalibrationPacingTests(unittest.TestCase):
         for offset in (1, 1_799_999_999):
             self.feed(boundary_start + offset, self.session.target)
             self.assertEqual(self.session.collection(self.time)["phase"], "validation_intro")
-            self.assertEqual(len(self.session.collected), 0)
+            self.assertEqual(len(self.session.hold.frames), 0)
         self.feed(boundary_start + 1_800_000_000, self.session.target)
         self.assertEqual(self.session.collection(self.time)["phase"], "settle")
         self.feed(boundary_start + 2_999_999_999, self.session.target)
-        self.assertEqual(len(self.session.collected), 0)
+        self.assertEqual(len(self.session.hold.frames), 0)
         self.feed(boundary_start + 3_000_000_000, self.session.target)
-        self.assertEqual(len(self.session.collected), 1)
+        self.assertEqual(len(self.session.hold.frames), 1)
         self.assertIs(self.session.models, models)
         self.assert_no_gaze()
 

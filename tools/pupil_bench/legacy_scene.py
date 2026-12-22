@@ -8,21 +8,24 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 WIDTH, HEIGHT = 640, 480
 YS, XS = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float32)
 EYE = 320, 250, 250, 135, 0.0  # The eye's outline as an ellipse: centre, radii, angle.
 
 
-def _outside(distance: NDArray, softness: float) -> NDArray:
+def _outside(distance: NDArray[Any], softness: float) -> NDArray[Any]:
     """0 inside an outline and 1 outside it, with a soft edge."""
     return 1.0 / (1.0 + np.exp(-np.clip(distance / softness, -30, 30)))
 
 
-def _distance(cx: float, cy: float, major: float, minor: float, angle: float) -> NDArray:
+def _distance(cx: float, cy: float, major: float, minor: float, angle: float) -> NDArray[Any]:
     """Roughly how far each pixel lies outside an ellipse."""
     cos, sin = math.cos(angle), math.sin(angle)
     u = (cos * (XS - cx) + sin * (YS - cy)) / major
@@ -30,7 +33,7 @@ def _distance(cx: float, cy: float, major: float, minor: float, angle: float) ->
     return (np.sqrt(u * u + v * v) - 1) * minor
 
 
-def _paint(image: NDArray, value: float | NDArray, outside: NDArray) -> NDArray:
+def _paint(image: NDArray[Any], value: float | NDArray[Any], outside: NDArray[Any]) -> NDArray[Any]:
     return image * outside + value * (1 - outside)
 
 
@@ -62,7 +65,7 @@ def render(cx: float, cy: float, rp: float, rng: np.random.Generator, *, ratio: 
     return np.clip(image + rng.normal(0, noise, image.shape), 0, 255).astype(np.uint8)
 
 
-def _draw_lash(image: NDArray, x: float, y: float, rng: np.random.Generator) -> None:
+def _draw_lash(image: NDArray[Any], x: float, y: float, rng: np.random.Generator) -> None:
     length, tilt = rng.uniform(20, 60), rng.uniform(-0.6, 0.6)
     direction = 1 if rng.random() < 0.5 else -1
     for t in np.linspace(0, 1, 80):
@@ -71,7 +74,7 @@ def _draw_lash(image: NDArray, x: float, y: float, rng: np.random.Generator) -> 
             image[row - 1:row + 1, column - 1:column + 2] = 38
 
 
-CASES = {
+CASES: dict[str, dict[str, Any]] = {
     "realistic": dict(ratio=0.85, noise=5, lashes=12, lid=0.12),
     "low_contrast": dict(ratio=0.85, noise=6, lashes=8, lid=0.1, pupil_val=75, iris_val=110),
     "lens_band": dict(ratio=0.85, noise=5, lashes=8),

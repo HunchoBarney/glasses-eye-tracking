@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 WIDTH, HEIGHT = 640, 480
 EYE_RADIUS, LID_RADIUS, IRIS_RADIUS = 12.0, 12.8, 6.0
@@ -79,16 +82,16 @@ class Truth:
     visible: float
 
 
-def _normalize(vector: NDArray) -> NDArray:
+def _normalize(vector: NDArray[Any]) -> NDArray[Any]:
     return vector / np.linalg.norm(vector, axis=-1, keepdims=True)
 
 
-def _gaze(scene: Scene) -> NDArray:
+def _gaze(scene: Scene) -> NDArray[Any]:
     yaw, pitch = math.radians(scene.yaw), math.radians(scene.pitch)
     return np.array([math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch)])
 
 
-def _iris_axes(gaze: NDArray) -> tuple[NDArray, NDArray]:
+def _iris_axes(gaze: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any]]:
     across = _normalize(np.cross(gaze, [0.0, 1.0, 0.0]))
     return across, np.cross(across, gaze)
 
@@ -108,12 +111,12 @@ class _Camera:
         self.up = -math.sin(roll) * right + math.cos(roll) * up
         self.focal = 0.5 * WIDTH / math.tan(math.radians(scene.fov) / 2)
 
-    def rays(self) -> NDArray:
+    def rays(self) -> NDArray[Any]:
         ys, xs = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float64)
         u, v = (xs - (WIDTH - 1) / 2) / self.focal, (ys - (HEIGHT - 1) / 2) / self.focal
         return _normalize(self.forward + u[..., None] * self.right - v[..., None] * self.up)
 
-    def project(self, points: NDArray) -> tuple[NDArray, NDArray]:
+    def project(self, points: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any]]:
         """Image positions and depths."""
         relative = np.asarray(points) - self.position
         depth = relative @ self.forward
@@ -121,7 +124,7 @@ class _Camera:
                          -self.focal * (relative @ self.up) / depth + (HEIGHT - 1) / 2), axis=-1), depth
 
 
-def _hit_sphere(origin: NDArray, rays: NDArray, radius: float) -> tuple[NDArray, NDArray]:
+def _hit_sphere(origin: NDArray[Any], rays: NDArray[Any], radius: float) -> tuple[NDArray[Any], NDArray[Any]]:
     """Where rays first meet a sphere around the eye's centre, and which of them do."""
     b = rays @ origin
     discriminant = b * b - (origin @ origin - radius * radius)
@@ -130,7 +133,7 @@ def _hit_sphere(origin: NDArray, rays: NDArray, radius: float) -> tuple[NDArray,
     return origin + distance[..., None] * rays, hit
 
 
-def _lid_limits(scene: Scene, azimuth: NDArray) -> tuple[NDArray, NDArray]:
+def _lid_limits(scene: Scene, azimuth: NDArray[Any]) -> tuple[NDArray[Any], NDArray[Any]]:
     """The elevations of the upper and lower lid edge."""
     shape = np.clip(np.cos(0.5 * math.pi * np.clip(azimuth / LID_HALF_WIDTH, -1, 1)), 0, 1) ** 0.7
     if scene.closed:
@@ -142,22 +145,22 @@ def _lid_limits(scene: Scene, azimuth: NDArray) -> tuple[NDArray, NDArray]:
 @dataclass(frozen=True)
 class _Lids:
     """What the lids do at each of a set of rays from the camera."""
-    hit: NDArray  # The ray meets the lid sphere at all.
-    between_corners: NDArray
-    azimuth: NDArray
-    elevation: NDArray
-    top: NDArray
-    bottom: NDArray
+    hit: NDArray[Any]  # The ray meets the lid sphere at all.
+    between_corners: NDArray[Any]
+    azimuth: NDArray[Any]
+    elevation: NDArray[Any]
+    top: NDArray[Any]
+    bottom: NDArray[Any]
 
     @classmethod
-    def along(cls, scene: Scene, origin: NDArray, rays: NDArray) -> _Lids:
+    def along(cls, scene: Scene, origin: NDArray[Any], rays: NDArray[Any]) -> _Lids:
         point, hit = _hit_sphere(origin, rays, LID_RADIUS)
         azimuth = np.arctan2(point[..., 0], point[..., 2])
         elevation = np.arcsin(np.clip(point[..., 1] / LID_RADIUS, -1, 1))
         return cls(hit, np.abs(azimuth) < LID_HALF_WIDTH, azimuth, elevation, *_lid_limits(scene, azimuth))
 
     @property
-    def open(self) -> NDArray:
+    def open(self) -> NDArray[Any]:
         return self.between_corners & (self.elevation < self.top) & (self.elevation > self.bottom)
 
 
@@ -186,7 +189,8 @@ def render(scene: Scene, rng: np.random.Generator) -> NDArray[np.uint8]:
     return _photograph(scene, canvas, rng)
 
 
-def _draw_eye(scene: Scene, camera: _Camera, gaze: NDArray, rng: np.random.Generator) -> tuple[NDArray, NDArray]:
+def _draw_eye(scene: Scene, camera: _Camera, gaze: NDArray[Any],
+              rng: np.random.Generator) -> tuple[NDArray[Any], NDArray[Any]]:
     """Skin, lids and eyeball, and which pixels show the cornea."""
     origin, rays = camera.position, camera.rays()
     lids = _Lids.along(scene, origin, rays)
@@ -210,7 +214,8 @@ def _draw_eye(scene: Scene, camera: _Camera, gaze: NDArray, rng: np.random.Gener
     return image.astype(np.float32), cornea
 
 
-def _iris_and_pupil(scene: Scene, origin: NDArray, rays: NDArray, gaze: NDArray, sclera: NDArray) -> NDArray:
+def _iris_and_pupil(scene: Scene, origin: NDArray[Any], rays: NDArray[Any], gaze: NDArray[Any],
+                    sclera: NDArray[Any]) -> NDArray[Any]:
     with np.errstate(divide="ignore", invalid="ignore"):
         to_plane = ((IRIS_DEPTH * gaze - origin) @ gaze) / (rays @ gaze)
     point = origin + to_plane[..., None] * rays - IRIS_DEPTH * gaze
@@ -221,7 +226,7 @@ def _iris_and_pupil(scene: Scene, origin: NDArray, rays: NDArray, gaze: NDArray,
     return np.where(radius < scene.pupil_mm, scene.pupil_value, iris)
 
 
-def _iris_texture(rho: NDArray, phi: NDArray) -> NDArray:
+def _iris_texture(rho: NDArray[Any], phi: NDArray[Any]) -> NDArray[Any]:
     rng = np.random.default_rng(7)  # The same iris in every picture.
     frequencies = rng.uniform(15, 45, 4)
     phases = rng.uniform(0, 2 * math.pi, 4)
@@ -231,7 +236,7 @@ def _iris_texture(rho: NDArray, phi: NDArray) -> NDArray:
     return 1 + 0.18 * fibres - 0.15 * collarette - 0.35 * limbus
 
 
-def _draw_lashes(scene: Scene, camera: _Camera, canvas: NDArray, rng: np.random.Generator) -> None:
+def _draw_lashes(scene: Scene, camera: _Camera, canvas: NDArray[Any], rng: np.random.Generator) -> None:
     for upper, count in ((True, scene.upper_lashes), (False, scene.lower_lashes)):
         for _ in range(int(count)):
             image, depth = camera.project(_lash(scene, upper, rng))
@@ -242,7 +247,7 @@ def _draw_lashes(scene: Scene, camera: _Camera, canvas: NDArray, rng: np.random.
                           thickness, cv2.LINE_AA)
 
 
-def _lash(scene: Scene, upper: bool, rng: np.random.Generator) -> NDArray:
+def _lash(scene: Scene, upper: bool, rng: np.random.Generator) -> NDArray[Any]:
     """Points along one lash, growing out of the lid's edge and bending away from the eye."""
     azimuth = rng.uniform(-0.8, 0.8) * LID_HALF_WIDTH
     top, bottom = _lid_limits(scene, np.array(azimuth))
@@ -258,7 +263,7 @@ def _lash(scene: Scene, upper: bool, rng: np.random.Generator) -> NDArray:
     return LID_RADIUS * outward + length * (steps * direction + bend * steps ** 2 * vertical * 0.5)
 
 
-def _draw_reflections(scene: Scene, camera: _Camera, gaze: NDArray, canvas: NDArray, cornea: NDArray,
+def _draw_reflections(scene: Scene, camera: _Camera, gaze: NDArray[Any], canvas: NDArray[Any], cornea: NDArray[Any],
                       rng: np.random.Generator) -> None:
     lights = (((*scene.monitor_offset, 1.0), (1.9, 1.1), scene.monitor_reflection),
               ((0.2, 1.0, 0.4), (0.35, 0.35), scene.room_light))
@@ -269,14 +274,14 @@ def _draw_reflections(scene: Scene, camera: _Camera, gaze: NDArray, canvas: NDAr
         x, y, scale = float(image[0]), float(image[1]), camera.focal / float(depth)
         if not (0 <= x < WIDTH and 0 <= y < HEIGHT) or not cornea[int(y), int(x)]:
             continue
-        axes = tuple(max(1, int(round(0.5 * size * scale))) for size in size_mm)
+        axes = tuple(max(1, round(0.5 * size * scale)) for size in size_mm)
         glint = np.zeros(canvas.shape, np.float32)
-        cv2.ellipse(glint, (int(round(x)), int(round(y))), axes, float(rng.uniform(-10, 10)), 0, 360,
+        cv2.ellipse(glint, (round(x), round(y)), axes, float(rng.uniform(-10, 10)), 0, 360,
                     1.0, -1, cv2.LINE_AA)
         canvas += strength * cv2.GaussianBlur(glint, (0, 0), 1.0) * cornea
 
 
-def _mirror_point(camera: _Camera, centre: NDArray, light: NDArray) -> NDArray:
+def _mirror_point(camera: _Camera, centre: NDArray[Any], light: NDArray[Any]) -> NDArray[Any]:
     """Where the cornea reflects a far light into the camera. Two rounds are accurate enough."""
     point = centre
     for _ in range(2):
@@ -284,7 +289,7 @@ def _mirror_point(camera: _Camera, centre: NDArray, light: NDArray) -> NDArray:
     return point
 
 
-def _photograph(scene: Scene, canvas: NDArray, rng: np.random.Generator) -> NDArray[np.uint8]:
+def _photograph(scene: Scene, canvas: NDArray[Any], rng: np.random.Generator) -> NDArray[np.uint8]:
     """What a webcam makes of it: vignette, exposure, blur, noise and JPEG loss."""
     ys, xs = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float32)
     vignette = 1 - 0.35 * (((xs - WIDTH / 2) / WIDTH) ** 2 + ((ys - HEIGHT / 2) / HEIGHT) ** 2) * 2
@@ -299,13 +304,15 @@ def _photograph(scene: Scene, canvas: NDArray, rng: np.random.Generator) -> NDAr
         return gray
     colour = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     _, encoded = cv2.imencode(".jpg", colour, [cv2.IMWRITE_JPEG_QUALITY, scene.jpeg_quality])
-    return cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2GRAY)
+    decoded = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+    assert decoded is not None  # It was encoded just above.
+    return np.asarray(cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY), np.uint8)
 
 
-def _motion_kernel(length_px: float, angle: float) -> NDArray:
-    length = max(2, int(round(length_px)))
+def _motion_kernel(length_px: float, angle: float) -> NDArray[Any]:
+    length = max(2, round(length_px))
     kernel = np.zeros((length, length), np.float32)
     middle = (length - 1) / 2
     for step in np.linspace(-0.5, 0.5, 4 * length) * (length - 1):
-        kernel[int(round(middle + step * math.sin(angle))), int(round(middle + step * math.cos(angle)))] = 1
+        kernel[round(middle + step * math.sin(angle)), round(middle + step * math.cos(angle))] = 1
     return kernel / kernel.sum()

@@ -30,7 +30,7 @@ def main() -> int:
             "version": sdk.version,
             "abi_version": sdk.abi_version,
             "detector_version": detector_version,
-            "features": {feature.name.lower(): bool(sdk.features & feature) for feature in Feature},
+            "features": {str(feature.name).lower(): bool(sdk.features & feature) for feature in Feature},
             "cameras_opened": False,
             "camera_profile": [
                 {"role": camera.role, "device_instance_id": camera.device_instance_id,

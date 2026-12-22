@@ -7,66 +7,61 @@ who is wearing the glasses now) live in settings.json beside them.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import re
 import tempfile
 import unicodedata
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from .calibration_store import CalibrationStore, app_data_dir
 from .camera_settings import write_json
 
 
-def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _slug(name):
+def _slug(name: str) -> str:
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:40] or "wearer"
 
 
 class Wearer:
-    def __init__(self, store):
+    def __init__(self, store: CalibrationStore) -> None:
         self.store = store
         meta = store.metadata()
         self.id = store.wearer
-        self.name = meta.get("name") if isinstance(meta.get("name"), str) else store.wearer.capitalize()
-        self.created, self.used = meta.get("created"), meta.get("used")
+        self.name: str = meta["name"] if isinstance(meta["name"], str) else store.wearer.capitalize()
+        self.created = meta["created"] if isinstance(meta["created"], str) else ""
         self.has_mapping = store.load() is not None
-
-    @property
-    def first_name(self):
-        return self.name.split()[0] if self.name.split() else self.name
 
 
 class WearerStore:
     NAME_LIMIT = 40
 
-    def __init__(self, root=None):
+    def __init__(self, root: str | Path | None = None) -> None:
         self.root = Path(root or app_data_dir() / "wearers")
 
-    def store(self, wearer_id):
+    def store(self, wearer_id: str) -> CalibrationStore:
         return CalibrationStore(self.root, wearer=wearer_id)
 
-    def list(self):
+    def list(self) -> list[Wearer]:
         if not self.root.is_dir():
             return []
-        wearers = []
-        for path in sorted(self.root.glob("*.json")):
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
-                wearers.append(Wearer(self.store(path.stem)))
-        return sorted(wearers, key=lambda wearer: (wearer.created or "", wearer.name.casefold()))
+        wearers = [Wearer(self.store(path.stem)) for path in sorted(self.root.glob("*.json"))
+                   if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem)]
+        return sorted(wearers, key=lambda wearer: (wearer.created, wearer.name.casefold()))
 
-    def get(self, wearer_id):
+    def get(self, wearer_id: str) -> Wearer | None:
         if not isinstance(wearer_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wearer_id):
             return None
         store = self.store(wearer_id)
         return Wearer(store) if store.path.is_file() else None
 
     @classmethod
-    def clean_name(cls, name):
+    def clean_name(cls, name: str) -> str:
         name = " ".join(str(name or "").split())
         if not name:
             raise ValueError("Enter a name so the setup can be saved")
@@ -74,12 +69,12 @@ class WearerStore:
             raise ValueError(f"Use at most {cls.NAME_LIMIT} characters")
         return name
 
-    def find(self, name):
+    def find(self, name: str) -> Wearer | None:
         name = unicodedata.normalize("NFKC", self.clean_name(name)).casefold()
         return next((wearer for wearer in self.list()
                      if unicodedata.normalize("NFKC", wearer.name).casefold() == name), None)
 
-    def create(self, name):
+    def create(self, name: str) -> Wearer:
         """A new wearer, or the existing one with the same name."""
         name = self.clean_name(name)
         existing = self.find(name)
@@ -87,7 +82,7 @@ class WearerStore:
             return existing
         return self._create(name, self.root)
 
-    def _create(self, name, folder):
+    def _create(self, name: str, folder: str | Path) -> Wearer:
         base = _slug(name)
         wearer_id, number = base, 2
         while self.store(wearer_id).path.exists():
@@ -96,12 +91,12 @@ class WearerStore:
         store.update_metadata(name=name, created=_now(), used=_now())
         return Wearer(store)
 
-    def touch(self, wearer_id):
+    def touch(self, wearer_id: str) -> None:
         wearer = self.get(wearer_id)
         if wearer is not None:
             wearer.store.update_metadata(used=_now())
 
-    def delete(self, wearer_id):
+    def delete(self, wearer_id: str) -> None:
         wearer = self.get(wearer_id)
         if wearer is None:
             raise ValueError("That wearer is no longer saved on this PC")
@@ -111,13 +106,13 @@ class WearerStore:
 class WearerDraft:
     """Keep a new person's setup outside the list until it passes and is saved."""
 
-    def __init__(self, wearers, name):
+    def __init__(self, wearers: WearerStore, name: str) -> None:
         wearers.root.mkdir(parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=wearers.root)
         self.wearer = wearers._create(wearers.clean_name(name), self.folder.name)
         self.destination = wearers.store(self.wearer.id).path
 
-    def commit(self, settings):
+    def commit(self, settings: AppSettings) -> None:
         store = self.wearer.store
         if not store.load():
             raise OSError("No saved screen fit")
@@ -131,11 +126,11 @@ class WearerDraft:
             raise
         store.path = self.destination
 
-    def close(self):
+    def close(self) -> None:
         self.folder.cleanup()
 
 
-DEFAULT_SETTINGS = {
+DEFAULT_SETTINGS: dict[str, Any] = {
     "version": 1,
     "wearer": None,
     "appearance": "dark",
@@ -150,7 +145,7 @@ DEFAULT_SETTINGS = {
     "login_applied": False,
 }
 
-CHOICES = {
+CHOICES: dict[str, tuple[str, ...]] = {
     "appearance": ("dark", "light", "system"),
     "dot_style": ("ring", "solid"),
     "dot_size": ("small", "medium", "large"),
@@ -160,14 +155,14 @@ CHOICES = {
 
 
 class AppSettings:
-    def __init__(self, path=None):
+    def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path or app_data_dir() / "settings.json")
         self.values = dict(DEFAULT_SETTINGS)
         try:
             with self.path.open("rb") as source:
                 payload = source.read(65537)
             saved = json.loads(payload) if len(payload) <= 65536 else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             saved = {}
         if isinstance(saved, dict) and saved.get("version") == 1:
             for key, default in DEFAULT_SETTINGS.items():
@@ -180,10 +175,10 @@ class AppSettings:
                     value = default
                 self.values[key] = value
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: str) -> Any:
         return self.values[key]
 
-    def set(self, **changes):
+    def set(self, **changes: Any) -> None:
         for key, value in changes.items():
             if key not in DEFAULT_SETTINGS or key == "version":
                 raise KeyError(key)

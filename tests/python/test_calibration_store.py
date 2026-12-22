@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from eyetrack_sdk.calibration_store import CalibrationStore, app_data_dir
+from eyetrack_sdk.calibration_store import CalibrationStore, app_data_dir, same_setup
 
 
 class CalibrationStoreTests(unittest.TestCase):
@@ -112,6 +112,19 @@ class CalibrationStoreTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 store.save({"eye_mode": "fast"}, {"calibration_id": 1})
             self.assertEqual(store.path.read_text(), contents)
+
+    def test_damaged_screens_or_monitors_never_match_a_new_name(self):
+        screen = {"identity": "one", "left": 0, "top": 0, "width": 100, "height": 100, "primary": True}
+        now = {"displays": [{**screen, "identity": "two"}]}
+        self.assertTrue(same_setup({"displays": [screen]}, {"one": "GSM5B08"}, now, {"two": "GSM5B08"}))
+        for monitors in (None, [], {}, "GSM5B08", {"one": ""}, {"one": None}, {"one": ["GSM5B08"]}, {"two": "GSM5B08"}):
+            with self.subTest(monitors=monitors):
+                self.assertFalse(same_setup({"displays": [screen]}, monitors, now, {"two": "GSM5B08"}))
+                self.assertFalse(same_setup({"displays": [screen]}, monitors, now, {}))
+        for displays in (None, "one", 1, [], [1], ["one"], [screen, screen], [{**screen, "identity": ["one"]}],
+                         [{**screen, "identity": None}], [{"identity": "one"}]):
+            with self.subTest(displays=displays):
+                self.assertFalse(same_setup({"displays": displays}, {"one": "GSM5B08"}, now, {"two": "GSM5B08"}))
 
     def test_wearer_names_cannot_escape_the_store(self):
         for wearer in ("", "../x", "a/b", "x" * 65, None):

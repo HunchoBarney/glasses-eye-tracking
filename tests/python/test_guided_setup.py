@@ -1,10 +1,10 @@
 """Setup and reconnection against synthetic cameras and a temporary wearer store."""
 import os
-from pathlib import Path
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 import test_tray_app as rig
 
@@ -51,21 +51,21 @@ class GuidedSetupTests(unittest.TestCase):
     def start(self):
         self.assertIsNone(self.shell.controller.runtime)
         self.assertFalse(self.flow.name)
-        QTest.keyClick(self.window.pages["connect"]["name"], Qt.Key.Key_Return)
+        QTest.keyClick(self.window.pages["connect"].name, Qt.Key.Key_Return)
         self.until(lambda: self.flow.match_phase == "waiting" and
                    all(panel.view.view and panel.view.view.pupil for panel in self.cards.values()))
-        self.assertEqual(self.shell.current_wearer().name, "Wearer 1")
+        self.assertEqual(self.shell.wearers.current().name, "Wearer 1")
 
     @property
     def cards(self):
-        return self.window.pages["match"]["cards"]
+        return self.window.pages["match"].cards
 
     def choose_left(self):
         self.world.closed = {"left"}
         self.until(lambda: self.flow.match_phase == "waiting" and self.cards["left_eye"].choose.isEnabled()
                    and not self.cards["left_eye"].view.view.pupil and self.cards["right_eye"].view.view.pupil)
         QTest.keyClick(self.window, Qt.Key.Key_1)
-        self.assertTrue(self.shell.assignment_confirmed())
+        self.assertTrue(self.shell.setup.assignment_confirmed())
         self.world.closed.clear()
 
     def test_one_sided_dropout_never_swaps_and_open_eye_choice_is_rejected(self):
@@ -76,12 +76,12 @@ class GuidedSetupTests(unittest.TestCase):
         self.world.detection["right"] = 1
         self.until(lambda: self.cards["right_eye"].choose.isEnabled() and self.cards["right_eye"].view.view.pupil)
         self.assertEqual(self.flow.match_phase, "waiting")
-        self.assertFalse(self.shell.assignment_confirmed())
+        self.assertFalse(self.shell.setup.assignment_confirmed())
         runtime = self.shell.controller.runtime
         generation = runtime.generation
         QTest.mouseClick(self.cards["right_eye"].view, Qt.MouseButton.LeftButton)
         self.assertIn("open", self.flow.error)
-        self.assertFalse(self.shell.assignment_confirmed())
+        self.assertFalse(self.shell.setup.assignment_confirmed())
         self.assertEqual(runtime.generation, generation)
         self.choose_left()
         self.assertEqual(runtime.physical("left_eye"), "left")
@@ -94,7 +94,7 @@ class GuidedSetupTests(unittest.TestCase):
             with self.subTest(count=len(cameras)):
                 self.world.cameras = lambda: cameras
                 self.window._rescan()
-                self.assertIn(message, self.window.pages["connect"]["status"].text())
+                self.assertIn(message, self.window.pages["connect"].status.text())
                 self.assertFalse(self.window.next.isEnabled())
         self.world.cameras = lambda: (first, second, scene)
         self.until(self.window.next.isEnabled)
@@ -103,7 +103,7 @@ class GuidedSetupTests(unittest.TestCase):
     def test_exchanged_roles_with_no_compatible_map_offer_fit_not_a_dead_end(self):
         self.world.devices = {key: "left" if side == "right" else "right" for key, side in self.world.devices.items()}
         self.window.close()
-        self.shell.begin(self.flow.plan, "Alex")
+        self.shell.setup.begin(self.flow.plan, "Alex")
         self.window = self.shell.open_setup("match")
         self.flow = self.window.flow
         self.world.closed = {"left"}
@@ -126,10 +126,10 @@ class GuidedSetupTests(unittest.TestCase):
         self.window.next.click()
         self.assertFalse(self.flow.auto_start)
         self.assertIsNone(self.flow.ready_since)
-        self.until(lambda: self.window.next.isEnabled())
+        self.until(self.window.next.isEnabled)
         self.assertFalse(self.shell.stage.active)
-        self.assertNotIn("around", self.window.pages["fit"]["heading"].text())
-        view = self.window.pages["fit"]["cards"]["left_eye"].view
+        self.assertNotIn("around", self.window.pages["fit"].heading.text())
+        view = self.window.pages["fit"].cards["left_eye"].view
         view.setFocus()
         generation = self.shell.controller.runtime.generation
         QTest.keyClick(view, Qt.Key.Key_Right)
@@ -159,14 +159,14 @@ class GuidedSetupTests(unittest.TestCase):
 
     def test_auto_close_after_success_but_not_after_save_failure(self):
         self.flow.step = "done"
-        self.shell.controller._fit_saved = False
+        self.shell.controller.fit.saved = False
         now = time.monotonic_ns()
         self.window.tick(now)
         self.window.tick(now + 4_000_000_000)
         self.app.processEvents()
         self.assertTrue(self.window.isVisible())
         self.assertIn("not saved", self.window.note.text())
-        self.shell.controller._fit_saved = True
+        self.shell.controller.fit.saved = True
         self.window.tick(now + 5_000_000_000)
         self.window.tick(now + 9_000_000_000)
         self.until(lambda: self.shell.setup_window is None)
@@ -193,10 +193,10 @@ class ReturningSetupTests(unittest.TestCase):
                                  and shell.setup_window.next.isEnabled(), 6))
         window = shell.setup_window
         self.assertTrue(shell.controller.fit_suspect)
-        self.assertFalse(shell.has_mapping())
+        self.assertFalse(shell.controller.has_mapping)
         self.assertFalse(shell.can_point())
         self.assertTrue(shell.overlay.visible)
-        self.assertIn("may have moved", window.pages["screen"]["message"].text())
+        self.assertIn("may have moved", window.pages["screen"].message.text())
         self.assertIn("Up to 10 dots", window.note.text())
         self.assertFalse(shell.stage.active)
         return window
@@ -225,20 +225,20 @@ class ReturningSetupTests(unittest.TestCase):
 
     def test_a_compatible_other_mode_is_not_blocked_by_automatic_setup(self):
         shell = self.everyday()
-        shell.set_eye_mode("fast")
+        shell.camera_mode.use("fast")
         self.assertTrue(rig.pump(lambda: shell.status().action == "restore_mode", 6))
-        self.assertEqual(shell.saved_mode(), "detail")
+        self.assertEqual(shell.camera_mode.saved(), "detail")
         self.assertIsNone(shell.setup_window)
         self.assertFalse(shell.can_point())
         shell.do("restore_mode")
         self.assertTrue(rig.pump(shell.can_point, 6))
-        self.assertEqual(shell.eye_mode(), "detail")
+        self.assertEqual(shell.camera_mode.current(), "detail")
         self.assertIsNone(shell.setup_window)
 
     def test_replug_while_in_the_other_mode_restores_after_identity_check(self):
         shell = self.everyday()
-        shell.set_eye_mode("fast")
-        self.assertTrue(rig.pump(lambda: shell.saved_mode() == "detail", 6))
+        shell.camera_mode.use("fast")
+        self.assertTrue(rig.pump(lambda: shell.camera_mode.saved() == "detail", 6))
         shell.quit()
         self.world.connection = lambda config: "new-" + config.device_instance_id[-4:]
         restored = self.shell()
@@ -247,9 +247,9 @@ class ReturningSetupTests(unittest.TestCase):
         self.assertTrue(rig.pump(lambda: restored.setup_window and
                                  restored.setup_window.flow.match_phase == "waiting", 6))
         window = restored.setup_window
-        self.assertIsNone(restored.saved_mode())
-        self.assertTrue(rig.pump(lambda: window.pages["match"]["cards"]["right_eye"].view.view
-                                 and window.pages["match"]["cards"]["right_eye"].view.view.pupil, 4))
+        self.assertIsNone(restored.camera_mode.saved())
+        self.assertTrue(rig.pump(lambda: window.pages["match"].cards["right_eye"].view.view
+                                 and window.pages["match"].cards["right_eye"].view.view.pupil, 4))
         QTest.keyClick(window, Qt.Key.Key_1)
         self.world.closed.clear()
         self.assertTrue(rig.pump(lambda: restored.setup_window is None and restored.flyout.isVisible(), 5))

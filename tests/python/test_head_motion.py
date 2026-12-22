@@ -14,8 +14,8 @@ from eyetrack_sdk import Orientation, SdkError
 from eyetrack_sdk.dot_presenter import DotPresenter
 from eyetrack_sdk.head_motion import CAMERA_PROBLEM, INTERNAL_PROBLEM, HeadMotion
 from eyetrack_sdk.runtime import TrackingRuntime
-from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
 from eyetrack_sdk.samples import SourceKind
+from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from head_motion_bench import DISPLAY, FRAME, Scene, eyes, fit, screen_corners, timestamp, trial
@@ -153,7 +153,8 @@ class ScreenTests(unittest.TestCase):
         runtime.session.source_kind = SourceKind.LIVE
         motion = HeadMotion([DISPLAY], (0, 0))
         with patch("eyetrack_sdk.head_motion.CameraCapture") as camera:
-            runtime.capture_api.cameras.return_value = [SimpleNamespace(name="OBSBOT", device_id=scene.device_instance_id)]
+            runtime.capture_api.cameras.return_value = [
+                SimpleNamespace(name="OBSBOT", device_id=scene.device_instance_id)]
             with self.assertRaises(ValueError):
                 motion._capture(runtime, scene)
             camera.assert_not_called()
@@ -197,8 +198,8 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(sample.sample_time, stamp)
         self.motion.observe(None, self.now, self.now)
         self.assertFalse(self.session.estimate(self.pair, self.now).valid)
-        self.assertFalse(self.session.eye_estimates)
-        self.assertIsNone(self.session.unfiltered_point)
+        self.assertFalse(self.session.gaze.eyes)
+        self.assertIsNone(self.session.gaze.unfiltered_point)
         self.session.set_motion(None)
         self.assertTrue(self.session.estimate(self.pair, self.now).valid)
 
@@ -207,7 +208,7 @@ class MotionTests(unittest.TestCase):
                       timestamp(self.now.value_ns + 1), replace(self.now, clock_id=2), replace(self.now, valid=False)):
             self.motion.observe(self.quad, stamp, self.now)
             self.assertFalse(self.session.estimate(self.pair, self.now).valid)
-            self.assertFalse(self.session.eye_estimates)
+            self.assertFalse(self.session.gaze.eyes)
 
     def test_interpolates_at_each_eye_instead_of_using_the_latest_pose(self):
         for delta in (-30, -10, 0):
@@ -306,12 +307,12 @@ class MotionTests(unittest.TestCase):
         shifted = eyes("arm", 0, (.5, .5), self.now.value_ns, np.random.default_rng(1))
         for pair in ((None, self.pair[1]), shifted):
             self.assertFalse(self.session.estimate(pair, self.now).valid)
-            self.assertFalse(self.session.eye_estimates)
+            self.assertFalse(self.session.gaze.eyes)
         self.motion.displays += (replace(DISPLAY, identity="other", left=2560, primary=False),)
-        self.assertIsNone(self.motion.correct({i: ((.7, .5), self.now, .9) for i in range(2)}, self.now))
+        self.assertIsNone(self.motion.correct(dict.fromkeys(range(2), ((0.7, 0.5), self.now, 0.9)), self.now))
         self.motion.poses.clear()
         self.motion.observe(self.quad - [55, 0], self.now, self.now)
-        self.assertIsNone(self.motion.correct({i: ((.48, .5), self.now, .9) for i in range(2)}, self.now))
+        self.assertIsNone(self.motion.correct(dict.fromkeys(range(2), ((0.48, 0.5), self.now, 0.9)), self.now))
 
     def test_alignment_needs_distinct_gaze_samples_and_correct_saved_fit(self):
         self.motion.realign()
@@ -387,6 +388,7 @@ class PreviewFailureTests(unittest.TestCase):
                 return replace(frame, metadata=replace(frame.metadata, received_time=self.now))
             if callable(step):
                 step()
+            return None
 
         self.camera.read.side_effect = read
         with (patch("eyetrack_sdk.head_motion.time", monotonic=lambda: seconds),
@@ -429,7 +431,7 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 
-    def open_live(self, cameras, check=Mock()):
+    def open_live(self, cameras, check=lambda: None):
         rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
                "world": "usb#vid_32e4&pid_9230#c"}
         self.session.source_kind = SourceKind.LIVE

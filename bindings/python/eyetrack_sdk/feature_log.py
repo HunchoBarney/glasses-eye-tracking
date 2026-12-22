@@ -15,20 +15,23 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import Orientation
-from .experimental import EyeFeature
+from .camera_profile import EYE_ROLES
+from .live_gaze import EyeObservation
 from .samples import ClockDomain, SourceKind, Timestamp
-from .tracking import EyeObservation
+
+if TYPE_CHECKING:
+    from . import Orientation
+    from .experimental import EyeFeature
 
 log = logging.getLogger(__name__)
 
 SCHEMA = "eyetrack-feature-log"
 SCHEMA_VERSION = 1
-ROLES = ("right_eye", "left_eye")
 _ROW_FIELDS = {
     "role": str, "seq": int, "t_ns": int, "clock_id": int, "domain": str, "source": str,
     "detector": str, "valid": bool, "x": float, "y": float, "rx": float, "ry": float,
@@ -83,7 +86,7 @@ class FeatureRecorder:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Unbuffered, so that a failed write leaves nothing behind to be written twice.
         self._file = self.path.open("xb", buffering=0)
-        self.created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.created = datetime.now(UTC).isoformat(timespec="seconds")
         self._metadata, self._streams = metadata, dict(streams)
         self._detector = metadata.get("detector")
         self._flush_rows, self._flush_seconds, self._max_buffered = flush_rows, flush_seconds, max_buffered
@@ -157,7 +160,7 @@ class FeatureRecorder:
     def __enter__(self) -> FeatureRecorder:
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
         self.close()
 
     # Called with the lock held.
@@ -199,7 +202,7 @@ class FeatureRecorder:
         self.write_errors += 1
         if message not in self._logged:  # Up to 240 rows arrive per second; one trace says enough.
             self._logged.add(message)
-            log.warning(message, exc_info=True)
+            log.warning(message, exc_info=True)  # noqa: LOG014 - Every caller is handling the error.
 
 
 @dataclass(frozen=True)
@@ -215,7 +218,7 @@ def _validate_row(row: Row, line_number: int) -> None:
     for name, kind in _ROW_FIELDS.items():
         if not _has_kind(row[name], kind) and not (row[name] is None and name in _NULLABLE):
             raise ValueError(f"Feature log line {line_number}: invalid {name}")
-    if row["role"] not in ROLES:
+    if row["role"] not in EYE_ROLES:
         raise ValueError(f"Feature log line {line_number}: unknown role {row['role']!r}")
     if row["valid"] and (row["x"] is None or row["y"] is None):
         raise ValueError(f"Feature log line {line_number}: missing pupil position")
@@ -235,7 +238,7 @@ def read_feature_log(path: str | Path) -> FeatureLog:
     if not lines:
         raise ValueError("Feature log is empty")
     header = _read_header(lines[0])
-    rows = []
+    rows: list[Row] = []
     for number, line in enumerate(lines[1:], 2):
         try:
             row = json.loads(line)
@@ -285,13 +288,14 @@ def _image_point(row: Row, stream: object) -> tuple[float, float]:
 
 
 def _time(row: Row) -> int:
-    return row["t_ns"]
+    received_ns: int = row["t_ns"]
+    return received_ns
 
 
 def summarize(path: str | Path) -> dict[str, dict[str, Any]]:
     """What each recorded eye's detection was like over the whole log."""
     rows = sorted(read_feature_log(path).rows, key=_time)
-    eyes = {role: [row for row in rows if row["role"] == role] for role in ROLES}
+    eyes = {role: [row for row in rows if row["role"] == role] for role in EYE_ROLES}
     return {role: _summarize_eye(rows) for role, rows in eyes.items() if rows}
 
 
@@ -301,7 +305,7 @@ def _summarize_eye(rows: list[Row]) -> dict[str, Any]:
         "frames": len(rows),
         "valid_fraction": sum(row["valid"] for row in rows) / len(rows),
         "confidence": {f"p{int(q * 100)}": _percentile(confidences, q) for q in (0.1, 0.5, 0.9)},
-        "losses": sum(before["valid"] and not after["valid"] for before, after in zip(rows, rows[1:])),
+        "losses": sum(before["valid"] and not after["valid"] for before, after in pairwise(rows)),
         "longest_gap_ms": _longest_gap_ns(rows) / 1e6,
         "duration_s": (_time(rows[-1]) - _time(rows[0])) / 1e9,
         "reasons": dict(Counter(row["reason"] for row in rows if row["reason"])),
@@ -311,7 +315,7 @@ def _summarize_eye(rows: list[Row]) -> dict[str, Any]:
 def _longest_gap_ns(rows: list[Row]) -> int:
     """The longest time without a valid frame, counting the start and end of the log."""
     marks = [_time(rows[0]), *(_time(row) for row in rows if row["valid"]), _time(rows[-1])]
-    return max(after - before for before, after in zip(marks, marks[1:]))
+    return max(after - before for before, after in pairwise(marks))
 
 
 def _percentile(ordered: list[float], fraction: float) -> float:

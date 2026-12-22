@@ -6,6 +6,8 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
+from orientation import turned_point
+
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status
 from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
 from eyetrack_sdk.native import ImageView
@@ -53,7 +55,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
         self.assertEqual(bytes(data), original)
         for orientation in Orientation:
             transformed = self.api.detect(data, 120, 80, 120, PixelFormat.GRAY8, orientation)
-            expected = self.sdk.map_point(120, 80, orientation, feature.x, feature.y)
+            expected = turned_point(120, 80, orientation, feature.x, feature.y)
             self.assertAlmostEqual(transformed.x, expected[0], delta=0.5)
             self.assertAlmostEqual(transformed.y, expected[1], delta=0.5)
 
@@ -193,7 +195,8 @@ class ExperimentalFeatureTests(unittest.TestCase):
 
     def occluded_scene(self, seed, occluder):
         rng = random.Random(1000 + seed)
-        cx, cy, radius, angle = rng.uniform(110, 210), rng.uniform(90, 150), rng.uniform(14, 26), rng.uniform(0, math.pi)
+        cx, cy = rng.uniform(110, 210), rng.uniform(90, 150)
+        radius, angle = rng.uniform(14, 26), rng.uniform(0, math.pi)
         extra = (dict(band=(cx + rng.uniform(-radius, radius), rng.uniform(15, 35))) if occluder == "band"
                  else dict(lid=0.4))
         data = self.noisy_eye(320, 240, cx, cy, radius, noise=5, seed=seed, angle=angle, **extra)
@@ -290,7 +293,7 @@ class ExperimentalFeatureTests(unittest.TestCase):
                 feature = self.api.refine(
                     reflected, 180, 130, 180, PixelFormat.GRAY8, orientation, prior=prior)
                 self.assertTrue(feature.valid)
-                x, y = self.sdk.map_point(180, 130, orientation, center[0], center[1])
+                x, y = turned_point(180, 130, orientation, center[0], center[1])
                 self.assertAlmostEqual(feature.x, x, delta=1)
                 self.assertAlmostEqual(feature.y, y, delta=1)
                 self.assertAlmostEqual(feature.radius_x, center[2], delta=1)

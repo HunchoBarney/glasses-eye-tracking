@@ -4,7 +4,6 @@ import unittest
 
 from eyetrack_sdk.dot_presenter import DotPresenter
 
-
 MS = 1_000_000
 
 

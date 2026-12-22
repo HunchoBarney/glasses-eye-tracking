@@ -7,10 +7,11 @@ camera IDs can arrive inside an exception, so they are removed here.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import re
 import sys
 import threading
+from pathlib import Path
+from types import TracebackType
 
 PACKAGE = __package__
 FILE_NAME = "errors.log"
@@ -29,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 def without_private_text(text: str) -> str:
     """Keep the names of our own source files; drop every other path and all camera IDs."""
-    def source_name(match: re.Match) -> str:
+    def source_name(match: re.Match[str]) -> str:
         name = re.split(r"[\\/]", match[0][1:-1])[-1]
         return name if name.endswith((".py", ".pyw")) else "<path>"
 
@@ -50,9 +51,9 @@ class _TwoSmallFiles(logging.FileHandler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._make_room(len(self.format(record).encode(self.encoding)))
+            self._make_room(len(self.format(record).encode("utf-8")))
             super().emit(record)  # Opens the file first, which can fail too.
-        except Exception:  # As RotatingFileHandler does: logging must never break the app.
+        except Exception:  # noqa: BLE001 - As RotatingFileHandler does: logging must never break the app.
             self.handleError(record)
 
     def _make_room(self, size: int) -> None:
@@ -112,12 +113,12 @@ def _log_uncaught_exceptions() -> None:
     """pythonw has no console, so without this an uncaught exception leaves no trace."""
     previous_hook, previous_thread_hook = sys.excepthook, threading.excepthook
 
-    def uncaught(kind, error, trace) -> None:
+    def uncaught(kind: type[BaseException], error: BaseException, trace: TracebackType | None) -> None:
         if issubclass(kind, Exception):
             logger.error("Uncaught exception", exc_info=(kind, error, trace))
         previous_hook(kind, error, trace)
 
-    def uncaught_in_thread(args) -> None:
+    def uncaught_in_thread(args: threading.ExceptHookArgs) -> None:
         if args.exc_value is not None and issubclass(args.exc_type, Exception):
             name = args.thread.name if args.thread else "unknown"
             logger.error("Uncaught exception in thread %s", name,

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from eyetrack_sdk import Sdk, SdkError, Status
-from eyetrack_sdk.capture import CaptureApi, CameraCapture, _Config, _Info
+from eyetrack_sdk.capture import CameraCapture, CaptureApi, _Config, _Info
 from eyetrack_sdk.samples import CameraRole, ClockDomain, SampleApi
 
 
