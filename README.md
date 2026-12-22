@@ -1,8 +1,12 @@
 # EyeTrack
 
-## Windows: install or update the tray app
+EyeTrack shows where you are looking. It runs in the Windows tray, uses the small cameras on a pair of 3D-printed glasses, and draws a dot on the screen. Pictures from the cameras stay in memory and are never saved by the app.
 
-Use 64-bit Python 3.13 and Visual Studio 2022 Build Tools with **Desktop development with C++**, the Windows SDK and CMake 3.25 or newer. In PowerShell, from this checkout:
+Was EyeTrack sent to you as a ZIP? You do not need this page. Extract it and open **EyeTrack**.
+
+## Install from source
+
+You need 64-bit Python 3.13 and Visual Studio 2022 Build Tools with **Desktop development with C++**. Keep its Windows SDK and CMake options selected. In PowerShell, from this folder:
 
 ```powershell
 py -3.13 -m venv .venv
@@ -11,21 +15,40 @@ py -3.13 -m venv .venv
 .\EyeTrack.bat
 ```
 
-For an update, quit EyeTrack from the tray before replacing its DLL. Skip the first command if the project venv already exists. Repeat the install and verification steps after updating the checkout. Do not copy an older DLL into a new checkout. Verification builds `.build/windows-msvc/Release/eyetrack_sdk.dll`, tests the SDK without live cameras, stages the C package under `.build/`, and tests an installed consumer. It does not install software globally. Debug builds use `eyetrack_sdkd.dll`.
+The third line builds the camera library and runs all the tests with simulated glasses. It takes a few minutes and installs nothing outside this folder.
 
-If `python` cannot import `cv2` or `PySide6`, check that you used this checkout’s `.venv`, not the system interpreter. To inspect a build without opening any camera:
+**To update:** quit EyeTrack from the tray, get the new source, then run the last three lines again.
 
-```powershell
-$env:PYTHONPATH = "$PWD\bindings\python"
-.\.venv\Scripts\python -m eyetrack_sdk --library .build\windows-msvc\Release\eyetrack_sdk.dll
-```
+## First use
 
-The tray app uses a saved wearer profile. A visible dot is not proof of valid gaze or accuracy. See [DESIGN.md](DESIGN.md) for tracking limitations. Camera diagnostics require an explicit profile; keep camera IDs and recordings private. The separate labelled recording tool is for approved sessions only, outside repositories and synced folders.
+1. Put the glasses on, plug them in and press **Start**.
+2. Close your left eye and pick the picture that shows it closed. If you can't wink, cover the camera under your left eye.
+3. Follow the dots until setup closes.
 
-### Try small turns and nods (Windows preview)
+EyeTrack remembers you. Next time it starts tracking without asking anything. It asks for the eye picture again after you unplug the cameras, and offers a short check if the glasses seem to have moved.
 
-With a working dot and the confirmed three-camera glasses, open **Settings → Cameras → Align screen**. Sit as you did for the screen fit. The scene camera needs all four dark edges of your main monitor against a lighter background. Follow the dot on the temporary panel. This checks your existing fit; it does not replace it. Later activations check just the center.
+| Shortcut | What it does |
+|---|---|
+| Ctrl+Alt+G | Show or hide the dot |
+| Ctrl+Alt+J | Jump the pointer to where you look |
+| Ctrl+Alt+Space | Correct a dot that sits slightly off: look at the mouse pointer, hold still and press |
+| Ctrl+Alt+P | Pause and close the cameras |
 
-The scene camera is off at startup. This preview is for one session, the main monitor and the visual dot only. Jump and Fix offset are disabled. A dashed dot with a large halo is a hold, not current gaze. After losing sight of the display use **Align again**; **Turn off** restores normal head-still tracking. Check fit separately if the glasses slip or a camera arm moves.
+A visible dot does not prove that it is accurate. A dashed ring means EyeTrack cannot see your eyes right now and is holding the last position.
 
-Run `.\.venv\Scripts\python tools\head_motion_bench.py` for a repeatable software-only test (no cameras or screenshots).
+### Small head movements (preview)
+
+Normal tracking expects your head to stay still. To try small turns and nods, choose **Head movement** in the tray menu, then **Start preview**, and follow the dots. The scene camera needs to see all four dark edges of your main monitor. The preview lasts until you turn it off or quit, and pointer actions are off while it runs.
+
+## If something goes wrong
+
+- **The library is not built, or does not match:** run the `verify.py` line again. Do not copy a DLL from another folder.
+- **Python cannot import `cv2` or `PySide6`:** use this folder's `.venv`, not the Python installed on the system.
+- **No glasses found:** close other apps that use cameras, and check desktop app access under Windows Settings, Privacy & security, Camera.
+
+## More
+
+- [DESIGN.md](DESIGN.md): how it works, with a diagram.
+- [AGENTS.md](AGENTS.md): rules for anyone changing the code.
+- [tools/portable/README.md](tools/portable/README.md): making the ZIP.
+- [docs/history.md](docs/history.md): earlier versions and measurements.

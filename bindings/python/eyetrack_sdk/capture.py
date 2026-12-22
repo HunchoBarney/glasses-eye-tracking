@@ -6,7 +6,7 @@ import threading
 import weakref
 from dataclasses import dataclass
 
-from . import PixelFormat, Sdk, SdkError, _ImageBuffer
+from . import PixelFormat, Sdk, SdkError, Status, _ImageBuffer
 from .samples import CameraRole, FrameMetadata, Timestamp, _FrameMetadata, _Timestamp, _check_sample_abi, _integer
 
 
@@ -135,7 +135,7 @@ class CaptureApi:
             values = (_CameraInfo * capacity)()
             status = self.sdk._native.et_enumerate_cameras(
                 values if capacity else None, capacity, ct.sizeof(_CameraInfo), ct.byref(count))
-            if status == 2 or count.value > capacity:
+            if status == Status.BUFFER_TOO_SMALL or count.value > capacity:
                 continue
             self.sdk._check(status)
             return tuple(CameraInfo(item.device_id.decode("utf-8"), item.name.decode("utf-8"), item.backend)
@@ -202,7 +202,7 @@ class CameraCapture:
             status = self._api.sdk._native.et_capture_read(
                 self._handle, ct.byref(self._destination), ct.byref(metadata),
                 ct.byref(skipped), _integer(timeout_ms, 32))
-            if status in (8, 17):
+            if status in (Status.NO_DATA, Status.TIMED_OUT):
                 return None
             if status:
                 stats = self.stats()

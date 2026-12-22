@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Sequence
 
-from . import Feature, Orientation, PixelFormat, Sdk
+from . import Feature, Orientation, PixelFormat, Sdk, Status
 
 
 class ClockDomain(IntEnum):
@@ -386,10 +386,11 @@ class VirtualSource:
                 self._handle, _integer(position_ns, 64, signed=True), _boolean(latest),
                 ct.byref(result), ct.byref(skipped)
             )
-            if status not in (8, 9):
+            no_sample = status in (Status.NO_DATA, Status.END_OF_STREAM)
+            if not no_sample:
                 self._api.sdk._check(status)
-            self.skipped, self.exhausted = skipped.value, status == 9
-            if status in (8, 9):
+            self.skipped, self.exhausted = skipped.value, status == Status.END_OF_STREAM
+            if no_sample:
                 return None
             return GazeSample._from_native(result)
 
