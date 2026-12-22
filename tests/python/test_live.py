@@ -443,7 +443,8 @@ class LiveWorkerTests(unittest.TestCase):
 
     def test_a_failed_presence_check_never_reads_as_glasses_off(self):
         late = lambda stamp: replace(stamp, value_ns=stamp.value_ns + 150_000_000)
-        with patch("eyetrack_sdk.runtime.EyePresence.observe", side_effect=ValueError("bad frame")),                 self.assertLogs("eyetrack_sdk.runtime", "ERROR"):
+        with patch("eyetrack_sdk.runtime.EyePresence.observe", side_effect=ValueError("bad frame")), \
+                self.assertLogs("eyetrack_sdk.runtime", "ERROR"):
             self.run_eye_frames(post_process_clock=late)
         stream = self.runtime.streams["right_eye"]
         self.assertEqual(stream.supported.total, 0, "no pupil was tracked")

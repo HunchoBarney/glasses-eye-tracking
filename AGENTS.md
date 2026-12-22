@@ -54,7 +54,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 | `tests/` | C++ and Python tests |
 | `tools/` | Build check, packaging, camera diagnostics and benches |
 
-The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profile `cameras.json`, and one file per person in `wearers\`. These hold numbers and text only. If there is no `cameras.json`, a source checkout falls back to `.local/cameras.windows.json`. Old files must keep loading.
+The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profile `cameras.json`, and one file per person in `wearers\`. Errors go to `errors.log`, and the older ones to `errors.log.1`. All of these hold numbers and text only. Never log images, gaze points or a wearer's name. If there is no `cameras.json`, a source checkout falls back to `.local/cameras.windows.json`. Old files must keep loading.
 
 ## Build and test
 

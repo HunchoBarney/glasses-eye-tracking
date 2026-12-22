@@ -14,6 +14,7 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 | 19 Nov | Detector 9 and saved fits per wearer. The project moved to git |
 | 20 Nov | The gaze dot stops disappearing. A tray app replaces the browser page and `live.py`. A second detector, `pure`, is added as an option |
 | 20 Dec | Safer pointer actions, recovery of doubtful fits, the portable ZIP, the head-movement preview, the current look, main-screen fits |
+| 21 to 22 Dec | The code is rewritten into small named parts. The unused marker code, 3D eye model and old Tk windows are deleted, and a local error log is added |
 
 ### Designs that were dropped
 
