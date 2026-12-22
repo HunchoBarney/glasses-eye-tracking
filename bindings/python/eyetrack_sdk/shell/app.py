@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 import getpass
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from ..calibration_store import app_data_dir
 from ..camera_settings import CameraSettings, connection_stamp
 from ..desktop import Display, win32_displays
 from ..dot_presenter import DotPresenter
+from ..error_log import start_error_log
 from ..feature_log import FeatureRecorder
 from ..hotkeys import DEFAULT_SHORTCUTS, GlobalHotkeys, StartWithWindows, WM_HOTKEY
 from ..onboarding import EYE_ROLES, plan_cameras, write_profile
@@ -46,6 +48,8 @@ from .overlay import AlignScreen, DotOverlay, OffsetTarget, ScreenFitStage, phys
 from .settings_window import SettingsWindow
 from .setup_window import SetupWindow
 from .widgets import app_image, draw_icon
+
+logger = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[4]
 LIBRARY_CANDIDATES = tuple(REPO / ".build" / preset / configuration / filename
@@ -221,6 +225,7 @@ class TrayApp(QObject):
             try:
                 self._open_camera_settings()
             except (OSError, ValueError):
+                logger.warning("Could not read the saved cameras", exc_info=True)
                 self.profile_problem = "We couldn’t read the saved camera list. Start to check the pair again."
         self.update_displays()
         theme.refresh(self.settings["appearance"])
@@ -297,9 +302,10 @@ class TrayApp(QObject):
         from ..capture import CaptureApi
         return CaptureApi(self._sdk()).cameras()
 
-    def _open_camera_settings(self):
+    def _open_camera_settings(self, eye_mode=None):
         read = self.sim.connection if self.sim is not None else connection_stamp
-        self.camera_settings = CameraSettings(self.profile_path, self.enumerate_cameras, read_connection=read)
+        self.camera_settings = CameraSettings(self.profile_path, self.enumerate_cameras, eye_mode=eye_mode,
+                                              read_connection=read)
         self.controller.camera_settings = self.camera_settings
         self.profile_problem = None
 
@@ -351,6 +357,7 @@ class TrayApp(QObject):
             try:
                 found = win32_displays()
             except OSError:
+                logger.warning("Could not list the screens", exc_info=True)
                 return
         else:
             primary = QGuiApplication.primaryScreen()
@@ -567,6 +574,7 @@ class TrayApp(QObject):
                 raise OSError("No matching saved fit")
             store.save_offset(offset)
         except OSError:
+            logger.warning("Could not save the dot adjustment", exc_info=True)
             self.notify(title, "Only for now. Could not save this change.", kind="warning", actions=actions)
             return
         self.notify(title, "Saved for this wearer.", kind="success", actions=actions, seconds=8 if actions else 3)
@@ -681,6 +689,7 @@ class TrayApp(QObject):
                 self.selected_name = draft.wearer.name
                 committed = True
         except OSError:
+            logger.warning("Could not save the new wearer", exc_info=True)
             self.notify("Could not save this wearer", "Your previous selection is unchanged.", kind="warning")
         if not committed:
             store, was_paused, self._setup_suspended = self._before_add
@@ -693,6 +702,7 @@ class TrayApp(QObject):
         try:
             draft.close()
         except OSError:
+            logger.warning("Could not remove temporary setup data", exc_info=True)
             self.notify("Could not remove temporary setup data", kind="warning")
         self._status = None
         self._refresh_wearers()
@@ -714,6 +724,7 @@ class TrayApp(QObject):
             self.settings.set(wearer=wearer.id)
             self.selected_name = wearer.name
         except OSError:
+            logger.warning("Could not switch wearer", exc_info=True)
             self.notify("Could not switch wearer", "Check that EyeTrack can save settings.", kind="warning")
             return
         self._setup_suspended = False
@@ -744,6 +755,7 @@ class TrayApp(QObject):
         try:
             self.settings.set(**changes)
         except OSError:
+            logger.warning("Could not save settings", exc_info=True)
             self.notify("Could not save settings", "Check folder permissions and try again.", kind="warning")
             if self.settings_window is not None:
                 self.settings_window.show_page(self.settings_window.page)
@@ -786,6 +798,7 @@ class TrayApp(QObject):
             self.login.set(enabled, self.start_command())
             self.settings.set(start_at_login=enabled, login_applied=True)
         except OSError as error:
+            logger.warning("Could not change Start with Windows", exc_info=True)
             self.notify("Could not change Start with Windows", str(error), kind="warning")
 
     def hotkey_failures(self):
@@ -957,6 +970,7 @@ class TrayApp(QObject):
             try:
                 self.controller.calibration_store.save_scene_reference(self._scene_key, motion.reference.tolist())
             except OSError:
+                logger.warning("Could not save the screen alignment", exc_info=True)
                 self.notify("Alignment only for this session", "Your existing fit is unchanged.", kind="warning")
                 return
             self.notify("Head movement on", "Main display only · Pointer actions are off")
@@ -1258,7 +1272,7 @@ class TrayApp(QObject):
             other = averages.get(EYE_ROLES[1 - EYE_ROLES.index(role)])
             if average < 0.6 and other is not None and other >= 0.8:
                 weak = role
-        error = (state.get("connection") or {}).get("error") or ""
+        fault = controller.fault
         saved_mode = self._offered_mode()
         return {"setup_needed": self.setup_needed, "paused": self.paused,
                 "choose_wearer": self.setup_needed and self.settings["wearer"] == "" and bool(self.wearer_list()),
@@ -1268,8 +1282,7 @@ class TrayApp(QObject):
                                if saved_mode != self.eye_mode() else None),
                 "shortcut_failures": self.hotkey_failures(),
                 "connection": controller.connection_state, "retrying": not self.paused,
-                "no_cameras": "could not open" in error.lower() and "found" in error.lower(),
-                "camera_busy": "in use" in error.lower(),
+                "fault": fault.code if fault else None,
                 "confirmed": getattr(runtime, "assignment_confirmed", True) if runtime else True,
                 "calibrating": stage in ("calibrate", "validate"),
                 "checking_fit": bool(self.setup_window and self.setup_window._checking),
@@ -1280,8 +1293,7 @@ class TrayApp(QObject):
                 "aligning": bool(self.alignment),
                 "can_point": self.can_point() if self.settings["show_dot"] else controller.gaze_pixel() is not None,
                 "offscreen": bool(dot.get("edge")), "one_eye": one_eye, "weak_eye": weak,
-                "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0,
-                "overlay_error": state.get("overlay_error")}
+                "lost_for_s": (now_ns - self._lost_since) / 1e9 if self._lost_since else 0}
 
     def status(self):
         if self._status is None:
@@ -1335,6 +1347,7 @@ class TrayApp(QObject):
         try:
             cameras = scan.result()
         except (OSError, RuntimeError, ValueError):
+            logger.warning("Could not list the cameras", exc_info=True)
             self.scan_problem = "Windows could not list cameras. Check camera access in Windows Settings, then retry."
             return ()
         self.scan_problem = None
@@ -1344,6 +1357,7 @@ class TrayApp(QObject):
         try:
             return load_camera_profile(self.profile_path) if self.profile_path.is_file() else None
         except (OSError, ValueError):
+            logger.warning("Could not read the saved cameras", exc_info=True)
             return None
 
     def wearer_name(self, name):
@@ -1372,30 +1386,42 @@ class TrayApp(QObject):
         self._begin_wearer(name)
         changed = not plan.from_profile or plan.scene_changed
         if changed:
-            target = self.data / "cameras.json"
-            saved = self.saved_profile()
-            mode = self.eye_mode()
-            runtime = self.controller.runtime
-            trusted = (plan.scene_changed and self.assignment_confirmed() and runtime.profile == saved and
-                       tuple(config.device_instance_id for role in EYE_ROLES for config in saved if config.role == role)
-                       == tuple(camera.device_id for camera in plan.eyes))
-            connections = self.controller.runtime.camera_connections if trusted else None
-            state_path = target.with_name(target.stem + ".settings.json")
-            state_path.unlink(missing_ok=True)
-            write_profile(target, plan, saved=saved)
-            self.profile_path = target
-        if changed or self.camera_settings is None:
+            self._save_cameras(plan)
+        elif self.camera_settings is None:
             self._open_camera_settings()
-            if changed and self.camera_settings.eye_mode != mode:
-                self.camera_settings.set_mode(mode)
-            if changed and trusted and all(connections.values()):
-                self.camera_settings.confirm(self.camera_settings.profile, connections)
         self._setup_suspended = False
         self.paused = False
         if self.controller.runtime is None and self.controller._closing_worker is None:
             self._start_cameras()
         elif changed or self.controller.connection_state in ("error", "stopping"):
             self.controller.stop(restart=True)
+
+    def _save_cameras(self, plan):
+        """Replace the saved cameras. The old files stay until the new profile is on disk."""
+        saved = self.saved_profile()
+        connections = self._still_confirmed(plan, saved)
+        eye_mode = self.camera_settings.eye_mode if self.camera_settings else None
+        target = self.data / "cameras.json"
+        try:
+            write_profile(target, plan, saved=saved)
+            self.profile_path = target
+            self._open_camera_settings(eye_mode)
+            self.camera_settings.forget_confirmation()
+            if connections:
+                self.camera_settings.confirm(self.camera_settings.profile, connections)
+        except OSError as error:
+            logger.warning("Could not save the cameras", exc_info=True)
+            raise OSError("Could not save the cameras. Check folder permissions and try again.") from error
+
+    def _still_confirmed(self, plan, saved):
+        """The eye connections, when only the front camera changed and the wearer already matched this pair."""
+        runtime = self.controller.runtime
+        if not plan.scene_changed or not self.assignment_confirmed() or runtime.profile != saved:
+            return None
+        saved_eyes = [config.device_instance_id for role in EYE_ROLES for config in saved if config.role == role]
+        if saved_eyes != [camera.device_id for camera in plan.eyes] or not all(runtime.camera_connections.values()):
+            return None
+        return runtime.camera_connections
 
     def assignment_confirmed(self):
         runtime = self.controller.runtime
@@ -1499,8 +1525,6 @@ class TrayApp(QObject):
                 return "failed", "Your setup changed. Check the glasses before using the dot."
             self.measure.setdefault("screen_fit_done_ns", time.monotonic_ns())
             return "passed", None
-        if "cancel" in (message or "").lower():
-            return "failed", "Stopped. Start again when you are ready."
         return "failed", message or "The fit did not pass. Start again when you are ready."
 
     def _cancel_screen_fit(self):
@@ -1578,6 +1602,7 @@ def main(argv=None):
         from ..sim import SimWorld
         simulate = SimWorld()
         data = data or tempfile.mkdtemp(prefix="eyetrack-sim-")
+    start_error_log(Path(data or app_data_dir()))
     shell = TrayApp(qt_app, data_dir=data, library=args.library, profile=args.profile, simulate=simulate,
                     detector=args.detector, record_features=args.record_features)
     if instance is not None:

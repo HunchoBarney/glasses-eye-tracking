@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
+from ..errors import FaultCode
 from ..onboarding import EYE_ROLES, STEPS, TOO_MANY_PAIRS, SetupFlow
 from . import theme
 from .eye_view import EyeViewWidget
@@ -20,6 +21,11 @@ from .instrument import Illustration
 from .widgets import Icon, Label, Segmented, Wordmark, button, card, matrix
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
+CAMERA_PROBLEMS = {
+    FaultCode.CAMERA_BUSY: "Another app is using a camera.",
+    FaultCode.CAMERA_DENIED: "Windows is blocking the cameras. Turn on camera access for desktop apps in "
+                             "Windows settings.",
+}
 
 
 class Pages(QStackedWidget):
@@ -489,10 +495,13 @@ class SetupWindow(QWidget):
         if self._recovery:
             page = self.pages[shown]
             page["heading"].setText("Tracking paused" if self.env.paused else "Check the eye cameras")
-            error = (controller.state.get("connection") or {}).get("error") or ""
-            detail = ("Another app is using a camera." if "in use" in error.lower() else
-                      "We need two live pictures. One or both cameras aren’t sending images.")
-            page["lead"].setText("Resume when you’re ready." if self.env.paused else detail)
+            page["lead"].setText("Resume when you’re ready." if self.env.paused else
+                                 self._camera_problem(controller.fault))
+
+    @staticmethod
+    def _camera_problem(fault):
+        return CAMERA_PROBLEMS.get(fault.code if fault else None,
+                                   "We need two live pictures. One or both cameras aren’t sending images.")
 
     def _size_note(self):
         self.note.setFixedHeight(self.note.heightForWidth(self.width() - 48))
