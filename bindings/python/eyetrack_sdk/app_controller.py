@@ -94,7 +94,6 @@ class AppController:
         self.display_fault: Fault | None = None
         self._steady = {}
         self._retry_point = None  # Where the dot waits, greyed, while the cameras reconnect.
-        self._undrawn_since = None
         self._motion_fit_id: int | None = None
         self._publish()
 
@@ -795,12 +794,9 @@ class AppController:
         if reference_fault and self._active():
             self._draw(self._abandon_unseen_fit)
         dot_fault = self._draw(self._present_dot)
-        if dot_fault:
-            self.desktop_dot.forget()
-            self._retire_stuck_dot(dot_fault)
-        else:
-            self._undrawn_since = None
         self.display_fault = dot_fault or reference_fault
+        if dot_fault:
+            self._retire_stuck_dot(dot_fault)
 
     def _draw(self, draw) -> Fault | None:
         try:
@@ -812,16 +808,11 @@ class AppController:
         return None
 
     def _retire_stuck_dot(self, fault):
-        """A dot that is no longer redrawn still looks live. After as long as a
-        blink may last, grey it where it is, or hide it if that fails too."""
-        now = time.monotonic()
-        if self._undrawn_since is None:
-            self._undrawn_since = now
+        """A dot that was not redrawn still looks live. Grey it where it is at
+        once, or hide it if that fails too."""
         dot = self.desktop_dot
-        if dot.drawn_at is None or now - self._undrawn_since < DotPresenter.BLINK_NS / 1e9:
-            return
-        if self._draw(lambda: dot.show_error(dot.drawn_at, fault.message)):
-            dot.forget()
+        dot.forget()
+        if dot.drawn_at is not None and self._draw(lambda: dot.show_error(dot.drawn_at, fault.message)):
             self._draw(dot.hide)
 
     def _abandon_unseen_fit(self):

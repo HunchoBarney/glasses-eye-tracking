@@ -1204,34 +1204,40 @@ class LiveCalibrationControlTests(unittest.TestCase):
         self.fail_drawing("tracking")
         self.dot_marker.hide.reset_mock()
         with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
-            for _ in range(11):
+            for frame in range(20):
                 self.gaze((0.7, 0.5))
-            self.assertFalse(self.published()["output"]["visible"], "a short failure changes nothing on screen")
-            for _ in range(4):
-                self.gaze((0.7, 0.5))
+                with self.subTest(failed_frames=frame + 1):
+                    last = self.dot_marker.present.call_args
+                    self.assertEqual((last.args[0], last.kwargs["state"]), (shown, "error"))
+                    self.assertEqual(self.dot()["state"], "error")
+                    self.assert_no_gaze_action()
         self.assertEqual(len(logs.records), 1)
-        last = self.dot_marker.present.call_args
-        self.assertEqual((last.args[0], last.kwargs["state"]), (shown, "error"))
-        self.assertEqual(self.dot()["state"], "error")
-        self.assert_no_gaze_action()
         self.dot_marker.hide.assert_not_called()
+        self.assertTrue(self.controller.has_mapping)
 
         self.dot_marker.present.side_effect = None
         self.gaze((0.7, 0.5))
         self.assertEqual(self.dot()["state"], "tracking")
         self.assertIsNone(self.published()["fault"])
 
-    def test_a_dot_that_cannot_be_drawn_at_all_is_hidden(self):
+    def test_a_dot_that_cannot_be_drawn_at_all_is_hidden_at_once(self):
         self.complete_calibration()
         self.gaze((0.5, 0.5))
         self.fail_drawing("tracking", "error")
         self.dot_marker.hide.reset_mock()
-        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
-            for _ in range(20):
+        with self.assertLogs("eyetrack_sdk.app_controller", "ERROR") as logs:
+            for frame in range(20):
                 self.gaze((0.5, 0.5))
-        self.dot_marker.hide.assert_called_once_with()
-        self.assertFalse(self.published()["output"]["visible"])
+                with self.subTest(failed_frames=frame + 1):
+                    self.dot_marker.hide.assert_called_once_with()
+                    self.assertFalse(self.published()["output"]["visible"])
+        self.assertEqual(len(logs.records), 1)
         self.assertTrue(self.controller.has_mapping)
+
+        self.dot_marker.present.side_effect = None
+        self.gaze((0.5, 0.5))
+        self.assertEqual(self.dot()["state"], "tracking")
+        self.assertIsNotNone(self.controller.gaze_pixel())
 
     def test_a_failed_drawing_never_brings_back_a_hidden_dot(self):
         self.complete_calibration()
