@@ -54,6 +54,7 @@ class ErrorLogTests(unittest.TestCase):
             r'File "C:\Users\Sam Lee\project\app.py", line 3',
             r'''[Errno 13] Permission denied: "C:\\Users\\Sam O'Lee\\sam-lee.json"''',
             r"Could not read C:\Users\Sam Lee\wearers\sam-lee.json today",
+            r"Could not read \\nas\Users\Sam Lee\sam-lee.json today",
             "[Errno 2] No such file: '/home/sam-lee/wearers/sam-lee.json'",
             r"\\?\usb#vid_32e4&pid_9230&mi_00#7&1a2b3c&0&0000#{guid} is missing",
             r"USB\VID_32E4&PID_9230&MI_00\7&1A2B3C&0&0000 is missing",
