@@ -122,7 +122,7 @@ class SimulatedApp:
         shell, stage = self.shell, self.shell.stage
         note = shell.setup_window.note.text() if shell.setup_window else None
         raise TimeoutError(f"Still waiting after {timeout} s. Cameras: {shell.controller.connection_state}. "
-                           f"Status: {shell.status()['title']}. Setup: {note}. Fit: {stage.detail}, {stage.reason}")
+                           f"Status: {shell.status().title}. Setup: {note}. Fit: {stage.detail}, {stage.reason}")
 
     def wait(self, seconds: float) -> None:
         end = time.perf_counter() + seconds

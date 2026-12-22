@@ -51,10 +51,9 @@ class _TwoSmallFiles(logging.FileHandler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             self._make_room(len(self.format(record).encode(self.encoding)))
-        except Exception:  # As the standard handlers do: logging must never break the app.
+            super().emit(record)  # Opens the file first, which can fail too.
+        except Exception:  # As RotatingFileHandler does: logging must never break the app.
             self.handleError(record)
-            return
-        super().emit(record)
 
     def _make_room(self, size: int) -> None:
         path = Path(self.baseFilename)
