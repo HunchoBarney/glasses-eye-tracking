@@ -23,7 +23,8 @@ class CameraMode:
         return MODE_LABELS[self.current()]
 
     def saved(self) -> str | None:
-        """The other mode, when this wearer has a trusted fit for it. Someone being added has none yet."""
+        """The other mode, when this wearer has a trusted fit for it. Someone being added has none yet.
+        Raises OSError when the wearer's file cannot be opened right now, which says nothing about its fits."""
         return None if self.shell.wearers.draft else self.shell.controller.saved_fit_mode()
 
     def offered(self) -> str | None:
@@ -36,7 +37,10 @@ class CameraMode:
             return None
         key = controller.cameras.runtime_id, controller.displays, controller.fit.store
         if self._offer is None or self._offer[0] != key:
-            self._offer = key, self.saved()
+            try:
+                self._offer = key, self.saved()
+            except OSError:
+                return None  # Nothing to remember yet: the next call looks again.
         return self._offer[1]
 
     def use(self, mode: str) -> None:
@@ -53,7 +57,11 @@ class CameraMode:
 
     def restore(self) -> None:
         """Go back to the mode of the saved fit."""
-        if mode := self.saved():
+        try:
+            mode = self.saved()
+        except OSError:
+            mode = None
+        if mode:
             self.use(mode)
         else:
             self._offer = None

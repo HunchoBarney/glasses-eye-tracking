@@ -199,7 +199,11 @@ class SetupWindow(QWidget):
             self.close()
             return
         flow.tick(now_ns)
-        if self._found_fit_for_other_mode():
+        try:
+            found = self._found_fit_for_other_mode()
+        except OSError:
+            return  # The wearer's file is busy. Stay on this page until it says which fits there are.
+        if found:
             self.close()
             self.shell.open_flyout()
             return

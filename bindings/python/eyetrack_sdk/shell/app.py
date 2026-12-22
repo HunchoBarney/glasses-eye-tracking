@@ -468,7 +468,11 @@ class TrayApp(QObject):
         if not self.setup.assignment_confirmed():
             self.open_setup("match", automatic=True)
         elif not controller.fit.usable:
-            other_mode = self.camera_mode.offered()
+            try:
+                other_mode = self.camera_mode.saved()
+            except OSError:
+                self._prompted = None  # The wearer's file is busy. The next frame asks again.
+                return
             if other_mode is None:
                 self.open_setup("screen", automatic=True)
             elif self.settings_window is None:

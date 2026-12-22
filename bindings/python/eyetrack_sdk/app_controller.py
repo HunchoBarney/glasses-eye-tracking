@@ -105,7 +105,7 @@ class AppController:
 
     def saved_fit_mode(self) -> str | None:
         """The other camera mode ("fast" or "detail"), when this same setup has
-        a trusted fit saved for it."""
+        a trusted fit saved for it. Raises OSError when the file cannot be opened right now."""
         self._check_owner()
         return self.fit.saved_mode()
 
