@@ -126,8 +126,7 @@ Point Ellipse::arm(double parameter) const {
 }
 
 Point Ellipse::outline(double parameter) const {
-    const double u = rx * std::cos(parameter), v = ry * std::sin(parameter);
-    return {center.x + cosine * u - sine * v, center.y + sine * u + cosine * v};
+    return moved(center, arm(parameter), 1);
 }
 
 Point Ellipse::normal(Point point) const {

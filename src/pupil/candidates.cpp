@@ -167,8 +167,9 @@ public:
         }
         if (later_copy != nullptr) {
             if (candidate.rank > later_copy->rank) {
-                // This also marks the copy as an original, so a third copy can
-                // still join. Detector v9 results depend on that.
+                // It counts as an original from now on, so a third copy can
+                // still join. That began as an oversight, but the detector
+                // finds fewer pupils without it: see docs/history.md.
                 *later_copy = std::move(candidate);
             }
             return;
