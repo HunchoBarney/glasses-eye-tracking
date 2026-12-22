@@ -26,6 +26,10 @@ class Fault:
     message: str
 
 
+class CommandError(ValueError):
+    """An action that cannot be done now. The text tells the wearer why."""
+
+
 class FaultError(RuntimeError):
     """An exception whose cause is already known."""
 

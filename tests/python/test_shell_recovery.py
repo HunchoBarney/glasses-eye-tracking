@@ -10,6 +10,7 @@ import test_guided_setup as setup
 import test_tray_app as rig
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
+from eyetrack_sdk.fit_screens import FitScreens
 from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 
@@ -100,7 +101,7 @@ class ShellRecoveryTests(unittest.TestCase):
         shell._next_displays = time.monotonic() + 30
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with patch.object(controller, "displays", (first, second)):
+        with patch.object(controller, "screens", FitScreens((first, second))):
             self.assertEqual(controller.fit_displays, (first,))
             self.assertTrue(rig.pump(shell.can_point, 4))
             shell.head_movement.start()
@@ -287,7 +288,7 @@ class ShellRecoveryTests(unittest.TestCase):
         controller = shell.controller
         first = controller.displays[0]
         second = replace(first, identity="other", left=first.width, primary=False)
-        with (patch.object(controller, "displays", (first, second)),
+        with (patch.object(controller, "screens", FitScreens((first, second))),
               patch.object(type(controller), "fit_scope", "main"),
               patch.object(controller, "can_use_saved_fit", return_value=True) as lookup,
               patch.object(controller, "run", side_effect=CommandError("Connection changed")) as run):

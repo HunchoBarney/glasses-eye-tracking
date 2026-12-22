@@ -139,8 +139,8 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.wearer = WearerStore(self.data / "wearers").create("Priya Raman")
         AppSettings(self.data / "settings.json").set(wearer=self.wearer.id)
         shell = self.shell(start=False)
-        fingerprint = shell.controller._fingerprint(SimpleNamespace(profile=profile, eye_mode=settings.eye_mode),
-                                                    "all")
+        fingerprint = shell.controller.screens.fingerprint(
+            SimpleNamespace(profile=profile, eye_mode=settings.eye_mode), "all")
         shell.quit()
         targets = [(x, y) for y in (0.1, 0.5, 0.9) for x in (0.1, 0.5, 0.9)]
         self.wearer.store.save(fingerprint, {
@@ -245,10 +245,10 @@ class TrayAppSimulationTests(unittest.TestCase):
                 previous = sequence
                 self.assertTrue(pump(lambda: sequence >= previous+3, 1))
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .5) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .5) < .035, 3), motion.problem)
             self.world.gaze_override = (.65 - 60/620, .5)
             self.assertTrue(pump(lambda: motion.fresh and
-                                 abs(shell.controller._last_dot[0].point[0] - .65) < .035, 3), motion.problem)
+                                 abs(shell.controller.desktop_dot.shown.view.point[0] - .65) < .035, 3), motion.problem)
             self.assertFalse(shell.can_point())
             self.assertIsNone(shell.pointer_actions.jump())
             self.assertIsNone(shell.pointer_actions.adjust())
