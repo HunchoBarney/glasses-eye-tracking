@@ -261,6 +261,12 @@ class LabelTests(Base):
             labeller.LabelStore(self.root)
         self.assertEqual([item.name for item in self.root.iterdir()], [storage.LABELS])
 
+    def test_a_damaged_label_file_is_reported_instead_of_crashing(self):
+        for damaged in ("[]", '{"version": 1}', '{"version": 1, "labels": []}', "{"):
+            (self.root / storage.LABELS).write_text(damaged)
+            with self.subTest(damaged), self.assertRaises(ValueError):
+                labeller.LabelStore(self.root)
+
     def test_an_interrupted_save_blocks_neither_later_labels_nor_deletion(self):
         out = self.root / "rec"
         self.record_two_frames(out)
