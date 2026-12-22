@@ -1,17 +1,19 @@
 #include "capture_internal.hpp"
 
+#include <future>
 #include <limits>
 #include <new>
+#include <thread>
+#include <utility>
 
 struct et_capture {
     std::shared_ptr<eyetrack::capture::State> state;
-    std::unique_ptr<eyetrack::capture::Backend> backend;
+    std::thread camera;
+
     ~et_capture() {
-        if (state) {
+        if (camera.joinable()) {
             state->stop();
-        }
-        if (backend) {
-            backend->stop();
+            camera.join();
         }
     }
 };
@@ -24,10 +26,36 @@ template <typename Function>
 et_status boundary(Function&& function) noexcept {
     try {
         return function();
+    } catch (const eyetrack::capture::CaptureError& error) {
+        return error.status;
     } catch (const std::bad_alloc&) {
         return ET_OUT_OF_MEMORY;
     } catch (...) {
         return ET_INTERNAL_ERROR;
+    }
+}
+
+// The whole life of the camera thread. Reports once whether the camera opened;
+// later errors reach the reader through the state.
+void run_capture(const std::shared_ptr<eyetrack::capture::State>& state, std::promise<et_status> opened) noexcept {
+    bool reported = false;
+    const auto report = [&](et_status status) {
+        if (!std::exchange(reported, true)) {
+            opened.set_value(status);
+        }
+    };
+    try {
+        // An error can arrive from another thread while the camera still opens.
+        eyetrack::capture::run_camera(state, [&] { report(state->stats().last_status); });
+    } catch (const eyetrack::capture::CaptureError& error) {
+        state->fail(error.status, error.platform_code);
+        report(error.status);
+    } catch (const std::bad_alloc&) {
+        state->fail(ET_OUT_OF_MEMORY);
+        report(ET_OUT_OF_MEMORY);
+    } catch (...) {
+        state->fail(ET_INTERNAL_ERROR);
+        report(ET_INTERNAL_ERROR);
     }
 }
 
@@ -63,11 +91,7 @@ et_status et_enumerate_cameras(
         return ET_INVALID_ARGUMENT;
     }
     return boundary([&]() -> et_status {
-        std::vector<et_camera_info> devices;
-        const auto status = eyetrack::capture::enumerate_platform(devices);
-        if (status != ET_OK) {
-            return status;
-        }
+        const auto devices = eyetrack::capture::list_cameras();
         if (devices.size() > 4096) {
             return ET_PLATFORM_ERROR;
         }
@@ -102,18 +126,17 @@ et_status et_capture_open(const et_capture_config* config, et_capture** output) 
         return ET_INVALID_ARGUMENT;
     }
     return boundary([&]() -> et_status {
+        auto state = std::make_shared<eyetrack::capture::State>(*config);
         auto capture = std::make_unique<et_capture>();
-        capture->state = std::make_shared<eyetrack::capture::State>(*config);
-        capture->backend = eyetrack::capture::make_backend();
-        if (!capture->backend) {
-            return ET_NOT_SUPPORTED;
-        }
-        const auto status = capture->backend->start(capture->state);
+        capture->state = state;
+        std::promise<et_status> opened;
+        auto result = opened.get_future();
+        capture->camera = std::thread(run_capture, state, std::move(opened));
+        const auto status = result.get();
         if (status != ET_OK) {
-            last_platform_code = capture->state->stats().platform_code;
+            last_platform_code = state->stats().platform_code;
             return status;
         }
-        last_platform_code = 0;
         *output = capture.release();
         return ET_OK;
     });
@@ -124,7 +147,6 @@ et_status et_capture_get_info(et_capture* capture, et_capture_info* output) noex
         return ET_INVALID_ARGUMENT;
     }
     return boundary([&]() -> et_status {
-        const std::lock_guard lock(capture->state->mutex);
         *output = capture->state->info;
         return ET_OK;
     });

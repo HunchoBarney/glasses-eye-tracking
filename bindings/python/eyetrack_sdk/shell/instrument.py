@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradie
 from PySide6.QtWidgets import QWidget
 
 from . import theme
-from .widgets import _path
+from .widgets import vector_path
 
 
 class Illustration(QWidget):
@@ -53,7 +53,7 @@ class Illustration(QWidget):
 
         def shape(color, spec):
             painter.setBrush(QColor(color) if isinstance(color, str) else color)
-            painter.drawPath(_path(spec))
+            painter.drawPath(vector_path(spec))
 
         def block(color, x, y, w, h, r):
             painter.setBrush(QColor(color) if isinstance(color, str) else color)

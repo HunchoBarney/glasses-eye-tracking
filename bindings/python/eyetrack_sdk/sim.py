@@ -18,7 +18,6 @@ from . import Orientation, PixelFormat
 from .capture import CameraInfo
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
-from .gaze_dot import DotState
 from .samples import ClockDomain, SourceKind, Timestamp
 from .tracking import CalibrationSession, EyeObservation, _AffineMap
 
@@ -403,17 +402,6 @@ class SimRuntime:
     def retry_target(self):
         with self.lock:
             self.session.resume()
-
-    def pause_calibration(self):
-        with self.lock:
-            self.session.pause("Paused by you.")
-
-    def collect(self):
-        with self.lock:
-            return self.session.collect(now_ts().value_ns)
-
-    def motion_preview(self, role="right_eye"):
-        return DotState("Eye motion only")
 
     def snapshot(self):
         with self.lock:

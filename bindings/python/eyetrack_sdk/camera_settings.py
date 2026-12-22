@@ -71,7 +71,8 @@ def connection_stamp(config):
         return None
 
 
-def _atomic_json(path, document):
+def write_json(path, document):
+    """Replace a file in one step, so a failed write leaves the old one whole."""
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -92,7 +93,7 @@ def _identity(device_id, platform):
     return device_id.casefold() if platform == "windows" else device_id
 
 
-def _device_key(device_id, platform):
+def device_key(device_id, platform):
     return hashlib.sha256(_identity(device_id, platform).encode()).hexdigest()[:24]
 
 
@@ -159,7 +160,7 @@ class CameraSettings:
 
     def _save(self, **changes):
         document = {**self.saved, "version": 1, "eye_mode": self.eye_mode, **changes}
-        _atomic_json(self.state_path, document)
+        write_json(self.state_path, document)
         self.saved = document
 
     def forget_confirmation(self):
@@ -191,9 +192,9 @@ class CameraSettings:
     def choices(self):
         result = {}
         for config in self.profile:
-            current = _device_key(config.device_instance_id, config.platform)
+            current = device_key(config.device_instance_id, config.platform)
             options = [{
-                "value": _device_key(camera.device_id, config.platform),
+                "value": device_key(camera.device_id, config.platform),
                 "label": camera.name + " · …" + camera.device_id[-16:],
                 "connected": True,
             } for camera in self.available if self._matches_family(config, camera)]
@@ -216,9 +217,9 @@ class CameraSettings:
         for config in self.profile:
             matches = [camera for camera in self.available
                        if self._matches_family(config, camera) and
-                       _device_key(camera.device_id, config.platform) == bindings[config.role]]
+                       device_key(camera.device_id, config.platform) == bindings[config.role]]
             if (not matches and config.role == "world" and
-                    bindings[config.role] == _device_key(config.device_instance_id, config.platform)):
+                    bindings[config.role] == device_key(config.device_instance_id, config.platform)):
                 # An absent optional scene camera must not prevent correcting the eyes.
                 result.append(config)
                 used.add(_identity(config.device_instance_id, config.platform))
@@ -246,7 +247,7 @@ class CameraSettings:
         # Clear confirmation first, including when explicitly reapplying the same
         # IDs. If either atomic write fails, the next session remains unconfirmed.
         self.forget_confirmation()
-        _atomic_json(self.path, document)
+        write_json(self.path, document)
         self.profile = tuple(result)
 
     def swap_eyes(self):

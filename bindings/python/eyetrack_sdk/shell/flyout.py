@@ -299,9 +299,11 @@ class Toast(_Surface):
             widget = button(label, "ghost" if self.buttons.count() else "accent")
             widget.clicked.connect(lambda _=False, key=key: (self.hide(), self.action.emit(key)))
             self.buttons.addWidget(widget)
+            widget.show()  # A hidden button takes no room, and Qt would show this one only later.
         if actions:
             self.buttons.addStretch(1)
-        self.adjustSize()
+        # adjustSize() measures the text at the layout's own width, not at this fixed one.
+        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
         if screen is not None:
             area = screen.availableGeometry()
             self.move(area.right() - self.width() + self.MARGIN - 8, area.bottom() - self.height() + self.MARGIN - 8)

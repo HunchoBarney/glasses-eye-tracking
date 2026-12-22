@@ -31,7 +31,7 @@ class RecoveryTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     draft.commit(settings)
                 draft.wearer.store.save({"eye_mode": "detail"}, {"calibration_id": 99})
-                with patch("eyetrack_sdk.wearers._atomic_json", side_effect=OSError("disk full")):
+                with patch("eyetrack_sdk.wearers.write_json", side_effect=OSError("disk full")):
                     with self.assertRaises(OSError):
                         draft.commit(settings)
                 self.assertEqual(settings["wearer"], active.id)
@@ -76,24 +76,25 @@ class EverydayTests(unittest.TestCase):
     def test_flyout_and_context_menu_never_apply_the_release_position(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMenu
+        from eyetrack_sdk.shell.tray import fill_menu
         shell = self.everyday()
         self.pointer.get = Mock(side_effect=AssertionError("menu coordinates read"))
         shell.open_flyout()
         QTest.mouseClick(shell.flyout.fix, rig.Qt.MouseButton.LeftButton)
-        self.assertIsNotNone(shell.offset_target)
+        self.assertIsNotNone(shell.pointer_actions.target)
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
-        shell.offset_target.reject()
-        shell.menu = QMenu()
-        shell._fill_menu()
-        next(action for action in shell.menu.actions() if action.text().startswith("Adjust dot")).trigger()
-        panel = shell.offset_target
+        shell.pointer_actions.target.reject()
+        menu = QMenu()
+        fill_menu(menu, shell)
+        next(action for action in menu.actions() if action.text().startswith("Adjust dot")).trigger()
+        panel = shell.pointer_actions.target
         self.assertTrue(rig.pump(lambda: panel.target.isEnabled() and shell.can_point(), 4))
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
         with patch.object(shell.controller, "fix_offset", wraps=shell.controller.fix_offset) as fix:
             QTest.keyClick(panel, rig.Qt.Key.Key_Return)
             fix.assert_called_once()
         self.pointer.get.assert_not_called()
-        self.assertIsNone(shell.offset_target)
+        self.assertIsNone(shell.pointer_actions.target)
         self.assertNotEqual(self.wearer.store.offset(), (0., 0.))
         shell.do("undo_offset")
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
@@ -180,8 +181,8 @@ class EverydayTests(unittest.TestCase):
         shell.hotkey("toggle_dot")
         self.assertFalse(shell.overlay.visible)
         self.assertTrue(shell.has_mapping())
-        self.assertIsNone(shell.jump_pointer())
-        self.assertIsNone(shell.fix_offset())
+        self.assertIsNone(shell.pointer_actions.jump())
+        self.assertIsNone(shell.pointer_actions.adjust())
         self.assertEqual(self.pointer.moves, [])
         report = shell.report_text()
         self.assertNotIn("Gaze dot: left", report)
@@ -192,7 +193,7 @@ class EverydayTests(unittest.TestCase):
         shell.hotkey("toggle_dot")
         self.assertTrue(rig.pump(shell.can_point, 3))
         self.pointer.set = Mock(return_value=False)
-        self.assertIsNone(shell.jump_pointer())
+        self.assertIsNone(shell.pointer_actions.jump())
         self.assertIn("Windows", shell.toast.text.text())
 
     def test_head_timeout_holds_and_retry_never_enables_pointer_or_falls_back(self):
@@ -219,8 +220,8 @@ class EverydayTests(unittest.TestCase):
         ui.dynamic["realign"].click()
         self.assertIsNotNone(shell.alignment)
         self.assertIsNot(shell.head_motion(), first)
-        self.assertIsNone(shell.jump_pointer())
-        self.assertIsNone(shell.fix_offset())
+        self.assertIsNone(shell.pointer_actions.jump())
+        self.assertIsNone(shell.pointer_actions.adjust())
         shell.alignment.close()
         self.assertTrue(rig.pump(shell.can_point, 4))
 
