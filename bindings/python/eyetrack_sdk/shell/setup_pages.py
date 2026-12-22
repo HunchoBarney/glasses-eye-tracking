@@ -12,24 +12,24 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
+from ..camera_plan import TOO_MANY_PAIRS
 from ..camera_profile import EYE_ROLES
-from ..onboarding import TOO_MANY_PAIRS
 from . import theme
 from .eye_view import EyeViewWidget
 from .instrument import Illustration
 from .widgets import Card, Icon, Label, button
 
 if TYPE_CHECKING:
+    from ..camera_plan import CameraPlan
+    from ..eye_check import EyeStatus, FitStatus
     from ..eye_views import EyeView
-    from ..onboarding import CameraPlan, EyeStatus, FitStatus, SetupFlow
+    from ..onboarding import SetupFlow
     from .fit_options import FitOptions
     from .setup_host import SetupHost
 
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 PICTURE_LABEL = {"left_eye": "Picture 1", "right_eye": "Picture 2"}
 PLUG_IN = "Plug the glasses into a USB port on this PC."
-# How long a passed fit stays on screen before the window closes itself.
-SHOW_PASS_NS = 2_500_000_000
 
 
 @dataclass(frozen=True)
@@ -236,7 +236,7 @@ class ConnectPage(Page):
 
     def press_next(self) -> None:
         if self.options.expects_saved_fit():
-            self.flow.auto_start = False
+            self.flow.stop_countdown()
         self.flow.proceed(steady=True)
 
 
@@ -374,10 +374,10 @@ class MatchPage(Page):
         closed = self.flow.matcher.closed_eye(now)
         view = views[role]
         if view is None or not all(views.values()) or view.generation != shown.generation:
-            self.flow.error = "Wait for two live pictures, then choose again."
+            self.flow.explain("Wait for two live pictures, then choose again.")
         elif view.pupil or closed not in (None, role):
-            self.flow.error = ("That eye still looks open. Keep your left eye closed or its camera covered "
-                               "as you choose.")
+            self.flow.explain("That eye still looks open. Keep your left eye closed or its camera covered "
+                              "as you choose.")
         else:
             self.flow.match_left(role, now)
 
@@ -427,21 +427,18 @@ class FitPage(Page):
     def _before_dots(self, now_ns: int, ready: bool, both_visible: bool) -> Footer | None:
         """Count down to the dots while the wearer watches. None when they just started."""
         flow, options = self.flow, self.options
-        counting = (both_visible and options.can_start() and flow.auto_start and self.isActiveWindow()
-                    and not self.window().isMinimized())
-        if not counting:
-            flow.ready_since = None
+        flow.count_down(now_ns, options.fit_scope, ready=ready,
+                        watching=both_visible and options.can_start() and self.isActiveWindow()
+                        and not self.window().isMinimized())
+        counting = flow.ready_since is not None
         if (ready or counting) and not self.aiming:
             self._write("Next, follow the dots" if flow.mode == "setup" else "New camera match, new screen fit",
                         "Keep your head still. Follow the dots across all screens. Esc stops the fit."
                         if len(self.env.controller.displays) > 1 and options.fit_scope == "all" else
                         "Keep your head still. Look at each dot until it fills. Esc stops the fit.")
+        if flow.step != "fit":
+            return None
         if counting:
-            if flow.ready_since is None:
-                flow.ready_since = now_ns
-            if ready and flow.countdown_left_ns(now_ns) <= 0:
-                flow.continue_to_dots(options.fit_scope)
-                return None
             return Footer(options.duration(), "Not yet")
         return Footer(options.duration() if ready or options.problem else "Waiting for two steady pupils",
                       "Start screen fit" if ready or not flow.auto_start else None, enabled=ready)
@@ -480,14 +477,10 @@ class ResultPage(Page):
     """A page that can say the fit passed. The window then closes itself."""
 
     def _passed(self, heading: str, now_ns: int) -> Footer:
-        flow = self.flow
         self._write(heading, self._next_steps())
-        flow.successful = True
         if not self.env.controller.fit_saved:
             return Footer("Fit not saved. Check folder permissions.", "Close", back=False)
-        flow.passed_since = flow.passed_since or now_ns
-        if now_ns - flow.passed_since >= SHOW_PASS_NS:
-            flow.finish()
+        self.flow.show_pass(now_ns)
         return Footer("EyeTrack stays on when this window closes.", "Close", back=False)
 
     def _next_steps(self) -> str:

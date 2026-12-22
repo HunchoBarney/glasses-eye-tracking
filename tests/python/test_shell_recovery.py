@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import app_rig as rig
 
+from eyetrack_sdk.camera_plan import CameraPlan
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.fit_screens import FitScreens
-from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 
 try:

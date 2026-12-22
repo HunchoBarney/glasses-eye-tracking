@@ -6,9 +6,9 @@ from unittest.mock import patch
 import app_rig as rig
 from busy_file import busy
 
+from eyetrack_sdk.camera_plan import CameraPlan
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode
-from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 from eyetrack_sdk.wearers import AppSettings
 

@@ -242,9 +242,7 @@ class TrayApp(QObject):
             self.start_cameras()
             wearer = self.wearers.current()
             if wearer is not None and not wearer.has_mapping:
-                flow = self.open_setup().flow
-                flow.auto_start = False
-                flow.proceed_from_profile()
+                self.open_setup().flow.proceed_from_profile()
         elif self.wearers.must_choose():
             self.open_settings("wearers")
         else:

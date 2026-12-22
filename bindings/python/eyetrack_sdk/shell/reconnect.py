@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..onboarding import plan_cameras
+from ..camera_plan import plan_cameras
 
 if TYPE_CHECKING:
     from ..capture import CameraInfo

@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import app_rig as rig
 
 from eyetrack_sdk.calibration_store import CalibrationStore
-from eyetrack_sdk.onboarding import write_profile
+from eyetrack_sdk.camera_plan import write_profile
 from eyetrack_sdk.wearers import WearerStore
 
 try:
@@ -219,7 +219,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.assertIsNone(shell.controller.runtime)
 
     def test_interrupted_setup_resumes_and_a_replug_mid_swap_requires_new_evidence(self):
-        from eyetrack_sdk.onboarding import plan_cameras
+        from eyetrack_sdk.camera_plan import plan_cameras
 
         self.wearer.store.delete()
         WearerStore(self.data / "wearers").create(self.wearer.name)

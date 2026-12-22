@@ -6,19 +6,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from eyetrack_sdk import Orientation, load_camera_profile
+from eyetrack_sdk.camera_plan import NO_EYE_CAMERAS, TOO_MANY_PAIRS, CameraPlan, plan_cameras, write_profile
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.capture import CameraInfo
 from eyetrack_sdk.errors import FaultCode, FaultError
-from eyetrack_sdk.onboarding import (
-    NO_EYE_CAMERAS,
-    TOO_MANY_PAIRS,
-    CameraPlan,
-    FitCheck,
-    SetupFlow,
-    WinkMatcher,
-    plan_cameras,
-    write_profile,
-)
+from eyetrack_sdk.eye_check import FitCheck, WinkMatcher
+from eyetrack_sdk.onboarding import SetupFlow
 from eyetrack_sdk.wearers import WearerStore
 
 OBSBOT = CameraInfo(r"USB\VID_3564&PID_FEF8&MI_00\7&AABBCC&0&0000", "OBSBOT Tiny 2", 1)
@@ -169,7 +162,7 @@ class WinkMatcherTests(unittest.TestCase):
 class FakeEnv:
     def __init__(self):
         self.camera_list = (OBSBOT, EYE_A, EYE_B, SCENE)
-        self.confirmed, self.ready = False, True
+        self.confirmed, self.ready, self.suspect = False, True, False
         self.points = {"right_eye": (0.5, 0.5), "left_eye": (0.5, 0.5)}
         self.sequence = 0
         self.screen = ("running", None)
@@ -192,6 +185,9 @@ class FakeEnv:
 
     def assignment_confirmed(self):
         return self.confirmed
+
+    def fit_suspect(self):
+        return self.suspect
 
     def views_ready(self):
         return self.ready
@@ -326,6 +322,32 @@ class SetupFlowTests(unittest.TestCase):
         self.flow.proceed()
         self.assertTrue(self.flow.finished)
         self.assertEqual(self.env.calls[-1], "finish")
+
+    def test_a_doubted_fit_goes_straight_to_the_dots(self):
+        self.env.confirmed = self.env.suspect = True
+        self.connect()
+        self.run_for(33)
+        self.assertEqual((self.flow.step, self.flow.screen_phase), ("screen", "intro"))
+
+    def test_trouble_names_paused_failed_and_silent_cameras_only_where_they_are_needed(self):
+        self.flow.follow_cameras("first", "error")
+        self.run_for(33)
+        self.assertIsNone(self.flow.trouble, "no camera is needed to look for the glasses")
+        self.flow.follow_cameras("first", "connected")
+        self.connect()
+        self.env.ready = False
+        self.run_for(3900)
+        self.assertIsNone(self.flow.trouble)
+        self.run_for(200)
+        self.assertEqual(self.flow.trouble, "silent")
+        for state, trouble in (("error", "failed"), ("paused", "paused")):
+            self.flow.follow_cameras("first", state)
+            self.run_for(33)
+            self.assertEqual(self.flow.trouble, trouble)
+        self.env.ready = True
+        self.flow.follow_cameras("second", "connected")
+        self.run_for(33)
+        self.assertIsNone(self.flow.trouble)
 
     def test_check_fit_mode_is_a_single_step(self):
         flow = SetupFlow(self.env, mode="fit")

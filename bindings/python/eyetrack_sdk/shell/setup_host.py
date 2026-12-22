@@ -4,14 +4,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from ..camera_plan import write_profile
 from ..camera_profile import EYE_ROLES
-from ..onboarding import Swap, write_profile
+from ..onboarding import Swap
 
 if TYPE_CHECKING:
     from .. import CameraConfig
+    from ..camera_plan import CameraPlan
     from ..capture import CameraInfo
+    from ..eye_check import Point
     from ..eye_views import EyeView
-    from ..onboarding import CameraPlan, Point, ScreenPhase
+    from ..onboarding import ScreenPhase
     from ..shared_tracking import SharedTracking
     from .app import TrayApp
 
