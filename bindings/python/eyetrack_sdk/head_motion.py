@@ -45,7 +45,8 @@ RIG_CAMERA_MODELS = {"0c456366", "32e49230"}
 USB_MODEL = re.compile(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})\b", re.IGNORECASE)
 
 READ_TIMEOUT_MS = 50  # Short enough to notice a stop request promptly.
-FIRST_IMAGE_S, NEXT_IMAGE_S = 5.0, 2.0  # A camera may start slowly; after that, silence means it has gone.
+FIRST_IMAGE_S = 5.0  # A camera may start slowly, but one that has sent nothing by now will not.
+SILENT_S = 2.0  # A shorter pause is not worth blaming the camera for.
 
 MAX_POSE_AGE_NS = 55_000_000  # Three images at 60 Hz: older, and the head may have moved on.
 MAX_POSE_SKEW_NS = 24_000_000  # Between an eye image and the scene image that stands in for its moment.
@@ -68,6 +69,17 @@ def _is_camera_fault(error: Exception) -> bool:
     if isinstance(error, SdkError):
         return error.status not in INTERNAL_STATUSES
     return isinstance(error, SceneCameraError)
+
+
+def _is_rig(profile: Sequence[CameraConfig]) -> bool:
+    """Whether the eyes share one of the rig's camera models and the scene camera is the other."""
+    models = {}
+    for item in profile:
+        match = USB_MODEL.search(item.device_instance_id)
+        if match and item.platform == "windows":
+            models[item.role] = "".join(match.groups()).lower()
+    left, right, scene = (models.get(role) for role in ("left_eye", "right_eye", "world"))
+    return left == right and {left, scene} == RIG_CAMERA_MODELS
 
 
 def _same_clock(a: Timestamp, b: Timestamp) -> bool:
@@ -181,6 +193,8 @@ class HeadMotion:
             # The last stop for this thread. The preview is optional, so nothing
             # that goes wrong in it may reach eye tracking.
             camera = _is_camera_fault(error)
+            if camera and (self.stop.is_set() or runtime.stop_event.is_set()):
+                return  # The wearer cancelled, or the cameras are closing. Nothing is wrong with this one.
             log.log(logging.WARNING if camera else logging.ERROR, "Head movement preview stopped", exc_info=True)
             with runtime.lock:
                 self._fail(CAMERA_PROBLEM if camera else INTERNAL_PROBLEM)
@@ -201,15 +215,16 @@ class HeadMotion:
             self._load_reference()
             self.tags = images
         with self._capture(runtime, config) as capture:
-            silent_after = time.monotonic() + FIRST_IMAGE_S
+            started, silent_after = False, time.monotonic() + FIRST_IMAGE_S
             while not self.stop.is_set() and not runtime.stop_event.is_set():
                 frame = capture.read(timeout_ms=READ_TIMEOUT_MS)
                 if frame is None:
-                    if time.monotonic() > silent_after:
-                        raise SceneCameraError("The scene camera stopped sending images")
-                    self._let_dot_go_stale(runtime)
+                    silent = time.monotonic() > silent_after
+                    if silent and not started:
+                        raise SceneCameraError("The scene camera sent no images")
+                    self._wait_for_image(runtime, silent)
                     continue
-                silent_after = time.monotonic() + NEXT_IMAGE_S
+                started, silent_after = True, time.monotonic() + SILENT_S
                 stamp = frame.metadata.received_time
                 gray = self._scene_image(frame, runtime.session.source_kind, config.orientation)
                 del frame  # 2.8 MB: let it go before the next one is copied in.
@@ -230,22 +245,18 @@ class HeadMotion:
         """The open scene camera, once it is certain to be the rig's and nothing else's."""
         if runtime.session.source_kind != SourceKind.LIVE:
             return nullcontext(runtime.world.scene)
-        models = {}
-        for item in runtime.profile:
-            match = USB_MODEL.search(item.device_instance_id)
-            if match and item.platform == "windows":
-                models[item.role] = "".join(match.groups()).lower()
-        if (models.get("left_eye") != models.get("right_eye")
-                or {models.get("left_eye"), models.get("world")} != RIG_CAMERA_MODELS):
+        if not _is_rig(runtime.profile):
             raise SceneCameraError("Not the configured glasses rig")
         device = config.device_instance_id
-        cameras = [c for c in runtime.capture_api.cameras() if c.device_id.casefold() == device.casefold()]
+        try:
+            cameras = [c for c in runtime.capture_api.cameras() if c.device_id.casefold() == device.casefold()]
+            runtime.check_camera_connections()
+        except SdkError:
+            raise
+        except RuntimeError as error:  # A camera was plugged in or out while we looked.
+            raise SceneCameraError(str(error)) from error
         if len(cameras) != 1 or excluded(cameras[0]):
             raise SceneCameraError("Scene camera not found")
-        try:
-            runtime.check_camera_connections()
-        except RuntimeError as error:
-            raise SceneCameraError(str(error)) from error
         if self.stop.is_set() or runtime.stop_event.is_set() or not runtime.assignment_confirmed:
             raise SceneCameraError("Cameras changed while the preview was starting")
         return CameraCapture(runtime.capture_api, device, CameraRole.WORLD, width=1280,
@@ -262,11 +273,16 @@ class HeadMotion:
         except ValueError as error:
             raise SceneCameraError(str(error)) from error
 
-    def _let_dot_go_stale(self, runtime: TrackingRuntime) -> None:
+    def _wait_for_image(self, runtime: TrackingRuntime, silent: bool) -> None:
+        """Let the dot go stale. A silent camera is named but not given up on: it may come back."""
         with runtime.lock:
-            if runtime.session.motion is self and not self.ready(runtime.capture_api.now()):
-                self.fresh = False
-                runtime.dot.clear()
+            if runtime.session.motion is not self or self.ready(runtime.capture_api.now()):
+                return
+            self.fresh = False
+            runtime.dot.clear()
+            if silent and self.problem != CAMERA_PROBLEM:
+                self.problem = CAMERA_PROBLEM
+                log.warning("The scene camera stopped sending images")
 
     def _load_reference(self) -> None:
         """Start from the saved reference if it is one, so only the centre target is left to check."""

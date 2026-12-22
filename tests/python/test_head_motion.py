@@ -370,12 +370,71 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIn(str(busy), logs.output[0])
         self.assert_eyes_still_work()
 
-    def test_a_silent_camera_is_reported_instead_of_waiting_for_ever(self):
+    def test_a_camera_that_sends_nothing_is_reported_instead_of_waiting_for_ever(self):
         self.camera.read.return_value = None
         with patch("eyetrack_sdk.head_motion.FIRST_IMAGE_S", .05):
             logs = self.run_preview()
         self.assertEqual(self.motion.error, CAMERA_PROBLEM)
-        self.assertIn("stopped sending images", logs.output[0])
+        self.assertIn("sent no images", logs.output[0])
+
+    def test_a_camera_that_falls_silent_is_named_and_may_come_back(self):
+        frame, quad = self.camera.read.return_value, np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
+        seconds, problems = 0, []
+        # Images for longer than the first may take, a short pause, a long one, and images again.
+        steps = iter(["image"] * 14 + ["pause"] * 4 + ["image"] + ["pause"] * 6 + ["image"] * 2)
+
+        def read(timeout_ms):
+            nonlocal seconds
+            seconds += .5
+            self.now = timestamp(self.now.value_ns + 500_000_000)
+            problems.append(self.motion.problem)
+            step = next(steps, "stop")
+            if step == "image":
+                return replace(frame, metadata=replace(frame.metadata, received_time=self.now))
+            if step == "stop":
+                self.motion.stop.set()
+
+        self.camera.read.side_effect = read
+        with (patch("eyetrack_sdk.head_motion.time", monotonic=lambda: seconds),
+              patch.object(ScreenTracker, "read", return_value=quad),
+              self.assertLogs("eyetrack_sdk.head_motion") as logs):
+            self.motion.start(self.runtime, self.config)
+            self.motion.thread.join(5)
+        self.assertFalse(self.motion.thread.is_alive())
+        self.assertEqual([record.getMessage() for record in logs.records], ["The scene camera stopped sending images"])
+        self.assertNotIn(CAMERA_PROBLEM, problems[:19])
+        self.assertEqual(problems[25], CAMERA_PROBLEM)
+        self.assertIsNone(self.motion.error)
+        self.assertTrue(self.motion.poses)
+        np.testing.assert_array_equal(self.motion.reference, quad)
+
+    def open_live(self, cameras, check=Mock()):
+        rig = {"right_eye": "usb#vid_0c45&pid_6366#a", "left_eye": "usb#vid_0c45&pid_6366#b",
+               "world": "usb#vid_32e4&pid_9230#c"}
+        self.session.source_kind = SourceKind.LIVE
+        self.runtime.profile = [SimpleNamespace(role=role, platform="windows", device_instance_id=device)
+                                for role, device in rig.items()]
+        self.config.device_instance_id = rig["world"]
+        self.runtime.capture_api.cameras = cameras
+        self.runtime.check_camera_connections = check
+
+    def test_cancelling_while_the_camera_opens_blames_nothing(self):
+        found = SimpleNamespace(device_id="usb#vid_32e4&pid_9230#c", name="HD USB Camera")
+        self.open_live(lambda: [found], check=self.motion.stop.set)
+        with self.assertNoLogs("eyetrack_sdk.head_motion"):
+            self.motion.start(self.runtime, self.config)
+            self.motion.thread.join(5)
+        self.assertFalse(self.motion.thread.is_alive())
+        self.assertIsNone(self.motion.error)
+
+    def test_replugging_while_the_camera_opens_is_a_camera_fault(self):
+        for error, problem in ((RuntimeError("Camera list changed repeatedly"), CAMERA_PROBLEM),
+                               (SdkError(10, "Internal error"), INTERNAL_PROBLEM)):
+            with self.subTest(error=error):
+                self.setUp()
+                self.open_live(Mock(side_effect=error))
+                self.run_preview()
+                self.assertEqual(self.motion.error, problem)
 
     def test_an_unusable_scene_image_is_a_camera_fault(self):
         self.config.orientation = Orientation.ROTATE_90_CW
