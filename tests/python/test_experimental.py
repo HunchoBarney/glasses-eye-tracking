@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError
+from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError, Status
 from eyetrack_sdk.experimental import ExperimentalApi, EyeFeature, _Feature, _Roi
 from eyetrack_sdk.native import ImageView
 
@@ -335,6 +335,17 @@ class ExperimentalFeatureTests(unittest.TestCase):
             ct.byref(source), Orientation.IDENTITY, ct.byref(region), ct.byref(feature))
         self.assertNotEqual(status, 0)
         self.assertEqual(bytes(pixels), before)
+
+    def test_a_source_of_another_size_is_rejected_before_its_fields_are_used(self):
+        source = ImageView.from_pixels(bytes(16 * 16), 16, 16, 16, PixelFormat.GRAY8)
+        source.struct_size = ct.sizeof(ct.c_uint32)
+        region = _Roi(ct.sizeof(_Roi), 0, 0, 16, 16)
+        feature = _Feature()
+        feature.struct_size = ct.sizeof(_Feature)
+        unsupported_orientation = 99
+        status = self.sdk._native.et_detect_eye_feature(
+            ct.byref(source), unsupported_orientation, ct.byref(region), ct.byref(feature))
+        self.assertEqual(status, Status.INVALID_ARGUMENT)
 
     def test_full_image_search_can_find_pupil_smaller_than_one_percent(self):
         width, height = 320, 240

@@ -7,7 +7,8 @@ include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
 add_library(eyetrack_sdk SHARED
-    src/sdk.cpp src/samples.cpp src/capture.cpp src/capture_state.cpp src/experimental.cpp
+    src/sdk.cpp src/samples.cpp src/virtual_source.cpp src/capture.cpp src/capture_state.cpp
+    src/experimental.cpp src/calibration.cpp
     src/pupil/image.cpp src/pupil/ellipse.cpp src/pupil/candidates.cpp
     src/pupil/robust_fit.cpp src/pupil/measure.cpp src/pupil/detector.cpp)
 add_library(eyetrack::sdk ALIAS eyetrack_sdk)
@@ -70,6 +71,11 @@ if(BUILD_TESTING)
     target_link_libraries(samples_tests PRIVATE eyetrack::sdk Threads::Threads)
     eyetrack_warnings(samples_tests)
 
+    add_executable(calibration_tests tests/calibration_tests.cpp)
+    target_compile_features(calibration_tests PRIVATE cxx_std_20)
+    target_link_libraries(calibration_tests PRIVATE eyetrack::sdk)
+    eyetrack_warnings(calibration_tests)
+
     add_executable(capture_tests tests/capture_tests.cpp src/capture_state.cpp)
     target_compile_features(capture_tests PRIVATE cxx_std_20)
     target_include_directories(capture_tests PRIVATE src)
@@ -122,6 +128,9 @@ if(BUILD_TESTING)
     foreach(case layouts clocks frames validity freshness predictions replay latest
         replay_errors concurrent_reads)
         add_test(NAME samples.${case} COMMAND samples_tests ${case})
+    endforeach()
+    foreach(case recovers_curve extrapolation undetermined damaged_model)
+        add_test(NAME calibration.${case} COMMAND calibration_tests ${case})
     endforeach()
     foreach(case rows ownership latest buffers failure selection camera_entries timing overflow)
         add_test(NAME capture.${case} COMMAND capture_tests ${case})
