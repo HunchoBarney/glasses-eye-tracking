@@ -20,9 +20,10 @@ from .eye_view import EyeViewWidget
 from .instrument import Illustration
 from .widgets import Icon, Label, Segmented, Wordmark, button, card, matrix
 
+CAMERAS_STOPPED = "The eye cameras stopped. Start again when they are back."
 SIDE_LABEL = {"left_eye": "Left eye", "right_eye": "Right eye"}
 CAMERA_PROBLEMS = {
-    FaultCode.CAMERA_BUSY: "Another app is using a camera.",
+    FaultCode.CAMERA_BUSY: "Another app may be using a camera. Close it, or try another USB port.",
     FaultCode.CAMERA_DENIED: "Windows is blocking the cameras. Turn on camera access for desktop apps in "
                              "Windows settings.",
 }
@@ -708,9 +709,9 @@ class SetupWindow(QWidget):
         if flow.screen_phase == "failed":
             page["heading"].setText("Screen check stopped" if self.checking else "Screen fit stopped")
             reason = flow.error or flow.screen_message or "The fit did not pass. Try again."
-            if self.env.assignment_confirmed() and reason == "The eye cameras stopped. Start again when they are back.":
+            if self.env.assignment_confirmed() and reason == CAMERAS_STOPPED:
                 reason = "Both cameras are back. Try again to restart the dots from the beginning."
-            page["message"].setText(reason.replace(" A more detailed fit may help.", " Keep your head still and retry."))
+            page["message"].setText(reason)
         elif flow.screen_phase == "passed":
             page["picture"].subject = "done"
             page["heading"].setText("Screen check passed" if self.checking else "Screen fit complete")
@@ -773,7 +774,7 @@ class SetupWindow(QWidget):
 
     def _success(self, now):
         self.flow.successful = True
-        if "could not be saved" in (self.env.controller.notice or ""):
+        if not self.env.controller.fit_saved:
             self._footer("Fit not saved. Check folder permissions.", back=False, next_text="Close")
             return
         self._success_since = self._success_since or now
