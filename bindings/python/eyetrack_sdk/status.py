@@ -6,8 +6,20 @@ problem, and the fix that solves it moves to the top of the flyout.
 """
 from __future__ import annotations
 
+from .errors import FaultCode
+
 LOST_AMBER_S = 5.0
 SIDE = {"right_eye": "Right", "left_eye": "Left"}
+
+# Camera faults with a known fix: title, color, detail.
+CAMERA_FAULTS = {
+    FaultCode.CAMERA_MISSING: ("Glasses not connected", "neutral",
+                               "Plug in the glasses. EyeTrack connects by itself"),
+    FaultCode.CAMERA_BUSY: ("Eye camera in use", "warning",
+                            "Another app is using an eye camera. Close it and EyeTrack reconnects"),
+    FaultCode.CAMERA_DENIED: ("Camera access is off", "warning",
+                              "Turn on camera access for desktop apps in Windows settings. EyeTrack reconnects"),
+}
 
 
 def tray_status(ctx):
@@ -30,16 +42,10 @@ def tray_status(ctx):
         return result("Paused", "neutral", "Resume to open the eye cameras.", ("resume", "Resume tracking"))
     connection = ctx.get("connection")
     if connection == "error":
-        if ctx.get("no_cameras"):
-            return result("Glasses not connected", "neutral",
-                          "Plug in the glasses. EyeTrack connects by itself", ("reconnect", "Reconnect now"))
-        if ctx.get("camera_busy"):
-            return result("Eye camera in use", "warning",
-                          "Another app is using an eye camera. Close it and EyeTrack reconnects",
-                          ("reconnect", "Reconnect now"))
-        return result("Eye cameras disconnected", "danger",
-                      "Reconnecting on its own" if ctx.get("retrying") else "Check the cable, then reconnect",
-                      ("reconnect", "Reconnect now"))
+        title, color, detail = CAMERA_FAULTS.get(ctx.get("fault"), (
+            "Eye cameras disconnected", "danger",
+            "Reconnecting on its own" if ctx.get("retrying") else "Check the cable, then reconnect"))
+        return result(title, color, detail, ("reconnect", "Reconnect now"))
     if connection in ("starting", "stopping", "stopped"):
         return result("Connecting", "neutral", "Opening the eye cameras")
     if not ctx.get("confirmed", True):
@@ -58,7 +64,7 @@ def tray_status(ctx):
     if not ctx.get("has_mapping"):
         return result("Fit to screen to see the dot", "info", "Follow the dots to set up this screen.",
                       ("fit_screen", "Set up screen"))
-    if ctx.get("overlay_error"):
+    if ctx.get("fault") == FaultCode.DISPLAY_FAILED:
         return result("Dot unavailable", "danger", "Check your displays, then reconnect", ("reconnect", "Reconnect now"))
     dot = ctx.get("dot_state")
     if dot == "error":
