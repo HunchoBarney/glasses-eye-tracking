@@ -46,7 +46,6 @@ class FixtureRuntime:
         self.dot.render.return_value = DotState("No mapping")
         self.set_region = Mock(side_effect=self._set_region)
         self.cancel_calibration = Mock(side_effect=self._cancel)
-        self.motion_preview = Mock(return_value=DotState("No pupil"))
         self.extra_performance = {}
 
     def start(self):
@@ -96,14 +95,8 @@ class FixtureRuntime:
     def stream_fault(self, now_ns):
         return None
 
-    def pause_calibration(self):
-        self.session.pause("Paused")
-
     def retry_target(self):
         self.session.resume()
-
-    def collect(self):
-        return self.session.collect(self.clock.ns)
 
     def present_target(self, token):
         self.session.present_target(token, self.clock.ns)
@@ -260,76 +253,50 @@ class ControllerBoundaryTests(unittest.TestCase):
 
     def state(self):
         self.controller._publish()
-        return json.loads(self.controller.state_bytes())
+        return self.controller.state
 
     def command(self, action, **options):
-        future = self.controller.submit({"action": action, "runtime_id": self.controller.runtime_id, **options})
+        action(**options)
         self.controller.tick()
-        return future.result(timeout=1)
+
+    def reconnect(self):
+        self.controller.stop(restart=True)
+        self.controller.tick()
 
     def start(self):
         self.controller.start()
         self.controller.tick()
         return self.controller.runtime
 
-    def test_foreign_threads_may_queue_and_read_but_not_mutate_or_present(self):
+    def test_foreign_threads_may_not_mutate_or_present(self):
         operations = (
             self.controller.start, self.controller.stop, self.controller.tick, self.controller.close,
-            lambda: self.controller.update_displays(self.displays),
+            lambda: self.controller.update_displays(self.displays), self.controller.swap_eyes,
+            lambda: self.controller.start_screen_fit("all"), self.controller.cancel_screen_fit,
         )
-        errors, queued, snapshots = [], [], []
-        before = self.controller.state_bytes()
+        errors = []
+
         def requester():
             for operation in operations:
                 try:
                     operation()
                 except RuntimeError:
                     errors.append(operation)
-            queued.append(self.controller.submit(
-                {"action": "output", "runtime_id": self.controller.runtime_id,
-                 "mode": "right_motion", "enabled": True}))
-            snapshots.append(self.controller.state_bytes())
         thread = threading.Thread(target=requester)
         thread.start()
         thread.join(2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(errors), len(operations))
         self.assertEqual(self.runtimes, [])
-        self.assertFalse(queued[0].done())
-        self.assertFalse(self.controller.output_enabled)
-        self.assertEqual(snapshots, [before])
-        self.controller.tick()
-        self.assertTrue(queued[0].result()["ok"])
-        self.assertTrue(self.controller.output_enabled)
-        self.assertEqual(json.loads(before)["output"]["enabled"], False)
 
-    def test_command_queue_is_bounded_drained_in_batches_and_honors_cancellation(self):
-        command = {"action": "output", "runtime_id": self.controller.runtime_id,
-                   "mode": "gaze", "enabled": False}
-        futures = [self.controller.submit(command) for _ in range(32)]
-        overflow = self.controller.submit(command)
-        with self.assertRaises(CommandError):
-            overflow.result()
-        self.controller.tick()
-        self.assertEqual(sum(future.done() for future in futures), 8)
-        for _ in range(3):
-            self.controller.tick()
-        self.assertTrue(all(future.result()["ok"] for future in futures))
-        cancelled = self.controller.submit(command | {"enabled": True})
-        self.assertTrue(cancelled.cancel())
-        self.controller.tick()
-        self.assertFalse(self.controller.output_enabled)
-
-    def test_reconnect_waits_for_close_join_and_invalidates_queued_old_session_actions(self):
+    def test_reconnect_waits_for_the_old_session_to_close_and_starts_a_new_one(self):
         runtime = self.start()
         old_id = self.controller.runtime_id
         runtime.close_gate.clear()
-        self.command("reconnect")
+        self.reconnect()
         self.assertTrue(runtime.close_entered.wait(2))
         self.assertEqual(self.state()["connection"]["state"], "stopping")
         self.assertEqual(len(self.runtimes), 1)
-        with self.assertRaises(CommandError):
-            self.command("reconnect")
         with self.assertRaises(CommandError):
             self.controller.start()
         runtime.close_gate.set()
@@ -339,10 +306,6 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertNotEqual(self.controller.runtime_id, old_id)
         kinds = [(kind, item) for kind, item, _ in self.events]
         self.assertLess(kinds.index(("closed", runtime)), kinds.index(("created", self.runtimes[1])))
-        stale = self.controller.submit({"action": "stop", "runtime_id": old_id})
-        self.controller.tick()
-        with self.assertRaises(CommandError):
-            stale.result()
         self.assertFalse(self.controller.runtime.stop_event.is_set())
 
     def test_camera_mode_change_invalidates_mapping_and_waits_for_old_handles(self):
@@ -355,9 +318,8 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.output_enabled = True
         self.controller.calibration_display = self.displays[0]
         old_id = self.controller.runtime_id
-        result = self.command("camera_mode", mode="fast")
+        self.command(self.controller.set_camera_mode, mode="fast")
         settings.set_mode.assert_called_once_with("fast")
-        self.assertTrue(result["rotate_token"])
         self.assertTrue(runtime.close_entered.wait(2))
         self.assertEqual(len(self.runtimes), 1)
         self.assertEqual(runtime.session.stage, "align")
@@ -375,10 +337,6 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 2)
         self.assertNotEqual(self.controller.runtime_id, old_id)
-        stale = self.controller.submit({"action": "confirm_cameras", "runtime_id": old_id})
-        self.controller.tick()
-        with self.assertRaises(CommandError):
-            stale.result()
 
     def test_unconfirmed_camera_sides_block_readiness_and_dot_until_explicit_confirmation(self):
         runtime = self.start()
@@ -392,18 +350,15 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.camera_settings = settings
         self.assertFalse(self.state()["readiness"]["can_calibrate"])
         with self.assertRaises(CommandError):
-            self.command("confirm_cameras")
+            self.command(self.controller.confirm_cameras)
         settings.confirm.assert_not_called()
         with self.assertRaises(CommandError):
-            self.command("calibrate")
+            self.command(self.controller.start_screen_fit, scope="all")
         self.assertEqual(runtime.session.stage, "align")
-        with self.assertRaises(CommandError):
-            self.command("output", mode="right_motion", enabled=True)
         runtime.camera_views_ready.return_value = True
-        self.command("confirm_cameras")
+        self.command(self.controller.confirm_cameras)
         settings.confirm.assert_called_once_with(runtime.profile, runtime.camera_connections)
         self.assertTrue(self.state()["readiness"]["can_calibrate"])
-        self.assertTrue(self.state()["camera_setup"]["confirmed"])
 
     def test_profile_or_enumeration_error_keeps_controls_available_for_recovery(self):
         original = self.controller.runtime_factory
@@ -414,51 +369,34 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertEqual(self.state()["fault"]["code"], "internal")
         self.assertIsNone(self.controller.runtime)
         self.controller.runtime_factory = original
-        self.command("reconnect")
+        self.reconnect()
         self.controller.tick()
         self.assertEqual(self.state()["connection"]["state"], "connected")
         self.assertIsNone(self.state()["connection"]["error"])
 
-    def test_quit_while_reconnecting_never_restarts_and_rejects_later_commands(self):
-        runtime = self.start()
-        runtime.close_gate.clear()
-        self.command("reconnect")
-        self.assertTrue(runtime.close_entered.wait(2))
-        self.command("quit")
-        with self.assertRaises(CommandError):
-            self.command("start")
-        runtime.close_gate.set()
-        self.controller._closing_worker.join(2)
-        self.controller.tick()
-        self.assertEqual(len(self.runtimes), 1)
-        self.assertTrue(self.controller.stopped)
-        self.assertTrue(self.controller.wants_quit)
-
-    def test_queued_quit_wins_when_reconnect_close_finishes_before_the_next_tick(self):
-        runtime = self.start()
-        old_id = self.controller.runtime_id
-        runtime.close_gate.clear()
-        self.command("reconnect")
-        self.assertTrue(runtime.close_entered.wait(2))
-        quit_result = self.controller.submit({"action": "quit", "runtime_id": old_id})
-        self.assertFalse(quit_result.done())
-        runtime.close_gate.set()
-        self.controller._closing_worker.join(2)
-        self.assertFalse(self.controller._closing_worker.is_alive())
-
-        # The quit was valid when enqueued, before the stopped runtime was replaced.
-        self.controller.tick()
-        self.assertEqual(len(self.runtimes), 1, "Do not open replacement cameras after queued Quit")
-        self.assertTrue(quit_result.result(timeout=1)["ok"])
-        self.assertTrue(self.controller.wants_quit)
-        self.assertTrue(self.controller.stopped)
-        with self.assertRaises(CommandError):
-            self.controller.start()
+    def test_closing_while_reconnecting_never_opens_a_replacement(self):
+        for old_session_already_closed in (False, True):
+            with self.subTest(old_session_already_closed=old_session_already_closed):
+                self.setUp()
+                runtime = self.start()
+                runtime.close_gate.clear()
+                self.reconnect()
+                self.assertTrue(runtime.close_entered.wait(2))
+                runtime.close_gate.set()
+                if old_session_already_closed:
+                    self.controller._closing_worker.join(2)
+                self.controller.close()
+                self.assertEqual(len(self.runtimes), 1)
+                self.assertTrue(self.controller.stopped)
+                with self.assertRaisesRegex(CommandError, "closing"):
+                    self.controller.start()
+                with self.assertRaisesRegex(CommandError, "closing"):
+                    self.controller.swap_eyes()
 
     def test_failed_close_does_not_open_a_replacement_camera_runtime(self):
         runtime = self.start()
         runtime.close_error = "Injected close failure"
-        self.command("reconnect")
+        self.reconnect()
         self.controller._closing_worker.join(2)
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 1)
@@ -475,7 +413,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertFalse(self.state()["readiness"]["can_calibrate"])
         self.assertEqual(self.state()["connection"]["state"], "connected")
         with self.assertRaises(CommandError):
-            self.command("calibrate")
+            self.command(self.controller.start_screen_fit, scope="all")
         runtime.feed()
         runtime.ready = False
         self.controller.tick()
@@ -486,17 +424,14 @@ class ControllerBoundaryTests(unittest.TestCase):
         runtime = self.start()
         runtime.feed()
         runtime.extra_performance = {"not_measured": float("nan"), "other": float("inf")}
-        self.command("calibrate")
+        self.command(self.controller.start_screen_fit, scope="all")
         state = self.state()
         self.assertNotIn("token", state["calibration"]["collection"])
         self.assertNotIn("previews", state)
         self.assertIsNone(state["cameras"]["right_eye"]["not_measured"])
         self.assertIsNone(state["cameras"]["right_eye"]["other"])
         self.assertTrue(state["test_mode"])
-        self.assertFalse(state["diagnostics"]["research_validation"])
-        self.assertFalse(state["diagnostics"]["footage_saved"])
-        self.assertIsNone(runtime.session.presented_token)
-        self.controller.state_bytes()
+        json.dumps(state, allow_nan=False)
         self.assertIsNone(runtime.session.presented_token)
 
     def test_eye_views_belong_to_one_runtime_and_stop_with_it(self):
@@ -507,29 +442,6 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertEqual(views.get("right_eye").sequence, 1)
         runtime.stop_event.set()
         self.assertIsNone(views.get("right_eye"))
-
-    def test_motion_into_monitor_gap_does_not_claim_a_visible_dot(self):
-        runtime = self.start()
-        self.controller.update_displays((Display("left", -200, 0, 100, 100),
-                                         Display("main", 0, 0, 100, 100, True)))
-        self.controller.all_screens = True
-        runtime.motion_preview.return_value = DotState("Eye motion only", (0.5, 0.5))
-        self.command("output", enabled=True, mode="right_motion")
-        self.controller.tick()
-        self.assertFalse(self.state()["output"]["visible"])
-
-    def test_rejected_configuration_is_atomic_and_unknown_actions_cannot_acknowledge(self):
-        runtime = self.start()
-        selected = self.controller.selected_display
-        with self.assertRaises(CommandError):
-            self.command("configure", display="other", pace="invalid")
-        self.assertEqual(self.controller.selected_display, selected)
-        runtime.cancel_calibration.assert_not_called()
-        for action in ("present_target", "acknowledge", "unknown"):
-            with self.subTest(action=action), self.assertRaises(CommandError):
-                self.command(action)
-        self.assertIsNone(runtime.session.presented_token)
-
 
     def test_readiness_and_eye_badges_hold_steady_through_intermittent_detection(self):
         # GLAS-4: at 95%/90% per-frame detection the main button toggled 20

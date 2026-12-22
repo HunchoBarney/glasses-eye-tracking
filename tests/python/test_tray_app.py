@@ -393,7 +393,7 @@ class TrayAppSimulationTests(unittest.TestCase):
         window.next.click()
         self.assertTrue(shell.stage.active)
         self.assertFalse(window.isVisible())
-        shell.controller.run("pause")
+        shell.controller.runtime.session.pause("Paused by the test.")
         self.assertTrue(pump(lambda: shell.stage.paused, 2))
         self.assertIn("Space", shell.stage.detail)
         QTest.keyClick(shell.stage.windows[0], Qt.Key.Key_Space)

@@ -13,11 +13,11 @@ from .capture import CameraCapture, CaptureApi
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
 from .dot_presenter import PARK_NS, EyePresence
-from .gaze_dot import DotState, GazeDotModel
+from .gaze_dot import GazeDotModel
 from .performance import RateMeter
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult
-from .samples import CameraRole, SampleApi, SourceKind
+from .samples import CameraRole, SampleApi
 from .tracking import CalibrationSession, EyeObservation
 
 logger = logging.getLogger(__name__)
@@ -501,37 +501,6 @@ class TrackingRuntime:
         with self.lock:
             self.session.resume()
         self.input_event.set()
-
-    def pause_calibration(self):
-        with self.lock:
-            self.session.pause("Paused by you.")
-        self.input_event.set()
-
-    def collect(self):
-        with self.lock:
-            pair = tuple(self.observations[role] for role in ("right_eye", "left_eye")
-                         if role in self.observations)
-            now = self.capture_api.now()
-            if not self.session.usable(pair, now):
-                return False
-            started = self.session.collect(now.value_ns)
-        self.input_event.set()
-        return started
-
-    def motion_preview(self, role="right_eye"):
-        """UI-only pupil position; never exported as a gaze sample."""
-        with self.lock:
-            eye = self.observations.get(role)
-            if eye is None or role not in self.selected_regions:
-                return DotState("Waiting for pupil")
-            age = _input_age_ms(eye.timestamp, self.capture_api.now())
-            if age is None or age > 100:
-                return DotState("Eye input is stale")
-            if (eye.source_kind != SourceKind.LIVE or eye.point is None or len(eye.point) != 2 or
-                not math.isfinite(eye.quality) or not 0.15 <= eye.quality <= 1 or
-                not all(math.isfinite(value) and 0 <= value <= 1 for value in eye.point)):
-                return DotState("Pupil not tracked")
-            return DotState("Eye motion only", eye.point, int(age * 1e6))
 
     def snapshot(self):
         with self.lock:
