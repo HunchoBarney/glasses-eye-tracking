@@ -4,106 +4,147 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-from importlib import metadata
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from importlib import metadata
+from pathlib import Path, PurePath
 from zipfile import ZIP_DEFLATED, ZipFile
-
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = ROOT / "tools/portable"
-QT_FILES = {
+
+# Everything here is copied by name, so a new Qt or Python version cannot
+# quietly add files. A missing name stops the build.
+QT_MODULES = ("Core", "Gui", "Widgets", "Network")
+QT_FILES = frozenset({
     "PySide6/__init__.py", "PySide6/pyside6.abi3.dll",
     "PySide6/plugins/platforms/qwindows.dll", "PySide6/plugins/platforms/qoffscreen.dll",
     "PySide6/plugins/styles/qmodernwindowsstyle.dll",
     "shiboken6/__init__.py", "shiboken6/Shiboken.pyd", "shiboken6/shiboken6.abi3.dll",
-    *(f"PySide6/Qt{version}{module}.{ext}" for module in ("Core", "Gui", "Widgets", "Network")
-      for version, ext in (("6", "dll"), ("", "pyd"))),
-}
+    *(f"PySide6/Qt6{module}.dll" for module in QT_MODULES),
+    *(f"PySide6/Qt{module}.pyd" for module in QT_MODULES),
+})
+PYTHON_DLLS = ("python313.dll", "python3.dll")
+PYTHON_EXTENSIONS = ("_asyncio", "_bz2", "_ctypes", "_decimal", "_elementtree", "_hashlib", "_lzma",
+                     "_multiprocessing", "_overlapped", "_queue", "_socket", "_uuid", "_wmi",
+                     "pyexpat", "select", "unicodedata")
+PYTHON_LIBRARIES = ("libcrypto-3.dll", "libffi-8.dll", "zlib1.dll")
+UNUSED_STDLIB = {"idlelib", "ensurepip", "tkinter", "test"}
+SELF_TEST_SECONDS = 30
 
 
-def copy(source, target):
+def copy(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
 
 
-def include_module(path):
-    if path.is_absolute() or ".." in path.parts:
+def clean_commit() -> str:
+    """The commit being packaged. Only committed files ship, so nothing may differ from it."""
+    changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)
+    if changes:
+        raise RuntimeError(f"Commit or remove these changes before packaging:\n{changes}")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def stays_inside(path: PurePath) -> bool:
+    return not path.is_absolute() and ".." not in path.parts
+
+
+def include_module(path: PurePath) -> bool:
+    """Whether the app needs this wheel file at run time."""
+    if not stays_inside(path):
         return False
     if path.as_posix() in QT_FILES:
         return True
-    if path.parts[0] == "numpy.libs":
+    package = path.parts[0]
+    if package == "numpy.libs":
         return path.suffix == ".dll"
-    return (path.parts[0] in ("numpy", "cv2") and path.suffix in (".py", ".pyd")
+    return (package in ("numpy", "cv2") and path.suffix in (".py", ".pyd")
             and not {"tests", "_pyinstaller", "__pycache__"}.intersection(path.parts))
 
 
-def copy_wheels(runtime):
-    pins = dict(line.split("==") for filename in ("requirements.txt", "requirements-app.txt")
-                for line in (ROOT / filename).read_text().splitlines() if "==" in line)
-    qt = pins.pop("PySide6")
-    pins.update(PySide6_Essentials=qt, shiboken6=qt)
-    missing = QT_FILES.copy()
-    for name, version in pins.items():
-        dist = metadata.distribution(name)
-        if dist.version != version:
-            raise RuntimeError(f"Expected {name} {version}, found {dist.version}")
-        for item in dist.files or ():
-            if item.is_absolute() or ".." in item.parts:
-                continue
+def is_licence(path: PurePath) -> bool:
+    return (stays_inside(path) and path.parts[0].endswith(".dist-info")
+            and (path.parts[1] == "licenses" or path.name.startswith("LICENSE")))
+
+
+def verified_payload(item: metadata.PackagePath) -> bytes:
+    """The file's bytes, only if they are still what the wheel installed."""
+    source = Path(item.locate()).resolve()
+    if not source.is_relative_to(Path(sys.prefix).resolve()):
+        raise RuntimeError(f"Not installed in the venv: {item}")
+    payload = source.read_bytes()
+    digest = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).decode().rstrip("=")
+    if not item.hash or (item.hash.mode, item.hash.value) != ("sha256", digest):
+        raise RuntimeError(f"Modified or unverified wheel file: {item}")
+    return payload
+
+
+def pinned_wheels() -> dict[str, str]:
+    lines = [line for name in ("requirements.txt", "requirements-app.txt")
+             for line in (ROOT / name).read_text().splitlines()]
+    pins = dict(line.split("==") for line in lines if "==" in line)
+    qt = pins.pop("PySide6")  # A bundle; these two are the parts the app loads.
+    return {**pins, "PySide6_Essentials": qt, "shiboken6": qt}
+
+
+def copy_wheels(runtime: Path, wheels: dict[str, str]) -> None:
+    copied = set()
+    for name, version in wheels.items():
+        wheel = metadata.distribution(name)
+        if wheel.version != version:
+            raise RuntimeError(f"Expected {name} {version}, found {wheel.version}")
+        for item in wheel.files or ():
             if include_module(item):
                 target = runtime / "Lib" / item
-                missing.discard(item.as_posix())
-            elif item.parts[0].endswith(".dist-info") and (
-                    item.parts[1] == "licenses" or item.name.startswith("LICENSE")):
+            elif is_licence(item):
                 target = runtime / "notices" / name / item.relative_to(item.parts[0])
             else:
                 continue
-            source = Path(item.locate()).resolve()
-            if not source.is_relative_to(Path(sys.prefix).resolve()):
-                raise RuntimeError(f"Not installed in the venv: {item}")
-            payload = source.read_bytes()
-            digest = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).decode().rstrip("=")
-            if not item.hash or item.hash.mode != "sha256" or item.hash.value != digest:
-                raise RuntimeError(f"Modified or unverified wheel file: {item}")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
-    if missing:
-        raise RuntimeError(f"Missing Qt components: {sorted(missing)}")
-    (runtime / "notices/versions.txt").write_text(
-        f"CPython {sys.version.split()[0]}\n" + "".join(f"{k} {v}\n" for k, v in pins.items()),
-        encoding="utf-8")
+            target.write_bytes(verified_payload(item))
+            copied.add(item.as_posix())
+    if not QT_FILES <= copied:
+        raise RuntimeError(f"Missing Qt components: {sorted(QT_FILES - copied)}")
 
 
-def copy_python(runtime):
+def copy_python(runtime: Path) -> None:
     base = Path(sys.base_prefix)
-    for name in ("python313.dll", "python3.dll"):
+    for name in PYTHON_DLLS:
         copy(base / name, runtime / name)
-    copy(base / "LICENSE.txt", runtime / "notices/Python/LICENSE.txt")
-    for name in ("_asyncio", "_bz2", "_ctypes", "_decimal", "_elementtree", "_hashlib", "_lzma",
-                 "_multiprocessing", "_overlapped", "_queue", "_socket", "_uuid", "_wmi",
-                 "pyexpat", "select", "unicodedata"):
-        copy(base / f"DLLs/{name}.pyd", runtime / f"{name}.pyd")
-    for name in ("libcrypto-3.dll", "libffi-8.dll", "zlib1.dll"):
+    for name in (*(f"{name}.pyd" for name in PYTHON_EXTENSIONS), *PYTHON_LIBRARIES):
         copy(base / "DLLs" / name, runtime / name)
-    lib = base / "Lib"
-    with ZipFile(runtime / "python313.zip", "w") as archive:
-        for name in sorted(sys.stdlib_module_names - {"idlelib", "ensurepip", "tkinter", "test"}):
-            module = lib / f"{name}.py"
-            if module.is_file():
-                archive.write(module, module.name)
+    copy(base / "LICENSE.txt", runtime / "notices/Python/LICENSE.txt")
+    zip_stdlib(base / "Lib", runtime / "python313.zip")
+    (runtime / "python313._pth").write_text("python313.zip\n.\nLib\nbindings/python\n", encoding="ascii")
+
+
+def zip_stdlib(lib: Path, target: Path) -> None:
+    with ZipFile(target, "w") as archive:
+        for name in sorted(sys.stdlib_module_names - UNUSED_STDLIB):
+            if (lib / f"{name}.py").is_file():
+                archive.write(lib / f"{name}.py", f"{name}.py")
             elif (lib / name / "__init__.py").is_file():
                 for file in (lib / name).rglob("*.py"):
                     if "tests" not in file.parts:
                         archive.write(file, file.relative_to(lib))
-    (runtime / "python313._pth").write_text("python313.zip\n.\nLib\nbindings/python\n", encoding="ascii")
 
 
-def make_icon(build):
+def copy_app(folder: Path) -> None:
+    runtime = folder / "runtime"
+    modules = subprocess.check_output(["git", "ls-files", "-z", "--", "bindings/python/eyetrack_sdk/*.py"],
+                                      cwd=ROOT, encoding="utf-8")
+    for name in modules.rstrip("\0").split("\0"):
+        copy(ROOT / name, runtime / name)
+    copy(PORTABLE / "eyetrack.pyw", runtime / "tools/eyetrack.pyw")
+    copy(PORTABLE / "Read Me.txt", folder / "Read Me.txt")
+
+
+def make_icon(build: Path) -> None:
+    sys.path.insert(0, str(ROOT / "bindings/python"))
     from eyetrack_sdk.shell.widgets import app_image
 
     if not app_image().save(str(build / "eye.ico")):
@@ -111,48 +152,56 @@ def make_icon(build):
     (build / "icon.rc").write_text('1 ICON "eye.ico"\n', encoding="ascii")
 
 
-def assemble(work):
+def build_native(build: Path, folder: Path) -> None:
+    """Compile the camera library and EyeTrack.exe, and install both into the folder."""
     from verify import build_plan, discover_cmake
 
-    folder = work / "EyeTrack"
-    runtime = folder / "runtime"
-    build = work / "build"
-    build.mkdir()
-    sys.path.insert(0, str(ROOT / "bindings/python"))
-    make_icon(build)
     cmake = discover_cmake("Windows")
-    generator = build_plan("Windows", "Release").generator
-    subprocess.run([cmake, "-S", PORTABLE, "-B", build, *generator], check=True)
+    subprocess.run([cmake, "-S", PORTABLE, "-B", build, *build_plan("Windows", "Release").generator], check=True)
     subprocess.run([cmake, "--build", build, "--config", "Release", "--target", "EyeTrack"], check=True)
     subprocess.run([cmake, "--install", build, "--config", "Release", "--prefix", folder], check=True)
+
+
+def assemble(work: Path) -> Path:
+    commit = clean_commit()
+    folder, build = work / "EyeTrack", work / "build"
+    runtime = folder / "runtime"
+    build.mkdir()
+    make_icon(build)
+    build_native(build, folder)
     copy_python(runtime)
-    copy_wheels(runtime)
-    sources = subprocess.check_output(["git", "ls-files", "-z", "--", "bindings/python/eyetrack_sdk/*.py"],
-                                      cwd=ROOT).decode("utf-8")
-    for name in sources.rstrip("\0").split("\0"):
-        copy(ROOT / name, runtime / name)
-    copy(PORTABLE / "eyetrack.pyw", runtime / "tools/eyetrack.pyw")
-    copy(PORTABLE / "Read Me.txt", folder / "Read Me.txt")
+    wheels = pinned_wheels()
+    copy_wheels(runtime, wheels)
+    copy_app(folder)
+    versions = {"EyeTrack": commit, "CPython": sys.version.split()[0], **wheels}
+    (runtime / "notices/versions.txt").write_text(
+        "".join(f"{name} {version}\n" for name, version in versions.items()), encoding="utf-8")
     return folder
 
 
-def smoke_test(folder, scratch):
+def smoke_test(folder: Path, scratch: Path) -> None:
+    """Start the app from a new place with nothing of this PC's setup, then without its library."""
     scratch.mkdir()
-    env = dict(os.environ, APPDATA=str(scratch), LOCALAPPDATA=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch),
-               TMP=str(scratch), PATH=str(Path(os.environ["SystemRoot"]) / "System32"),
-               PYTHONPATH=str(scratch), PYTHONHOME=str(scratch), QT_PLUGIN_PATH=str(scratch))
-    command = [folder / "EyeTrack.exe", "--self-test"]
-    subprocess.run(command, cwd=scratch, env=env, check=True, timeout=30)
-    sdk = folder / "runtime/eyetrack_sdk.dll"
-    hidden = sdk.rename(scratch / sdk.name)
+    isolated = dict.fromkeys(("APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "PYTHONPATH", "PYTHONHOME",
+                              "QT_PLUGIN_PATH"), str(scratch))
+    env = {**os.environ, **isolated, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
+
+    def self_test() -> int:
+        return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
+                              timeout=SELF_TEST_SECONDS).returncode
+
+    if self_test() != 0:
+        raise RuntimeError("The packaged app did not pass its self-test")
+    library = folder / "runtime/eyetrack_sdk.dll"
+    hidden = library.rename(scratch / library.name)
     try:
-        if subprocess.run(command, cwd=scratch, env=env, timeout=30).returncode != 1:
+        if self_test() != 1:
             raise RuntimeError("Missing SDK did not trigger recovery")
     finally:
-        hidden.rename(sdk)
+        hidden.rename(library)
 
 
-def package(output):
+def package(output: Path) -> None:
     if (sys.platform != "win32" or sys.version_info[:2] != (3, 13)
             or sys.maxsize <= 2**32 or sys.prefix == sys.base_prefix):
         raise RuntimeError("Use the existing Windows x64 Python 3.13 project venv")
@@ -177,5 +226,8 @@ def package(output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
-    package(parser.parse_args().output.resolve())
+    parser.add_argument("output", type=Path, help="A new .zip path")
+    try:
+        package(parser.parse_args().output.resolve())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"package_windows: {error}\n")
