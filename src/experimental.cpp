@@ -1,5 +1,5 @@
 #include <eyetrack/experimental.h>
-#include "pupil.hpp"
+#include "pupil/detector.hpp"
 
 #include <algorithm>
 #include <array>
@@ -132,7 +132,7 @@ et_status eye_feature(
         return ET_INVALID_ARGUMENT;
     }
     if (prior != nullptr &&
-        (prior->struct_size < sizeof(*prior) || prior->valid != 1 || prior->algorithm_version != 9 ||
+        (prior->struct_size < sizeof(*prior) || prior->valid != 1 || prior->algorithm_version != eyetrack::pupil::detector_version ||
          prior->reserved != 0 || !std::isfinite(prior->x) || !std::isfinite(prior->y) ||
          !std::isfinite(prior->radius_x) || !std::isfinite(prior->radius_y) ||
          !std::isfinite(prior->angle_radians) || !std::isfinite(prior->quality) ||
@@ -155,26 +155,24 @@ et_status eye_feature(
             }
         }
         const auto nan = std::numeric_limits<double>::quiet_NaN();
-        et_eye_feature best{sizeof(et_eye_feature), 0, 9, 0, nan, nan, nan, nan, 0, nan, 0, nan};
-        eyetrack::PupilDetection seed;
-        if (prior != nullptr) {
-            seed = {true, prior->x - roi->x, prior->y - roi->y, prior->radius_x, prior->radius_y,
-                    prior->angle_radians, prior->quality, prior->edge_support, prior->fit_residual_pixels};
+        et_eye_feature feature{sizeof(et_eye_feature), 0, eyetrack::pupil::detector_version, 0,
+                               nan, nan, nan, nan, 0, nan, 0, nan};
+        const eyetrack::pupil::GrayImage image{gray, roi->width, roi->height};
+        const auto found = prior == nullptr ? eyetrack::pupil::detect(image) :
+            eyetrack::pupil::refine(image, eyetrack::pupil::Ellipse(
+                {prior->x - roi->x, prior->y - roi->y}, prior->radius_x, prior->radius_y, prior->angle_radians));
+        if (found) {
+            feature.valid = 1;
+            feature.x = roi->x + found->ellipse.center.x;
+            feature.y = roi->y + found->ellipse.center.y;
+            feature.radius_x = found->ellipse.rx;
+            feature.radius_y = found->ellipse.ry;
+            feature.quality = found->quality;
+            feature.angle_radians = found->ellipse.angle;
+            feature.edge_support = found->edge_support;
+            feature.fit_residual_pixels = found->residual;
         }
-        const auto pupil = prior == nullptr ? eyetrack::detect_pupil(gray, roi->width, roi->height) :
-            eyetrack::refine_pupil(gray, roi->width, roi->height, seed);
-        if (pupil.valid) {
-            best.valid = 1;
-            best.x = roi->x + pupil.x;
-            best.y = roi->y + pupil.y;
-            best.radius_x = pupil.radius_x;
-            best.radius_y = pupil.radius_y;
-            best.quality = pupil.quality;
-            best.angle_radians = pupil.angle;
-            best.edge_support = pupil.edge_support;
-            best.fit_residual_pixels = pupil.residual;
-        }
-        *output = best;
+        *output = feature;
         return ET_OK;
     });
 }
