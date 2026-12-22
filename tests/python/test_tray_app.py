@@ -170,6 +170,16 @@ class TrayAppSimulationTests(unittest.TestCase):
         self.assertTrue(pump(lambda: shell.status()["title"] == "Tracking", 3), shell.status())
         self.assertTrue(shell.overlay.visible)
 
+    def test_one_failed_drawing_changes_nothing_the_wearer_sees_for_long(self):
+        from unittest.mock import patch
+        shell = self.everyday()
+        self.assertTrue(pump(lambda: shell.status()["title"] == "Tracking", 3), shell.status())
+        with patch("eyetrack_sdk.shell.overlay.DotWindow.place", side_effect=RuntimeError("one-off")) as place,                 self.assertLogs("eyetrack_sdk.app_controller", "ERROR"):
+            self.assertTrue(pump(lambda: place.called, 2))
+        self.assertTrue(shell.controller.has_mapping)
+        self.assertTrue(pump(lambda: shell.overlay.visible and shell.status()["title"] == "Tracking", 2),
+                        shell.status())
+
     def test_head_movement_uses_only_opt_in_scene_and_holds_when_hidden(self):
         from dataclasses import replace
         from unittest.mock import Mock, patch
