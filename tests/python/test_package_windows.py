@@ -60,11 +60,12 @@ class WindowsPackageTests(unittest.TestCase):
             self.assertCountEqual(archive.namelist(), ["EyeTrack.exe", "runtime/sdk.dll"])
 
     def test_a_failed_self_test_says_what_went_wrong_inside_the_app(self):
-        crashed = subprocess.CompletedProcess([], 1, stdout="", stderr="ModuleNotFoundError: No module named 'cv2'")
-        with patch.object(builder.subprocess, "run", return_value=crashed), \
+        crashed = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"ModuleNotFoundError: No module named 'cv2'")
+        with patch.object(builder.subprocess, "run", return_value=crashed) as run, \
                 patch.dict(builder.os.environ, SystemRoot="C:/Windows"):
             with self.assertRaisesRegex(RuntimeError, "No module named 'cv2'"):
                 builder.smoke_test(self.output.parent, self.output.parent / "scratch")
+        self.assertNotIn("capture_output", run.call_args_list[0].kwargs)
 
     def test_failed_launch_does_not_leave_a_zip_or_overwrite_one(self):
         with patch.object(builder, "assemble", self.fake_build), \

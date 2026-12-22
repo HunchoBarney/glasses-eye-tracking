@@ -186,13 +186,15 @@ def smoke_test(folder: Path, scratch: Path) -> None:
                               "QT_PLUGIN_PATH"), str(scratch))
     env = {**os.environ, **isolated, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
 
-    def self_test() -> subprocess.CompletedProcess[str]:
+    def self_test(**options: bool) -> subprocess.CompletedProcess:
         return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
-                              timeout=SELF_TEST_SECONDS, capture_output=True, text=True, errors="replace")
+                              timeout=SELF_TEST_SECONDS, **options)
 
-    first = self_test()
-    if first.returncode != 0:
-        raise RuntimeError(f"The packaged app did not pass its self-test:\n{first.stderr}")
+    # No output is captured here: like a double-clicked app, it must work without any.
+    if self_test().returncode != 0:
+        errors = self_test(capture_output=True).stderr.decode(errors="replace")
+        raise RuntimeError("The packaged app did not pass its self-test:\n"
+                           + (errors or "It gave no reason when run again with its output captured."))
     library = folder / "runtime/eyetrack_sdk.dll"
     hidden = library.rename(scratch / library.name)
     try:
