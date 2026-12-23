@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes as ct
 import hashlib
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -24,6 +25,9 @@ from .errors import FaultCode, FaultError
 if TYPE_CHECKING:
     from .capture import CameraInfo
 
+logger = logging.getLogger(__name__)
+
+MAX_BYTES = 64 * 1024
 ROLE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye", "world": "World"}
 
 
@@ -75,6 +79,22 @@ def connection_stamp(config: CameraConfig) -> str | None:
         return None
 
 
+def read_json(path: Path) -> object:
+    """What a settings file holds. None when there is no file, or when it is damaged.
+    Raises OSError while Windows will not open it. That is not an empty file, so nothing may be saved over it."""
+    try:
+        with path.open("rb") as source:
+            payload = source.read(MAX_BYTES + 1)
+        if len(payload) > MAX_BYTES:
+            raise ValueError("Too large")
+        return json.loads(payload)
+    except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError):
+        logger.warning("%s is damaged and cannot be used", path.name)
+        return None
+
+
 def write_json(path: Path, document: dict[str, Any]) -> None:
     """Replace a file in one step, so a failed write leaves the old one whole."""
     temporary = None
@@ -122,13 +142,8 @@ class CameraSettings:
             self.eye_mode = "detail"
 
     def _load_state(self) -> dict[str, Any]:
-        try:
-            with self.state_path.open("rb") as source:
-                payload = source.read(65537)
-            saved = json.loads(payload) if len(payload) <= 65536 else {}
-            return saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
-        except (OSError, ValueError, RecursionError):
-            return {}
+        saved = read_json(self.state_path)
+        return saved if isinstance(saved, dict) and saved.get("version") == 1 else {}
 
     def connections(self, profile: tuple[CameraConfig, ...]) -> dict[str, str | None]:
         return {config.role: self.read_connection(config)
@@ -150,8 +165,12 @@ class CameraSettings:
 
     def begin_session(self, *, refresh: bool = True) -> tuple[tuple[CameraConfig, ...], dict[str, str | None], bool]:
         # Reconnect must read saved changes, not a profile captured by an old lambda.
-        self.profile = load_camera_profile(self.path)
-        self.saved = self._load_state()
+        try:
+            self.profile, self.saved = load_camera_profile(self.path), self._load_state()
+        except FileNotFoundError:
+            raise
+        except OSError as error:
+            raise FaultError(FaultCode.SETTINGS_BUSY, "The saved cameras cannot be opened yet.") from error
         if refresh:
             self.refresh()
         else:
@@ -165,7 +184,10 @@ class CameraSettings:
 
     def _save(self, **changes: object) -> None:
         document = {**self.saved, "version": 1, "eye_mode": self.eye_mode, **changes}
-        write_json(self.state_path, document)
+        try:
+            write_json(self.state_path, document)
+        except OSError as error:
+            raise OSError("Could not save the camera settings. Another app may be using them. Try again.") from error
         self.saved = document
 
     def forget_confirmation(self) -> None:

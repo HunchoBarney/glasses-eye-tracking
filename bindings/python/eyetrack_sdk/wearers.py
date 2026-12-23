@@ -7,7 +7,6 @@ who is wearing the glasses now) live in settings.json beside them.
 """
 from __future__ import annotations
 
-import json
 import re
 import tempfile
 import unicodedata
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .calibration_store import CalibrationStore, app_data_dir
-from .camera_settings import write_json
+from .camera_settings import read_json, write_json
 
 
 def _now() -> str:
@@ -155,15 +154,12 @@ CHOICES: dict[str, tuple[str, ...]] = {
 
 
 class AppSettings:
+    """Raises OSError while the file cannot be opened, because the next change would save the defaults over it."""
+
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path or app_data_dir() / "settings.json")
         self.values = dict(DEFAULT_SETTINGS)
-        try:
-            with self.path.open("rb") as source:
-                payload = source.read(65537)
-            saved = json.loads(payload) if len(payload) <= 65536 else {}
-        except (OSError, ValueError, RecursionError):
-            saved = {}
+        saved = read_json(self.path)
         if isinstance(saved, dict) and saved.get("version") == 1:
             for key, default in DEFAULT_SETTINGS.items():
                 value = saved.get(key, default)

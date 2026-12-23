@@ -65,10 +65,10 @@ class SetupHost:
     def _save_cameras(self, plan: CameraPlan) -> None:
         """Replace the saved cameras. The old files stay until the new profile is on disk."""
         cameras, controller = self.shell.cameras, self.controller
-        saved = cameras.saved()
-        connections = self._still_confirmed(plan, saved)
         eye_mode = controller.camera_settings.eye_mode if controller.camera_settings else None
         try:
+            saved = cameras.saved()
+            connections = self._still_confirmed(plan, saved)
             write_profile(cameras.own_profile, plan, saved=saved)
             cameras.profile = cameras.own_profile
             settings = controller.camera_settings = cameras.load(eye_mode)

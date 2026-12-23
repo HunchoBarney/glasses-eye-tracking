@@ -16,7 +16,7 @@ from .capture import CameraCapture, CaptureApi, CapturedFrame
 from .dot_presenter import PARK_NS, EyePresence
 from .errors import Fault, FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
-from .eye_stream import MAX_INPUT_AGE_MS, STATS_SECONDS, EyeStream, input_age_ms, is_fresh
+from .eye_stream import STATS_SECONDS, EyeStream, input_age_ns, is_fresh
 from .gaze_dot import GazeDotModel
 from .live_gaze import EyeObservation, EyePair
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
@@ -40,6 +40,7 @@ STALE_STREAM_NS = 500_000_000
 RECONNECT_NS = 2_000_000_000
 CHECK_CONNECTIONS_SECONDS = 0.5
 AUTO_SEED_SECONDS = 0.35
+VIEW_AGE_NS = 250_000_000  # The wearer can still tell the eyes apart in a picture this old.
 # The sizes a pupil can have in the picture. Iris and lid outlines are larger.
 MIN_SEED_RADII, MAX_SEED_SHARE, MIN_SEED_QUALITY = (10, 8), 0.22, 0.16
 
@@ -248,10 +249,10 @@ class TrackingRuntime(SharedTracking):
         """Track one frame, then make sure the result did not take so long that it is out of date."""
         result = tracker.process(frame, self.capture_api.now())
         checked_at = self.capture_api.now()
-        age_ms = input_age_ms(frame.metadata.received_time, checked_at)
-        if age_ms is not None and age_ms <= MAX_INPUT_AGE_MS:
+        seen = frame.metadata.received_time
+        if is_fresh(seen, checked_at):
             return result
-        return tracker.invalidate("invalid_input_time" if age_ms is None else "stale_input",
+        return tracker.invalidate("invalid_input_time" if input_age_ns(seen, checked_at) is None else "stale_input",
                                   now_ns=checked_at.value_ns)
 
     def _publish_eye(self, role: str, frame: CapturedFrame, orientation: Orientation, result: PupilTrackingResult,
@@ -439,8 +440,8 @@ class TrackingRuntime(SharedTracking):
             if not self.ready or self.fault or self.stop_event.is_set():
                 return False
             now = self.capture_api.now()
-            return all(role in self.previews and is_fresh(self.previews[role][0].metadata.received_time, now, 250)
-                       for role in EYE_ROLES)
+            return all(role in self.previews and
+                       is_fresh(self.previews[role][0].metadata.received_time, now, VIEW_AGE_NS) for role in EYE_ROLES)
 
     def confirm_camera_assignment(self) -> None:
         self.check_camera_connections()
