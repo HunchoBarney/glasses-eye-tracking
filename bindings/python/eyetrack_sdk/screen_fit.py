@@ -294,7 +294,6 @@ class ScreenFit:
         if had_screens and self.usable:
             self._save_again()  # The other screens may have a saved fit, which then takes the place of this one.
             self._previous = self._remember()
-            self._generation = self._cameras.open_runtime.generation
         if self.running:
             self.failure = "The display layout changed during the fit. The new fit was stopped."
         self.screens = FitScreens(displays)
@@ -333,6 +332,7 @@ class ScreenFit:
             if mapping is None or not runtime.assignment_confirmed:
                 return None
             fit = SavedFit(self.screens.fingerprint(runtime, self._scope), mapping, self.offset)
+            self._generation = runtime.generation
             return _PreviousFit(runtime.generation, self.store, fit, self._output.enabled)
 
     def _restore_previous(self) -> None:

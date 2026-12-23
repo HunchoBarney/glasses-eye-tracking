@@ -126,6 +126,23 @@ class SavedFitTests(rig.ControllerTest):
         self.controller.tick()
         self.assertFalse(self.controller.fit.usable)
 
+    def test_other_screens_bring_their_fit_back_after_a_pupil_was_picked_and_new_dots_began(self):
+        self.new_store()
+        layout, other = self.controller.displays, (replace(rig.SCREEN, width=1000),)
+        self.controller.update_displays(other)
+        self.complete_fit()
+        saved = self.runtime.session.calibration_id
+        self.controller.update_displays(layout)
+        self.complete_fit()
+        self.pick_pupil()
+        self.gaze((0.5, 0.5))
+        self.assertTrue(self.controller.fit.usable, "the map holds for the whole picture")
+        self.start_fit()
+        self.controller.update_displays(other)
+        self.controller.tick()
+        self.assertTrue(self.controller.fit.usable)
+        self.assertEqual(self.runtime.session.calibration_id, saved)
+
     def test_temporary_layout_loss_rebinds_the_right_offset_entry(self):
         store, _ = self.saved_fit()
         layout = self.controller.displays
