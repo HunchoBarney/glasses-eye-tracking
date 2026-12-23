@@ -60,7 +60,7 @@ class LiveDotTests(rig.ControllerTest):
         self.assertTrue(self.runtime.dot.render(self.clock.now()).status.endswith("LOW_CONFIDENCE"))
         arguments = self.dot_marker.present.call_args
         self.assertEqual(arguments[1]["state"], "uncertain")
-        self.assertGreater(arguments[1]["halo_px"], self.controller.dot_presenter.base_error_px)
+        self.assertGreater(arguments[1]["halo_px"], self.controller.output.presenter.base_error_px)
 
     def test_off_screen_gaze_parks_at_the_edge_faded_with_a_pointer(self):
         self.complete_fit()
@@ -90,7 +90,7 @@ class LiveDotTests(rig.ControllerTest):
             "Eye cameras were unplugged or changed. Reconnect and confirm the eye sides.")
         self.dot_marker.hide.reset_mock()
         self.controller.tick()
-        self.assertEqual(self.controller.connection_state, "error")
+        self.assertEqual(self.controller.cameras.state, "error")
         arguments = self.dot_marker.present.call_args
         self.assertEqual((arguments[0][0], arguments[1]["state"]), (point, "error"))
         self.dot_marker.hide.assert_not_called()
@@ -120,19 +120,19 @@ class LiveDotTests(rig.ControllerTest):
         self.saved_fit()
         self.runtime.profile += (CameraConfig("world", "test-scene", Orientation.IDENTITY),)
         self.gaze((0.5, 0.5))
-        self.assertIsNone(self.controller.realign_motion(), "no preview is running")
+        self.assertIsNone(self.controller.preview.check_again(), "no preview is running")
         with patch("eyetrack_sdk.head_motion.HeadMotion.start") as start:
-            motion, _ = self.controller.start_motion()
-            self.assertIsNone(self.controller.realign_motion(), "it is still aligning")
+            motion = self.controller.preview.start()
+            self.assertIsNone(self.controller.preview.check_again(), "it is still aligning")
             motion.registering = False
-            self.assertIs(self.controller.realign_motion(), motion)
+            self.assertIs(self.controller.preview.check_again(), motion)
             self.assertTrue(motion.registering)
 
             motion.error, motion.thread = "Scene camera unavailable.", Mock()
             with self.assertRaisesRegex(CommandError, "closing"):
-                self.controller.realign_motion()
+                self.controller.preview.check_again()
             motion.thread.is_alive.return_value = False
-            replacement = self.controller.realign_motion()
+            replacement = self.controller.preview.check_again()
             self.assertIsNot(replacement, motion)
             self.assertIs(self.runtime.scene_worker, replacement)
             self.assertIs(self.runtime.session.motion, replacement)
@@ -140,7 +140,7 @@ class LiveDotTests(rig.ControllerTest):
 
             replacement.registering = False
             self.runtime.session.phase.calibration_id += 1
-            self.assertIsNone(self.controller.realign_motion(), "another fit needs its own preview")
+            self.assertIsNone(self.controller.preview.check_again(), "another fit needs its own preview")
 
 
 class PointerTests(rig.ControllerTest):
@@ -263,7 +263,7 @@ class PointerTests(rig.ControllerTest):
         self.assert_no_gaze_action()
         self.controller.cameras.closing.join(STUCK_S)
         self.controller.tick()
-        self.assertIs(self.controller.runtime, replacement)
+        self.assertIs(self.controller.cameras.runtime, replacement)
         self.assert_no_gaze_action()
         self.dot_marker.hide.assert_not_called()
         self.assertEqual(self.dot_marker.present.call_args[0][0], point)
@@ -279,10 +279,10 @@ class PointerTests(rig.ControllerTest):
             sequence=1, width=3, height=2, pixel_format=PixelFormat.BGR24, received_time=self.clock.now()))
         self.runtime.previews["right_eye"] = (
             frame, EyeFeature.missing(), Orientation.IDENTITY, (0, 0, 3, 2), "lost", None)
-        view = self.controller.eye_views.get("right_eye")
+        view = self.controller.cameras.eye_views.get("right_eye")
         self.command(self.controller.select_pupil, role=view.role, generation=view.generation, sequence=view.sequence,
                      x=1, y=1)
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
         self.assert_no_gaze_action()
         self.gaze((0.5, 0.5))
         self.assertIsNotNone(self.controller.gaze_pixel())
@@ -297,7 +297,7 @@ class FailedDrawingTests(rig.ControllerTest):
         self.dot_marker.present.side_effect = RuntimeError("one-off paint failure")
         with self.assertLogs("eyetrack_sdk.desktop_output", "ERROR"):
             self.gaze((0.5, 0.5))
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
         self.assert_no_gaze_action()
         state = self.state()
         self.assertFalse(state["output"]["visible"])
@@ -317,7 +317,7 @@ class FailedDrawingTests(rig.ControllerTest):
             for _ in range(20):
                 self.gaze((0.5, 0.5))
         self.assertEqual(len(logs.records), 1)
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
         self.assertEqual(self.state()["fault"]["code"], "display_failed")
 
     def fail_drawing(self, *states):
@@ -342,7 +342,7 @@ class FailedDrawingTests(rig.ControllerTest):
                     self.assert_no_gaze_action()
         self.assertEqual(len(logs.records), 1)
         self.dot_marker.hide.assert_not_called()
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
 
         self.dot_marker.present.side_effect = None
         self.gaze((0.7, 0.5))
@@ -361,7 +361,7 @@ class FailedDrawingTests(rig.ControllerTest):
                     self.dot_marker.hide.assert_called_once_with()
                     self.assertFalse(self.state()["output"]["visible"])
         self.assertEqual(len(logs.records), 1)
-        self.assertTrue(self.controller.has_mapping)
+        self.assertTrue(self.controller.fit.usable)
 
         self.dot_marker.present.side_effect = None
         self.gaze((0.5, 0.5))
@@ -371,7 +371,7 @@ class FailedDrawingTests(rig.ControllerTest):
     def test_a_failed_drawing_never_brings_back_a_hidden_dot(self):
         self.complete_fit()
         self.gaze((0.5, 0.5))
-        self.controller.output_enabled = False
+        self.controller.output.enabled = False
         self.controller.tick()
         self.dot_marker.present.reset_mock()
         self.dot_marker.hide.side_effect = RuntimeError("no surface")

@@ -6,9 +6,9 @@ from unittest.mock import patch
 import app_rig as rig
 from busy_file import busy
 
+from eyetrack_sdk.camera_plan import CameraPlan
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode
-from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.sim import EYE_DEVICES
 from eyetrack_sdk.wearers import AppSettings
 
@@ -115,6 +115,31 @@ class BusySettingsTests(rig.SavedWearerTest):
         self.assertEqual(shell.toast.text.text(),
                          "Could not save the camera settings. Another app may be using them. Try again.")
         self.assertEqual((shell.camera_mode.current(), self.cameras().eye_mode), ("detail", "detail"))
+
+    def test_the_way_back_to_the_saved_mode_waits_for_the_wearers_file(self):
+        shell = self.everyday_start()
+        with busy(self.saved["the wearer's file"]), self.assertLogs("eyetrack_sdk", "WARNING"):
+            shell.camera_mode.use("fast")
+            self.wait_for(lambda: shell.controller.cameras.runtime and shell.setup.assignment_confirmed(), 6)
+            self.wait(1)
+            self.assertIsNone(shell.setup_window, "nobody knows yet that a new fit is needed")
+        self.wait_for(lambda: shell.status().action == "restore_mode", 1)
+        self.assertIsNone(shell.setup_window)
+        shell.do("restore_mode")
+        self.wait_for(shell.can_point, 6)
+
+    def test_matched_eyes_wait_for_the_wearers_file_before_a_new_fit_is_asked_for(self):
+        shell = self.everyday_start()
+        shell.camera_mode.use("fast")
+        self.wait_for(lambda: shell.status().action == "restore_mode", 6)
+        window = shell.open_setup("match")
+        self.wait_for(lambda: window.flow.match_phase == "waiting", 4)
+        with busy(self.saved["the wearer's file"]):
+            window.flow.match_left("left_eye", self.clock.ns)
+            self.wait(2)
+            self.assertIs(window.stack.currentWidget(), window.match_page)
+        self.wait_for(lambda: shell.setup_window is None, 1)
+        self.assertEqual(shell.status().action, "restore_mode")
 
     def test_setup_never_replaces_a_camera_list_it_could_not_read(self):
         shell = self.start_app(start=False)

@@ -73,7 +73,7 @@ class Preferences:
 
     def apply_motion(self) -> None:
         dead_zone, cutoff = MOTION[self.settings["motion"]]
-        presenter = self.shell.controller.dot_presenter
+        presenter = self.shell.controller.output.presenter
         presenter.DEAD_ZONE_DEG = dead_zone
         presenter.SMOOTHING = {**DotPresenter.SMOOTHING, "min_cutoff": cutoff}
         presenter.reset()

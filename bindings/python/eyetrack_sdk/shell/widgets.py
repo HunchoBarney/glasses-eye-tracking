@@ -1,7 +1,6 @@
 """Shared controls for setup and everyday tracking."""
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
@@ -37,21 +36,21 @@ _ICONS: dict[str, list[str | tuple[str, float, float, float]]] = {
         ("M4.6 3.9 C2.6 5.3 2.2 8.2 3.5 10.3 C4.8 12.4 7.6 13.3 9.9 12.4 "
          "C12.2 11.5 13.6 9 13 6.6 C12.7 5.5 12.1 4.6 11.4 3.9")],
     "chevron": ["M6 3.5 L10.5 8 L6 12.5"],
-    "chevron_down": ["M3.5 6 L8 10.5 L12.5 6"],
     "check": ["M3 8.5 L6.5 12 L13 4.5"],
     "x": ["M4 4 L12 12 M12 4 L4 12"],
     "camera": ["M1.8 4.5 H10.5 V11.5 H1.8 Z", "M10.5 7 L14.2 5 V11 L10.5 9"],
     "display": ["M1.8 2.8 H14.2 V10.8 H1.8 Z", "M5.5 13.8 H10.5 M8 10.8 V13.8"],
     "shield": ["M8 1.6 L13.5 3.6 V7.8 C13.5 11 11 13.4 8 14.4 C5 13.4 2.5 11 2.5 7.8 V3.6 Z"],
     "keyboard": ["M1.5 4 H14.5 V12 H1.5 Z", "M4 7 H4.5 M7 7 H7.5 M10 7 H10.5 M5 9.8 H11"],
-    "refresh": ["M13.5 8 A5.5 5.5 0 1 1 11.8 4 M12 1.5 V4.5 H9"],
+    "refresh": [
+        ("M13.5 8 C13.487 11.027 11.03 13.476 8 13.476 C4.962 13.476 2.5 11.014 2.5 7.976 "
+         "C2.5 4.939 4.962 2.476 8 2.476 C9.474 2.476 10.813 3.056 11.8 4 M12 1.5 V4.5 H9")],
     "warn": ["M8 2 L14.5 13.5 H1.5 Z", "M8 6.3 V9.4 M8 11.4 V11.6"],
     "info": [("circle", 8, 8, 6.2), "M8 7.3 V11.3 M8 4.9 V5.1"],
     "up": ["M8 13.5 V2.8 M3.8 7 L8 2.8 L12.2 7"],
     "down": ["M8 2.5 V13.2 M3.8 9 L8 13.2 L12.2 9"],
     "left": ["M13.5 8 H2.8 M7 3.8 L2.8 8 L7 12.2"],
     "right": ["M2.5 8 H13.2 M9 3.8 L13.2 8 L9 12.2"],
-    "pointer": ["M3.5 2.5 L12.5 8.5 L8.4 9.4 L10.7 13.6 L9 14.4 L6.8 10.3 L3.5 13 Z"],
     "plus": ["M8 3 V13 M3 8 H13"],
     "trash": ["M2.5 4.5 H13.5 M6 4.5 V2.8 H10 V4.5 M4 4.5 L4.8 14 H11.2 L12 4.5"],
 }
@@ -59,69 +58,23 @@ _ICONS: dict[str, list[str | tuple[str, float, float, float]]] = {
 
 @lru_cache(maxsize=128)
 def vector_path(spec: str) -> QPainterPath:
+    """A path written as in SVG: M moves, L, H and V draw lines, C curves and Z closes. All numbers are absolute."""
     path = QPainterPath()
-    tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", spec)
-    index, command, start = 0, None, QPointF()
-
-    def number() -> float:
-        nonlocal index
-        index += 1
-        return float(tokens[index - 1])
-
-    last = QPointF()
-    while index < len(tokens):
-        if tokens[index][0].isalpha():
-            command = tokens[index]
-            index += 1
-            if command == "Z":
-                path.closeSubpath()
-                last = start
-                continue
+    for command, numbers in re.findall(r"([MLHVCZ])([^MLHVCZ]*)", spec):
+        values, here = [float(number) for number in numbers.split()], path.currentPosition()
         if command == "M":
-            last = QPointF(number(), number())
-            start = last
-            path.moveTo(last)
-            command = "L"
+            path.moveTo(*values)
         elif command == "L":
-            last = QPointF(number(), number())
-            path.lineTo(last)
+            path.lineTo(*values)
         elif command == "H":
-            last = QPointF(number(), last.y())
-            path.lineTo(last)
+            path.lineTo(values[0], here.y())
         elif command == "V":
-            last = QPointF(last.x(), number())
-            path.lineTo(last)
+            path.lineTo(here.x(), values[0])
         elif command == "C":
-            c1, c2, last = QPointF(number(), number()), QPointF(number(), number()), QPointF(number(), number())
-            path.cubicTo(c1, c2, last)
-        elif command == "A":
-            rx, _ry, _rot, large, sweep, x, y = (number() for _ in range(7))
-            end = QPointF(x, y)
-            centre = _arc_centre(last, end, rx, large, sweep)
-            a0 = math.degrees(math.atan2(-(last.y() - centre.y()), last.x() - centre.x()))
-            a1 = math.degrees(math.atan2(-(end.y() - centre.y()), end.x() - centre.x()))
-            span = a1 - a0
-            if sweep:
-                span = span - 360 if span > 0 else span
-            else:
-                span = span + 360 if span < 0 else span
-            if large and abs(span) < 180:
-                span = span + 360 if span > 0 else span - 360
-            path.arcTo(QRectF(centre.x() - rx, centre.y() - rx, 2 * rx, 2 * rx), a0, span)
-            last = end
+            path.cubicTo(*values)
         else:
-            index += 1
+            path.closeSubpath()
     return path
-
-
-def _arc_centre(p0: QPointF, p1: QPointF, r: float, large: float, sweep: float) -> QPointF:
-    mx, my = (p0.x() + p1.x()) / 2, (p0.y() + p1.y()) / 2
-    dx, dy = p1.x() - p0.x(), p1.y() - p0.y()
-    distance = math.hypot(dx, dy) or 1e-6
-    h = math.sqrt(max(0.0, r * r - (distance / 2) ** 2))
-    ux, uy = -dy / distance, dx / distance
-    sign = 1 if large != sweep else -1
-    return QPointF(mx + sign * h * ux, my + sign * h * uy)
 
 
 def draw_icon(painter: QPainter, name: str, rect: QRectF, color: str | QColor, stroke: float = 1.5) -> None:

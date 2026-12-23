@@ -138,7 +138,8 @@ The engine is the part of the Python package without windows. Each part has one 
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
 | `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
-| `AppController` | The one object the windows talk to. It passes each request to the right part |
+| `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |
+| `AppController` | Holds these parts for the windows, carries out the wearer's actions and publishes the state |
 
 One lock guards everything the threads share. [shared_tracking.py](bindings/python/eyetrack_sdk/shared_tracking.py) lists what that is and who may change it. Nothing may wait for a disk, a camera or a window while holding it, because the eyes would not be followed meanwhile.
 
@@ -156,7 +157,7 @@ The tray app is everything in `shell/`, plus the steps of setup and the words of
 | `Wearers` | Who is selected, and the person being added until their fit passes |
 | `Cameras`, `CameraMode` | The saved pair and its sessions, and the way back to the mode a fit was made in |
 | `Preferences`, `Shortcuts` | Put a changed setting to work at once |
-| `ScreenFit` (in `shell/`), `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
+| `ScreenFitRun`, `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
 | `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
 
 ## What is not proven

@@ -477,7 +477,7 @@ class ScreenFit:
 
     def saved_mode(self) -> str | None:
         """The other camera mode ("fast" or "detail"), when this same setup has
-        a trusted fit saved for it."""
+        a trusted fit saved for it. Raises OSError when the file cannot be opened right now."""
         runtime = self._cameras.runtime
         if runtime is None or not self._cameras.tracking or self.store is None or self.suspect:
             return None
@@ -485,7 +485,8 @@ class ScreenFit:
             return None
         other = "fast" if runtime.eye_mode == "detail" else "detail"
         found = self.store.find([{**fingerprint, "eye_mode": other}
-                                 for fingerprint in self.screens.fingerprints(runtime)], self.screens.monitors)
+                                 for fingerprint in self.screens.fingerprints(runtime)], self.screens.monitors,
+                                required=True)
         if found is None or found.suspect:
             return None
         here = found._replace(fingerprint={**found.fingerprint, "eye_mode": runtime.eye_mode})

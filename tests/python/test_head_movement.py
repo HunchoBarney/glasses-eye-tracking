@@ -7,6 +7,7 @@ import numpy as np
 
 from eyetrack_sdk import Orientation, PixelFormat
 from eyetrack_sdk.capture import CapturedFrame
+from eyetrack_sdk.errors import CommandError
 from eyetrack_sdk.head_motion import CAMERA_PROBLEM
 from eyetrack_sdk.samples import CameraRole, FrameMetadata
 from eyetrack_sdk.sim import now_ts
@@ -65,7 +66,7 @@ class HeadMovementTests(rig.SavedWearerTest):
     def align(self, shell):
         """Look at every dot of the open screen check."""
         motion, panel = shell.head_movement.current(), shell.head_movement.alignment
-        self.wait_for(lambda: motion.tags is not None, 5)
+        self.wait_for(lambda: panel.check.tags is not None, 5)
         panel.resize(960, 540)
         image = QImage(960, 540, QImage.Format.Format_Grayscale8)
         panel.render(image)
@@ -118,7 +119,7 @@ class HeadMovementTests(rig.SavedWearerTest):
         self.front.see_nothing()
         self.wait_for(lambda: shell.status().title == "Gaze on hold", 3)
         self.assertTrue(shell.overlay.visible)
-        self.assertEqual(shell.controller.dot_status["state"], "lost")
+        self.assertEqual(shell.controller.output.dot.status["state"], "lost")
         self.assert_pointer_off(shell)
         shell.head_movement.realign()
         self.align(shell)
@@ -128,6 +129,7 @@ class HeadMovementTests(rig.SavedWearerTest):
         fit = self.wearer.store.load()
         shell, motion = self.preview()
         shell.head_movement.stop()
+        self.assertIsNone(shell.controller.output.dot.shown, "gaze from the preview must not move the pointer")
         self.world.gaze_override = (.5, .5)
         self.wait_for(lambda: not motion.thread.is_alive() and shell.can_point(), 4)
         self.assertEqual(self.wearer.store.load(), fit)
@@ -138,6 +140,26 @@ class HeadMovementTests(rig.SavedWearerTest):
         shell.head_movement.alignment.close()
         self.assertIsNone(shell.head_movement.current())
         self.wait_for(lambda: not again.thread.is_alive(), 3)
+
+    def test_looking_counts_only_once_the_codes_are_really_on_the_screen(self):
+        shell = self.everyday_start()
+        self.wait_for(shell.can_point, 3)
+        shell.head_movement.start()
+        motion, panel, preview = shell.head_movement.current(), shell.head_movement.alignment, shell.controller.preview
+        panel.hide()
+        self.wait_for(lambda: motion.tags is not None, 3)
+        self.wait(.2)
+        preview.check_shown(preview.screen_check()._replace(tags=None))
+        self.assertIsNone(motion.presented)
+        panel.show()
+        self.wait_for(lambda: motion.presented is not None, 1)
+
+    def test_a_preview_cannot_start_on_old_gaze(self):
+        shell = self.everyday_start()
+        self.wait_for(shell.can_point, 3)
+        self.clock.sleep(.105)  # The app hangs for this long.
+        with self.assertRaisesRegex(CommandError, "check your saved fit"):
+            shell.controller.preview.start()
 
     def test_head_timeout_holds_and_retry_never_enables_pointer_or_falls_back(self):
         shell = self.everyday_start()

@@ -37,7 +37,7 @@ class Wearers:
         if wearer := self.current():
             wearer.store.find((), required=True)
             self.name = wearer.name
-            self.shell.controller.calibration_store = wearer.store
+            self.shell.controller.fit.store = wearer.store
 
     def current(self) -> Wearer | None:
         """The selected person, or the only one saved when nobody was ever selected."""
@@ -79,14 +79,14 @@ class Wearers:
             wearer = self.saved.create(name)
             self._select(wearer)
         controller = self.shell.controller
-        active = controller.calibration_store
+        active = controller.fit.store
         if active is None or active.wearer != wearer.id or (self.draft and active is not wearer.store):
             controller.use_calibration_store(wearer.store)
 
     def _draft(self, name: str) -> Wearer:
         shell = self.shell
         if self.draft is None:
-            self._before = _Before(shell.controller.calibration_store, shell.paused, shell.setup_suspended)
+            self._before = _Before(shell.controller.fit.store, shell.paused, shell.setup_suspended)
         if self.draft is None or self.draft.wearer.name != name:
             draft = WearerDraft(self.saved, name)
             self._drop_draft()
@@ -125,8 +125,8 @@ class Wearers:
 
     def _commit(self, draft: WearerDraft, flow: SetupFlow) -> bool:
         controller = self.shell.controller
-        if (flow.step != "done" or controller.calibration_store is not draft.wearer.store
-                or not controller.has_mapping or controller.fit_failure):
+        if (flow.step != "done" or controller.fit.store is not draft.wearer.store
+                or not controller.fit.usable or controller.fit.failure):
             return False
         try:
             draft.commit(self.shell.settings)
@@ -172,7 +172,7 @@ class Wearers:
         """Delete a person. When that fails, everything stays as it was, or a second try finishes it."""
         shell = self.shell
         shell.close_setup()
-        active = shell.controller.calibration_store
+        active = shell.controller.fit.store
         if active is None or active.wearer != wearer_id:
             self.saved.delete(wearer_id)
             return

@@ -16,9 +16,9 @@ except ImportError:
 
 from clocks import AppClock
 
+from eyetrack_sdk.camera_plan import CameraPlan, write_profile
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.hotkeys import GlobalHotkeys
-from eyetrack_sdk.onboarding import CameraPlan, write_profile
 from eyetrack_sdk.sim import SCENE_DEVICE, H, SimWorld, W
 from eyetrack_sdk.wearers import AppSettings, WearerStore
 

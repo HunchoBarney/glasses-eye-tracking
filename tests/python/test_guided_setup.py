@@ -12,7 +12,7 @@ except ImportError:
 
 class GuidedSetupTests(rig.NewWearerTest):
     def open_match_page(self):
-        self.assertIsNone(self.shell.controller.runtime)
+        self.assertIsNone(self.shell.controller.cameras.runtime)
         self.assertFalse(self.flow.name)
         QTest.keyClick(self.window.pages["connect"].name, Qt.Key.Key_Return)
         self.wait_for(lambda: self.flow.match_phase == "waiting" and
@@ -36,7 +36,7 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.app.processEvents()
         name = window.pages["connect"].name
         self.assertFalse(name.isVisible())
-        self.assertIsNone(self.shell.controller.runtime)
+        self.assertIsNone(self.shell.controller.cameras.runtime)
         QTest.keyClick(window.focusWidget(), Qt.Key.Key_Return)
         self.assertEqual(self.flow.step, "match")
         self.assertEqual(self.shell.wearers.current().name, "Wearer 1")
@@ -51,7 +51,7 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.window.rename.click()
         self.assertFalse(name.isVisible())
         self.assertFalse(self.flow.name)
-        self.assertIsNone(self.shell.controller.runtime)
+        self.assertIsNone(self.shell.controller.cameras.runtime)
 
     def test_first_run_keyboard_scope_precedes_camera_consent(self):
         shell = self.shell
@@ -68,8 +68,8 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.assertEqual(self.window.scroll_area.horizontalScrollBar().maximum(), 0)
         QTest.keyClick(self.window.options.scope, Qt.Key.Key_Right)
         self.assertIn("21 dots", self.window.note.text())
-        self.assertIn(f"{controller.fit_plan('all').seconds} seconds", self.window.note.text())
-        self.assertIsNone(controller.runtime)
+        self.assertIn(f"{controller.fit.plan('all').seconds} seconds", self.window.note.text())
+        self.assertIsNone(controller.cameras.runtime)
         QTest.keyClick(self.window.options.scope, Qt.Key.Key_Return)
         self.assertEqual(self.flow.step, "match")
         self.assertEqual(self.window.options.fit_scope, "all")
@@ -98,7 +98,7 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.wait_for(lambda: self.cards["right_eye"].choose.isEnabled() and self.cards["right_eye"].view.view.pupil, 6)
         self.assertEqual(self.flow.match_phase, "waiting")
         self.assertFalse(self.shell.setup.assignment_confirmed())
-        runtime = self.shell.controller.runtime
+        runtime = self.shell.controller.cameras.runtime
         generation = runtime.generation
         QTest.mouseClick(self.cards["right_eye"].view, Qt.MouseButton.LeftButton)
         self.assertIn("open", self.flow.error)
@@ -118,7 +118,7 @@ class GuidedSetupTests(rig.NewWearerTest):
                 self.assertFalse(self.window.next.isEnabled())
         self.world.cameras = lambda: (first, second, scene)
         self.wait_for(self.window.next.isEnabled, 6)
-        self.assertIsNone(self.shell.controller.runtime)
+        self.assertIsNone(self.shell.controller.cameras.runtime)
 
     def test_exchanged_roles_with_no_compatible_map_offer_fit_not_a_dead_end(self):
         self.world.devices = {key: "left" if side == "right" else "right" for key, side in self.world.devices.items()}
@@ -133,7 +133,7 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.assertEqual(self.flow.match_phase, "swapping")
         self.world.closed.clear()
         self.wait_for(lambda: self.flow.step == "fit" and self.window.next.isEnabled(), 6)
-        self.assertEqual(self.shell.controller.runtime.physical("left_eye"), "left")
+        self.assertEqual(self.shell.controller.cameras.runtime.physical("left_eye"), "left")
         self.assertEqual(self.window.next.text(), "Start screen fit")
         self.assertFalse(self.shell.stage.active)
         self.window.next.click()
@@ -151,11 +151,11 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.assertNotIn("around", self.window.pages["fit"].heading.text())
         view = self.window.pages["fit"].cards["left_eye"].view
         view.setFocus()
-        generation = self.shell.controller.runtime.generation
+        generation = self.shell.controller.cameras.runtime.generation
         QTest.keyClick(view, Qt.Key.Key_Right)
         self.assertLess(view.aim[0], view.view.pupil["x"])
         QTest.keyClick(view, Qt.Key.Key_Return)
-        self.assertGreater(self.shell.controller.runtime.generation, generation)
+        self.assertGreater(self.shell.controller.cameras.runtime.generation, generation)
         self.assertIsNone(self.flow.fit_status)
 
     def test_disconnect_during_fit_recovers_in_place_without_reopening_setup(self):
@@ -163,16 +163,16 @@ class GuidedSetupTests(rig.NewWearerTest):
         self.choose_left()
         self.wait_for(lambda: self.shell.stage.active, 10)
         self.world.plugged = False
-        self.wait_for(lambda: self.shell.controller.connection_state == "error", 6)
+        self.wait_for(lambda: self.shell.controller.cameras.state == "error", 6)
         self.epoch += 1
         self.world.plugged = True
         self.wait_for(lambda: self.flow.step == "match" and self.flow.match_phase == "waiting", 6)
-        resumed = self.shell.controller.runtime_id
+        resumed = self.shell.controller.cameras.runtime_id
         self.shell.do("match")
         self.assertIs(self.shell.setup_window, self.window)
         self.choose_left()
         self.wait_for(lambda: self.flow.step == "screen" and self.window.next.isEnabled(), 6)
-        self.assertEqual(self.shell.controller.runtime_id, resumed)
+        self.assertEqual(self.shell.controller.cameras.runtime_id, resumed)
         self.assertEqual(self.window.next.text(), "Try again")
         self.window.next.click()
         self.assertTrue(self.shell.stage.active)
@@ -203,8 +203,8 @@ class ReturningSetupTests(rig.SavedWearerTest):
         self.wait_for(lambda: shell.setup_window and shell.setup_window.flow.step == "screen"
                       and shell.setup_window.next.isEnabled(), 6)
         window = shell.setup_window
-        self.assertTrue(shell.controller.fit_suspect)
-        self.assertFalse(shell.controller.has_mapping)
+        self.assertTrue(shell.controller.fit.suspect)
+        self.assertFalse(shell.controller.fit.usable)
         self.assertFalse(shell.can_point())
         self.assertTrue(shell.overlay.visible)
         self.assertIn("may have moved", window.pages["screen"].message.text())

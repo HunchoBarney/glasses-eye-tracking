@@ -5,16 +5,32 @@ import logging
 import secrets
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
+from .camera_profile import EYE_ROLES
 from .errors import CommandError, Fault, fault_from
 from .eye_views import EyeViews
 
 if TYPE_CHECKING:
     from .app_state import ConnectionName
+    from .camera_profile import CameraConfig
+    from .eye_views import EyeView
     from .shared_tracking import SharedTracking
 
 logger = logging.getLogger(__name__)
+
+VIEW_LIMIT_MS = 150
+
+
+class PluggedIn(NamedTuple):
+    """The cameras of a session, and where each eye camera was plugged in when it began."""
+    profile: tuple[CameraConfig, ...]
+    connections: dict[str, str | None]
+
+    def by_device(self) -> dict[str, str | None]:
+        """The plug of each eye camera by device, so that swapping the sides does not change it."""
+        return {config.device_instance_id: self.connections.get(config.role)
+                for config in self.profile if config.role in EYE_ROLES}
 
 
 class CameraSession:
@@ -59,6 +75,41 @@ class CameraSession:
         if self.state == "connected" and runtime is not None:
             return runtime.stream_fault(runtime.capture_api.now().value_ns)
         return None
+
+    # What the wearer needs to tell the two eye cameras apart.
+
+    @property
+    def plugged_in(self) -> PluggedIn | None:
+        runtime = self.runtime
+        return None if runtime is None else PluggedIn(runtime.profile, runtime.camera_connections or {})
+
+    @property
+    def views_ready(self) -> bool:
+        """Both eye cameras show a fresh image."""
+        return self.connected and self.open_runtime.camera_views_ready()
+
+    def pupils(self) -> dict[str, tuple[int, tuple[float, float] | None]]:
+        """The newest pupil of each eye with its image number. No pupil is None."""
+        if not self.connected:
+            return {}
+        runtime = self.open_runtime
+        with runtime.lock:
+            return {role: (observation.sequence, observation.point)
+                    for role, observation in runtime.observations.items() if role in EYE_ROLES}
+
+    def view(self, role: str) -> EyeView | None:
+        """The live picture of one eye. None when the newest one is too old to act on."""
+        try:
+            view = self.eye_views.get(role) if self.eye_views is not None else None
+        except ValueError:
+            return None
+        return view if view is not None and self.shows_now(view) else None
+
+    def shows_now(self, view: EyeView) -> bool:
+        """Whether a picture is recent enough to act on."""
+        return self.runtime is not None and view.fresh(self.runtime.capture_api.now(), limit_ms=VIEW_LIMIT_MS)
+
+    # Opening and closing.
 
     def start(self) -> bool:
         """False when the cameras could not be set up. ``fault`` says why."""

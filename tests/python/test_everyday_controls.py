@@ -96,11 +96,11 @@ class EverydayTests(rig.SavedWearerTest):
         self.assertNotEqual(self.wearer.store.offset(), (0., 0.))
         shell.do("undo_offset")
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
-        self.assertEqual(shell.controller.gaze_offset, (0., 0.))
+        self.assertEqual(shell.controller.fit.offset, (0., 0.))
 
     def test_duplicate_and_cancel_keep_the_old_profile_and_running_session(self):
         shell = self.everyday_start()
-        session = shell.controller.runtime_id
+        session = shell.controller.cameras.runtime_id
         settings = shell.open_settings("wearers")
         setup = shell.open_setup(new_wearer=True)
         with self.assertRaisesRegex(ValueError, "saved"):
@@ -112,7 +112,7 @@ class EverydayTests(rig.SavedWearerTest):
         self.assertEqual(len(shell.wearers.saved.list()), 1)
         setup.close()
         self.wait_for(shell.can_point, 4)
-        self.assertEqual(shell.controller.runtime_id, session)
+        self.assertEqual(shell.controller.cameras.runtime_id, session)
         self.assertEqual([w.id for w in shell.wearers.saved.list()], [self.wearer.id])
         self.assertEqual(settings.identity.text(), self.wearer.name)
 
@@ -120,7 +120,7 @@ class EverydayTests(rig.SavedWearerTest):
         shell = self.everyday_start()
         other = shell.wearers.saved.create("Sam")
         shell.wearers.delete(self.wearer.id)
-        self.wait_for(lambda: shell.controller.stopped, 4)
+        self.wait_for(lambda: shell.controller.cameras.stopped, 4)
         self.assertIsNone(shell.wearers.current())
         self.assertEqual(shell.status().action, "wearers")
         self.assertEqual(shell.wearers.saved.list()[0].id, other.id)
@@ -129,7 +129,7 @@ class EverydayTests(rig.SavedWearerTest):
         again = self.start_app()
         self.assertIsNone(again.wearers.current())
         self.assertEqual(again.settings_window.page, "wearers")
-        self.assertIsNone(again.controller.runtime)
+        self.assertIsNone(again.controller.cameras.runtime)
 
     def test_a_failed_delete_leaves_the_active_wearer_as_it_was(self):
         shell = self.everyday_start()
@@ -177,7 +177,7 @@ class EverydayTests(rig.SavedWearerTest):
         self.assertEqual(shell.toast.title.text(), "Not set up")
         self.assertEqual(shell.toast.text.text(), shell.status().detail)
         self.wait(.3)
-        self.assertTrue(shell.controller.stopped)
+        self.assertTrue(shell.controller.cameras.stopped)
 
     def test_start_with_windows_shows_off_once_its_folder_is_gone(self):
         from test_tray_logic import FakeRegistry
@@ -237,7 +237,7 @@ class EverydayTests(rig.SavedWearerTest):
 
     def test_mode_recovery_only_probes_a_trusted_otherwise_identical_fit(self):
         shell = self.everyday_start()
-        store = shell.controller.calibration_store
+        store = shell.controller.fit.store
         fingerprint, mapping = store.load()
         shell.camera_mode.use("fast")
         self.wait_for(lambda: shell.status().action == "restore_mode", 6)
@@ -245,7 +245,7 @@ class EverydayTests(rig.SavedWearerTest):
         before = store.load(), store.offset()
         self.assertEqual(shell.camera_mode.saved(), "detail")
         self.assertEqual((store.load(), store.offset()), before)
-        self.assertFalse(shell.controller.has_mapping)
+        self.assertFalse(shell.controller.fit.usable)
         writer = shell.wearers.saved.store(self.wearer.id)
         writer.save(fingerprint, {**mapping, "training": []})
         self.assertIsNone(shell.camera_mode.saved())
@@ -264,7 +264,7 @@ class EverydayTests(rig.SavedWearerTest):
         shell.hotkeys.failed["toggle_dot"] = "conflict"
         shell.hotkey("toggle_dot")
         self.assertFalse(shell.overlay.visible)
-        self.assertTrue(shell.controller.has_mapping)
+        self.assertTrue(shell.controller.fit.usable)
         self.assertIsNone(shell.pointer_actions.jump())
         self.assertIsNone(shell.pointer_actions.adjust())
         self.assertEqual(self.pointer.moves, [])
@@ -342,7 +342,7 @@ class FirstRunSettingsTests(rig.NewWearerTest):
             QTest.keyClick(control, Qt.Key.Key_Right)
         self.assertEqual(self.shell.settings["dot_size"], "large")
         self.assertEqual(self.shell.settings["dot_opacity"], "high")
-        self.assertIsNone(self.shell.controller.runtime)
+        self.assertIsNone(self.shell.controller.cameras.runtime)
 
 
 @rig.needs_qt

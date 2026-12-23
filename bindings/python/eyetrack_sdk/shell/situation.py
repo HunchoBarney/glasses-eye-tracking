@@ -61,7 +61,7 @@ class SituationReader:
 
     def read(self, now_ns: int) -> Situation:
         shell, controller = self.shell, self.shell.controller
-        dot = controller.dot_status
+        dot = controller.output.dot.status
         dot_state = dot["state"] if dot else None
         if dot_state != "lost":
             self._lost_since = None
@@ -71,17 +71,17 @@ class SituationReader:
         fault, movement, show_dot = controller.fault, shell.head_movement, shell.settings["show_dot"]
         mode = shell.camera_mode.offered()
         return Situation(
-            connection=controller.connection_state,
+            connection=controller.cameras.state,
             fault=fault.code if fault else None,
             choose_wearer=shell.setup_needed and shell.wearers.must_choose(),
             setup_needed=shell.setup_needed,
             paused=shell.paused,
-            confirmed=controller.runtime is None or controller.runtime.assignment_confirmed,
+            confirmed=shell.setup.assignment_confirmed(),
             calibrating=controller.state["calibration"]["stage"] in ("calibrate", "validate"),
             checking_fit=bool(shell.setup_window and shell.setup_window.flow.checking),
-            fit_suspect=controller.fit_suspect,
+            fit_suspect=controller.fit.suspect,
             other_mode=MODE_LABELS[mode] if mode else None,
-            has_mapping=controller.has_mapping,
+            has_mapping=controller.fit.usable,
             coverage=shell.screen_fit.coverage(),
             dot_state=dot_state,
             dot_hidden=not show_dot,

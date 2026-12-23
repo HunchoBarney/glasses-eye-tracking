@@ -135,7 +135,7 @@ class ControllerTest(unittest.TestCase):
     def new_store(self, **options):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        store = self.controller.calibration_store = CalibrationStore(folder.name, **options)
+        store = self.controller.fit.store = CalibrationStore(folder.name, **options)
         return store
 
     def main_screen_fit(self):
@@ -148,7 +148,7 @@ class ControllerTest(unittest.TestCase):
         store = self.new_store()
         self.complete_fit()
         self.controller.fit.offset = (0.05, -0.02)
-        store.save_offset(self.controller.gaze_offset)
+        store.save_offset(self.controller.fit.offset)
         return store, self.runtime.session.calibration_id
 
     # What the app does and shows.
@@ -167,7 +167,7 @@ class ControllerTest(unittest.TestCase):
     def assert_no_gaze_action(self):
         """The pointer and the offset must stay where they are."""
         self.assertIsNone(self.controller.gaze_pixel())
-        offset = self.controller.gaze_offset
+        offset = self.controller.fit.offset
         with self.assertRaises(CommandError):
             self.controller.fix_offset((-600, 350))
-        self.assertEqual(self.controller.gaze_offset, offset)
+        self.assertEqual(self.controller.fit.offset, offset)
