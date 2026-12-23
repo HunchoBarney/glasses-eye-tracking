@@ -321,6 +321,28 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
         self.assertFalse(shell.stage.active)
         self.wait_for(lambda: shell.controller.fit.usable and shell.overlay.visible, 3)
 
+    def test_only_a_simulated_fit_is_marked_as_a_test_at_every_dot(self):
+        shell = self.everyday_start()
+        self.world.detection = {"left": 1, "right": 1}
+        self.wait_for(lambda: shell.controller.state["readiness"]["can_calibrate"], 5)
+        shell.screen_fit.start("main")
+        stage, runtime = shell.stage, shell.controller.cameras.runtime
+
+        def picture():
+            shell.controller.tick()
+            window = next(window for window in stage.windows if window.primary)
+            return window.grab().toImage()
+
+        for kind in "target", "confirmed", "target":
+            self.wait_for(lambda: stage.painted and stage.painted.kind == kind, 10)
+            centre, marked = stage.target.centre.toPoint(), picture()
+            with patch.object(type(runtime), "simulated", False):
+                real = picture()
+            changed = [(x, y) for x in range(-60, 61) for y in range(-60, 61)
+                       if marked.pixel(centre.x() + x, centre.y() + y) != real.pixel(centre.x() + x, centre.y() + y)]
+            self.assertGreater(len(changed), 200, "the mark is painted")
+            self.assertGreater(min(y for _, y in changed), 28, "it leaves the dot and its ring alone")
+
     def test_restored_live_map_does_not_mask_failed_refit_or_poison_next_success(self):
         shell = self.everyday_start()
         window = shell.open_setup("screen")

@@ -69,7 +69,7 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertEqual(state["phase"], "capture")
         self.assertAlmostEqual(state["progress"], 0.25)
         self.assertAlmostEqual(self.marker.show.call_args.kwargs["progress"], 0.25)
-        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Hold")
+        self.assertEqual(self.marker.show.call_args.kwargs["kind"], "target", "not shown as captured yet")
         self.assertEqual(self.runtime.session.dots.completed, 0)
         self.assertFalse(self.state()["output"]["visible"])
 
@@ -80,7 +80,6 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertEqual(state["target"], [1, 10])
         self.assertEqual(state["phase"], "captured")
         self.assertEqual(state["progress"], 1)
-        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Captured")
         self.assertEqual(self.marker.show.call_args.kwargs["kind"], "confirmed")
         self.acknowledge()
         self.feed(600 * MS)

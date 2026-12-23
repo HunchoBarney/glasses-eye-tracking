@@ -8,6 +8,7 @@ who is wearing the glasses now) live in settings.json beside them.
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 import unicodedata
 from datetime import UTC, datetime
@@ -16,10 +17,6 @@ from typing import Any
 
 from .calibration_store import CalibrationStore, app_data_dir
 from .camera_settings import read_json, write_json
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _slug(name: str) -> str:
@@ -73,9 +70,20 @@ class WearerStore:
         return name
 
     def find(self, name: str) -> Wearer | None:
+        """The person with this name. Raises OSError when it may be someone whose file cannot be opened right now."""
         name = unicodedata.normalize("NFKC", self.clean_name(name)).casefold()
-        return next((wearer for wearer in self.list()
-                     if unicodedata.normalize("NFKC", wearer.name).casefold() == name), None)
+        busy: OSError | None = None
+        for wearer in self.list():
+            try:
+                wearer.read(required=True)
+            except OSError as error:
+                busy = error
+            else:
+                if unicodedata.normalize("NFKC", wearer.name).casefold() == name:
+                    return wearer
+        if busy is not None:
+            raise OSError("Can’t check the saved names yet. Another app may be using them. Try again.") from busy
+        return None
 
     def create(self, name: str) -> Wearer:
         """A new wearer, or the existing one with the same name."""
@@ -91,13 +99,18 @@ class WearerStore:
         while self.store(wearer_id).path.exists():
             wearer_id, number = f"{base}-{number}", number + 1
         store = CalibrationStore(folder, wearer=wearer_id)
-        store.update_metadata(name=name, created=_now(), used=_now())
+        store.update_metadata(name=name, created=datetime.now(UTC).isoformat(timespec="seconds"))
         return Wearer(store)
 
-    def touch(self, wearer_id: str) -> None:
-        wearer = self.get(wearer_id)
-        if wearer is not None:
-            wearer.store.update_metadata(used=_now())
+    def clear_drafts(self) -> None:
+        """Remove what is left of people who were being added when EyeTrack crashed. A draft in use, also by
+        another copy of the app, holds a file open, and Windows does not rename a folder with an open file."""
+        for folder in sorted(self.root.glob("tmp*")):
+            if folder.is_dir():  # Someone may be called Tmp.
+                try:
+                    shutil.rmtree(folder.rename(folder.with_name(folder.name + "-")))
+                except OSError:
+                    pass  # In use, or removed at a later start.
 
     def delete(self, wearer_id: str) -> None:
         wearer = self.get(wearer_id)
@@ -112,6 +125,7 @@ class WearerDraft:
     def __init__(self, wearers: WearerStore, name: str) -> None:
         wearers.root.mkdir(parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=wearers.root)
+        self._in_use = tempfile.NamedTemporaryFile(dir=self.folder.name)  # Tells clear_drafts to leave this folder.
         self.wearer = wearers._create(wearers.clean_name(name), self.folder.name)
         self.destination = wearers.store(self.wearer.id).path
 
@@ -130,6 +144,7 @@ class WearerDraft:
         store.path = self.destination
 
     def close(self) -> None:
+        self._in_use.close()
         self.folder.cleanup()
 
 

@@ -5,10 +5,9 @@ this presenter says that the dot has been painted.
 """
 from __future__ import annotations
 
-import math
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from .desktop import Pixel, Point
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
 class FitMarker(Protocol):
     """The window that paints the dots of a screen fit."""
 
-    def show(self, point: Point, *, kind: str, radius: float, progress: float, label: str) -> bool | None: ...
+    def show(self, point: Point, *, kind: str, radius: float, progress: float, test: bool) -> bool | None: ...
     def hide(self) -> None: ...
 
 
@@ -32,7 +31,6 @@ class ReferencePresenter:
     # A marker that Windows has not painted for this long will not appear by itself.
     UNPAINTED_SECONDS = 3
     RADIUS, WIDE_RADIUS = 14, 26
-    LABELS: ClassVar[dict[str, str]] = {"capture": "Hold", "captured": "Captured", "waiting": "Waiting"}
 
     def __init__(self, root: IdleLoop, marker: FitMarker):
         self.root, self.marker = root, marker
@@ -71,7 +69,7 @@ class ReferencePresenter:
             point, kind="confirmed" if phase == "captured" else "target",
             radius=self._radius(collection, arriving),
             progress=collection.get("progress", 0) if phase in ("capture", "captured") else 0,
-            label=self._label(collection, arriving))
+            test=collection.get("simulated", False))
         if arriving:
             self._unpainted_since = None
         else:
@@ -100,17 +98,6 @@ class ReferencePresenter:
             return self.RADIUS + (self.WIDE_RADIUS - self.RADIUS) * left
         wide = arriving or phase in ("presenting", "countdown", "validation_intro")
         return self.WIDE_RADIUS if wide else self.RADIUS
-
-    def _label(self, collection: dict[str, Any], arriving: bool) -> str:
-        phase = collection["phase"]
-        if arriving:
-            label = "Follow"
-        elif phase in ("countdown", "validation_intro"):
-            count = max(1, math.ceil(collection["remaining_ms"] / 1000))
-            label = f"{'Ready' if phase == 'countdown' else 'Check'} in {count}"
-        else:
-            label = self.LABELS.get(phase, "Look here")
-        return "Test · " + label if collection.get("simulated") else label
 
     def _arrived(self, token: TargetToken, painted: bool, wall_now: float,
                  acknowledge: Callable[[TargetToken], None]) -> None:

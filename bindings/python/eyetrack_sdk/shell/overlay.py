@@ -68,7 +68,7 @@ def paint_dot(painter: QPainter, centre: QPointF, state: str = "tracking", halo:
     if edge is not None:
         _paint_edge_pointer(painter, centre, scale, edge, _light(state))
     if test:
-        _paint_test_label(painter, centre, scale)
+        paint_test_label(painter, centre, dot_style.RING_OUTER * scale + 3, scale)
     painter.restore()
 
 
@@ -140,13 +140,13 @@ def _paint_edge_pointer(painter: QPainter, centre: QPointF, scale: float, angle:
     painter.drawPolygon(points)
 
 
-def _paint_test_label(painter: QPainter, centre: QPointF, scale: float) -> None:
-    """Simulated gaze always says so."""
+def paint_test_label(painter: QPainter, centre: QPointF, below: float, scale: float = 1.0) -> None:
+    """Simulated gaze always says so, this far below the centre of its dot."""
     font = QFont()
     font.setPixelSize(max(8, round(8 * scale)))
     font.setBold(True)
     painter.setFont(font)
-    box = QRectF(centre.x() - 15, centre.y() + dot_style.RING_OUTER * scale + 3, 30, 12)
+    box = QRectF(centre.x() - 15, centre.y() + below, 30, 12)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(14, 20, 18, 204))
     painter.drawRoundedRect(box, 3, 3)

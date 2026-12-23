@@ -1,4 +1,7 @@
 """What the wearer does in the tray menu, the flyout and Settings."""
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -7,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import app_rig as rig
 
+import eyetrack_sdk
 from eyetrack_sdk.status import Situation, Status, tray_status
 from eyetrack_sdk.wearers import AppSettings, WearerDraft, WearerStore
 
@@ -48,6 +52,13 @@ class RecoveryTests(unittest.TestCase):
                 self.assertTrue(profiles.get(draft.wearer.id).has_mapping)
             finally:
                 draft.close()
+
+    def test_a_person_who_cannot_be_added_leaves_no_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with (patch("eyetrack_sdk.calibration_store.write_json", side_effect=OSError("disk full")),
+                  self.assertRaisesRegex(OSError, "disk full")):
+                WearerDraft(WearerStore(folder), "Sam")
+            self.assertEqual(os.listdir(folder), [])
 
 
 class EverydayTests(rig.SavedWearerTest):
@@ -97,6 +108,32 @@ class EverydayTests(rig.SavedWearerTest):
         shell.do("undo_offset")
         self.assertEqual(self.wearer.store.offset(), (0., 0.))
         self.assertEqual(shell.controller.fit.offset, (0., 0.))
+
+    def test_a_start_removes_what_a_crash_left_of_a_new_person(self):
+        wearers = WearerStore(self.data / "wearers")
+        tmp = wearers.create("Tmp")
+        crash = ("import os, sys; from eyetrack_sdk.wearers import WearerDraft, WearerStore; "
+                 "draft = WearerDraft(WearerStore(sys.argv[1]), 'Sam'); os._exit(3)")
+        package = str(Path(eyetrack_sdk.__file__).parents[1])
+        self.assertEqual(subprocess.run([sys.executable, "-c", crash, str(wearers.root)],
+                                        env={**os.environ, "PYTHONPATH": package}, check=False).returncode, 3)
+        self.assertEqual([path.name for path in wearers.root.glob("*/*.json")], ["sam.json"])
+        self.start_app(start=False)
+        self.assertEqual({path.name for path in wearers.root.iterdir()},
+                         {self.wearer.store.path.name, tmp.store.path.name})
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows keeps a folder with an open file in place")
+    def test_a_second_copy_of_the_app_leaves_a_person_who_is_being_added(self):
+        first = self.start_app(start=False)
+        first.wearers.adding = True
+        first.wearers.begin("Sam")
+        draft = first.wearers.draft
+        self.addCleanup(draft.close)
+        self.start_app(start=False)
+        self.assertTrue(draft.wearer.store.path.is_file())
+        draft.wearer.store.save({"eye_mode": "detail"}, {"calibration_id": 99})
+        draft.commit(first.settings)
+        self.assertEqual({wearer.name for wearer in first.wearers.saved.list()}, {"Sam", self.wearer.name})
 
     def test_duplicate_and_cancel_keep_the_old_profile_and_running_session(self):
         shell = self.everyday_start()

@@ -9,7 +9,9 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath
 from PySide6.QtWidgets import QWidget
 
 from ..errors import CommandError
+from ..presentation import ReferencePresenter
 from . import theme
+from .overlay import paint_test_label
 from .screens import Rect, physical_rect, screen_at, to_logical
 
 if TYPE_CHECKING:
@@ -102,6 +104,7 @@ class Target(NamedTuple):
     kind: str
     radius: float
     progress: float
+    test: bool
 
 
 class ScreenFitStage:
@@ -167,10 +170,11 @@ class ScreenFitStage:
         self.on_cancel()
 
     def show(self, point: tuple[float, float], *, kind: str = "target", radius: float = 14, progress: float = 0.0,
-             label: str = "") -> bool:
+             test: bool = False) -> bool:
         """Move the target and paint it now. True once it is really on screen."""
         screen = screen_at(point)
-        target = Target(physical_rect(screen), to_logical(screen, point), kind, radius, progress) if screen else None
+        target = (Target(physical_rect(screen), to_logical(screen, point), kind, radius, progress, test)
+                  if screen else None)
         if target and self.target == target and self.painted == target:
             return True
         previous = self.target
@@ -235,6 +239,8 @@ class StageWindow(QWidget):
                 self._paint_captured(painter, local)
             else:
                 self._paint_target(painter, local, here.radius, here.progress)
+            if here.test:
+                paint_test_label(painter, local, ReferencePresenter.WIDE_RADIUS + 4)  # Clear of the widest ring.
         if stage.paused:
             self._paint_paused(painter)
         elif local is not None or (target is None and self.primary):

@@ -25,6 +25,7 @@ class _Before(NamedTuple):
 class Wearers:
     def __init__(self, shell: TrayApp, saved: WearerStore) -> None:
         self.shell, self.saved = shell, saved
+        saved.clear_drafts()
         self.name: str | None = None
         """The selected person's name, kept so that showing it reads no files."""
         self.adding = False
@@ -100,7 +101,8 @@ class Wearers:
             self.draft = None
 
     def _select(self, wearer: Wearer) -> None:
-        self.saved.touch(wearer.id)
+        """Raises OSError when nothing can be saved for this person now, such as a new fit."""
+        wearer.store.update_metadata()
         self.shell.settings.set(wearer=wearer.id)
         self.name = wearer.name
 

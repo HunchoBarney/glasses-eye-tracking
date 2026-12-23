@@ -37,7 +37,7 @@ class ReferencePresenterTests(rig.ControllerTest):
         self.idle.clear()
         acknowledge = Mock()
         self.presenter.show((0.12, 0.15), state, display, 100.0, acknowledge)
-        self.assertEqual(self.marker.show.call_args.kwargs["label"], "Follow")
+        self.assertFalse(self.marker.show.call_args.kwargs["test"], "these eyes are not simulated")
         self.assertEqual(self.idle, [])
         self.presenter.show((0.12, 0.15), state, display, 100.175, acknowledge)
         point = self.marker.show.call_args.args[0]

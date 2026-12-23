@@ -110,6 +110,24 @@ class MenuTests(rig.SavedWearerTest):
             commands = [flyout.menu.itemAt(n).widget().command for n in range(flyout.menu.count())]
             self.assertEqual("undo_offset" in commands, can_undo)
 
+    def test_a_row_lights_up_only_under_the_mouse(self):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QEnterEvent
+        from PySide6.QtWidgets import QApplication
+        def check(row):
+            self.assertTrue(row.testAttribute(Qt.WidgetAttribute.WA_Hover), "it is painted again by itself")
+            before = row.grab().toImage()
+            middle = QPointF(row.rect().center())
+            QApplication.sendEvent(row, QEnterEvent(middle, middle, middle))
+            self.assertNotEqual(row.grab().toImage(), before)
+            QApplication.sendEvent(row, QEvent(QEvent.Type.Leave))
+            self.assertEqual(row.grab().toImage(), before)
+
+        shell = self.everyday_start()
+        check(shell.open_settings().nav["dot"])
+        shell.open_flyout()
+        check(shell.flyout.fix)
+
     def test_settings_show_which_page_is_open(self):
         window = self.everyday_start().open_settings()
         for page in list(window.nav)[:2]:
