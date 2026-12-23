@@ -1,12 +1,16 @@
 """Starts EyeTrack inside the Windows package. EyeTrack.exe runs it; a source checkout uses tools/eyetrack.pyw.
 
-With --self-test it shows the first-run setup on simulated eyes instead, without a
-window or camera. An error ends the process with code 1, which EyeTrack.exe explains.
+With --self-test it loads every part of the app instead, and opens first-run setup and
+Settings on simulated eyes, without a visible window or a camera. Then it lists the Python
+files it used, for tools/package_windows.py. An error ends the process with code 1, which
+EyeTrack.exe explains.
 """
 import ctypes
 import os
+import pkgutil
 import sys
 import tempfile
+from importlib import import_module
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parents[1]
@@ -33,6 +37,22 @@ def check_libraries() -> None:
     ctypes.WinDLL(str(QT_PLUGINS / "platforms/qwindows.dll"))
 
 
+def load_every_part() -> None:
+    """Some parts load only when the wearer first needs them. This finds a library file they miss before that."""
+    import eyetrack_sdk
+
+    for module in pkgutil.walk_packages(eyetrack_sdk.__path__, "eyetrack_sdk."):
+        if not module.name.endswith(".__main__"):  # Importing one would start the real app.
+            import_module(module.name)
+
+
+def loaded_sources() -> list[str]:
+    """The package's Python files in use, relative to the runtime folder."""
+    origins = [module.__spec__.origin or "" for module in sys.modules.values() if module.__spec__]
+    files = [Path(origin) for origin in origins if origin.endswith(".py")]
+    return sorted({file.relative_to(RUNTIME).as_posix() for file in files if file.is_relative_to(RUNTIME)})
+
+
 def self_test() -> None:
     from eyetrack_sdk.vision import configure_workers, opencv
 
@@ -54,6 +74,10 @@ def self_test() -> None:
             app.processEvents()
             if not shell.setup_window or not shell.setup_window.isVisible():
                 raise RuntimeError("First run did not show setup")
+            settings = shell.open_settings()
+            app.processEvents()
+            if not settings.isVisible():
+                raise RuntimeError("Settings did not open")
         finally:
             shell.quit()
 
@@ -64,6 +88,8 @@ def main() -> int:
     check_libraries()
     if testing:
         self_test()
+        load_every_part()
+        print(*loaded_sources(), sep="\n")
         return 0
     from eyetrack_sdk.shell.app import main as run_app
 

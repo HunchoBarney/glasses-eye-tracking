@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from tools_path import TOOLS
 
@@ -29,6 +29,21 @@ print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep
 """
 
 
+IMPORT_LIKE_THE_PACKAGE = """
+import sys
+
+compiled_now = []
+def watch(event, details):
+    if event == "compile":
+        compiled_now.append(details[1])
+
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/python313.zip"]
+sys.addaudithook(watch)
+import in_folder, in_library
+print(in_folder.VALUE, in_library.VALUE, "compiled again:", bool(compiled_now))
+"""
+
+
 @unittest.skipUnless(sys.platform == "win32" and QT, "The package needs Windows and PySide6")
 class EntryScriptTests(unittest.TestCase):
     def test_checking_the_libraries_does_not_keep_engine_source_text_in_memory(self):
@@ -38,6 +53,46 @@ class EntryScriptTests(unittest.TestCase):
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=False)
         self.assertEqual(started.returncode, 0, started.stderr)
         self.assertEqual(started.stdout.split(), [])
+
+
+class CompiledSourceTests(unittest.TestCase):
+    SAVED = 1_800_000_000
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="compiled test ")
+        self.addCleanup(folder.cleanup)
+        self.runtime = Path(folder.name)
+        self.write_sources(b"VALUE = 'old'")
+        builder.compile_sources(self.runtime, ["in_folder.py", "python313.zip/in_library.py"])
+
+    def write_sources(self, source, kept=()):
+        """Always with the same date, so that only the text can tell a replaced source from the shipped one."""
+        (self.runtime / "in_folder.py").write_bytes(source)
+        os.utime(self.runtime / "in_folder.py", (self.SAVED, self.SAVED))
+        with ZipFile(self.runtime / "python313.zip", "w") as library:
+            for name, content in [("in_library.py", source), *kept]:
+                library.writestr(ZipInfo(name), content)
+
+    def import_both(self):
+        run = subprocess.run([sys.executable, "-IBSc", IMPORT_LIKE_THE_PACKAGE, self.runtime],
+                             capture_output=True, text=True, check=True)
+        return run.stdout.strip()
+
+    def test_python_uses_the_compiled_files(self):
+        self.assertEqual(self.import_both(), "old old compiled again: False")
+
+    def test_a_replaced_source_always_wins(self):
+        with ZipFile(self.runtime / "python313.zip") as library:
+            compiled = library.read("in_library.pyc")
+        self.write_sources(b"VALUE = 'new'", kept=[("in_library.pyc", compiled)])
+        self.assertEqual(self.import_both(), "new new compiled again: True")
+
+    def test_compiled_files_do_not_name_the_folder_they_were_built_in(self):
+        with ZipFile(self.runtime / "python313.zip") as library:
+            files = [library.read("in_library.pyc"), *(f.read_bytes() for f in self.runtime.rglob("*.pyc"))]
+        self.assertEqual(len(files), 2)
+        for content in files:
+            self.assertNotIn(self.runtime.name.encode(), content)
 
 
 class WindowsPackageTests(unittest.TestCase):

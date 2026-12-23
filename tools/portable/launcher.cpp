@@ -55,7 +55,7 @@ int run_script(const fs::path& program, const fs::path& runtime, const fs::path&
     if (!py_main) return kCouldNotStart;
 
     auto name = program.wstring();
-    std::wstring options = L"-IBS";  // Isolated, no .pyc files, no site-packages.
+    std::wstring options = L"-IBS";  // Isolated, writes no .pyc files, no site-packages.
     auto script_name = script.wstring();
     std::wstring test = L"--self-test";
     wchar_t* arguments[] = {name.data(), options.data(), script_name.data(), self_test ? test.data() : nullptr, nullptr};

@@ -27,11 +27,13 @@ You need Windows x64, a clean checkout of the reviewed `main` commit, the projec
 
 The Python and Qt files are on fixed lists in [package_windows.py](../package_windows.py). Every file taken from an installed wheel must still match the checksum it was installed with.
 
+Beside each Python file the app can load is a compiled copy (`.pyc`), so that EyeTrack does not compile them at every start. The builder finds these files by running the self-test. A compiled copy holds the hash of its source, and Python compares the two each time it loads one: replace a source file, such as one of PySide6's, and yours is used. EyeTrack itself never writes into its folder.
+
 The app is portable, the wearer's data is not. Setup and fits stay in `%APPDATA%\EyeTrack` on each PC. The packaged app does not read a checkout's `.local` camera file.
 
 ## What the build checks
 
-Before the ZIP appears, the builder extracts it to a new folder and runs `EyeTrack.exe --self-test` with temporary data, simulated eyes, no visible window and only Windows' own folder on `PATH`. The app must load its libraries and show setup. Then the camera library is taken away, and the app must report a failed start.
+Before the ZIP appears, the builder extracts it to a new folder and runs `EyeTrack.exe --self-test` with temporary data, simulated eyes, no visible window and only Windows' own folder on `PATH`. The app must load all of its parts and open setup and Settings. Then the camera library is taken away, and the app must report a failed start.
 
 This does not test a camera, tracking or a normal desktop session. Before giving someone a build, try it on a clean Windows 11 PC without developer tools:
 
