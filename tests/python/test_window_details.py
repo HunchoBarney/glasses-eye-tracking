@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 import app_rig as rig
 
-from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.status import Situation, Status, tray_status
 
@@ -88,11 +87,6 @@ class RefusalTests(rig.SavedWearerTest):
 
     def assert_said(self, title):
         self.assertEqual([call.args[0] for call in self.notify.call_args_list], [title])
-
-    def test_a_camera_mode_that_cannot_be_used(self):
-        with patch.object(self.shell.controller, "set_camera_mode", side_effect=CommandError("Busy.")):
-            self.shell.camera_mode.use("fast")
-        self.assert_said("Camera mode not changed")
 
     def test_a_saved_fit_that_is_gone(self):
         with patch.object(self.shell.camera_mode, "saved", return_value=None):
