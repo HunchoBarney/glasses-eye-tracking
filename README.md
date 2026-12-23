@@ -39,9 +39,9 @@ EyeTrack remembers you. Next time it starts tracking without asking anything. It
 | Ctrl+Alt+G | Show or hide the dot |
 | Ctrl+Alt+J | Jump the pointer to where you look |
 | Ctrl+Alt+Space | Correct a dot that sits slightly off: look at the mouse pointer, hold still and press |
-| Ctrl+Alt+P | Pause and close the cameras |
+| Ctrl+Alt+P | Pause, which closes the cameras, or resume |
 
-A visible dot does not prove that it is accurate. A dashed ring means EyeTrack cannot see your eyes right now and is holding the last position. If the dashed ring is grey, a camera has stopped or the dot cannot be drawn; the tray says what to do.
+A visible dot does not prove that it is accurate. A dashed ring means EyeTrack cannot see your eyes right now, or thinks the glasses have moved, and is holding the last position. If the dashed ring is grey, a camera has stopped or the dot cannot be drawn. The tray says which it is and what to do.
 
 ### Small head movements (preview)
 
