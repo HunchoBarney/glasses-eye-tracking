@@ -13,22 +13,22 @@ if TYPE_CHECKING:
     from .capture import CaptureStats
     from .pupil_tracking import PupilTrackingResult
 
-MAX_INPUT_AGE_MS = MAX_INPUT_AGE_NS / 1e6
 STATS_SECONDS = 0.5
 
 
-def input_age_ms(stamp: Timestamp | None, now: Timestamp) -> float | None:
-    """None when the two times cannot be compared, or the stamp lies in the future."""
+def input_age_ns(stamp: Timestamp | None, now: Timestamp) -> int | None:
+    """How long ago an image arrived. None when the two times cannot be compared, or the stamp lies in the future."""
     if (stamp is None or not stamp.valid or not now.valid or not stamp.clock_id or
             stamp.clock_id != now.clock_id or stamp.domain != now.domain):
         return None
     age = now.value_ns - stamp.value_ns
-    return age / 1e6 if age >= 0 else None
+    return age if age >= 0 else None
 
 
-def is_fresh(stamp: Timestamp | None, now: Timestamp, limit_ms: float = MAX_INPUT_AGE_MS) -> bool:
-    age = input_age_ms(stamp, now)
-    return age is not None and age <= limit_ms
+def is_fresh(stamp: Timestamp | None, now: Timestamp, limit_ns: float = MAX_INPUT_AGE_NS) -> bool:
+    """The one answer to whether an image is recent enough to be used now."""
+    age = input_age_ns(stamp, now)
+    return age is not None and age <= limit_ns
 
 
 @dataclass
@@ -67,6 +67,7 @@ class EyeStream:
     def row(self, at: float, now: Timestamp, *, opening_timed_out: bool) -> StreamRow:
         """Plain numbers for the diagnostics page and the camera badges."""
         stale = (self.state != "opening" or opening_timed_out) and not is_fresh(self.last_input, now)
+        age_ns = input_age_ns(self.last_input, now)
         processing_hz = self.processed.rate(at)
         self.supported.rate(at)  # Expire the same two-second window.
         frames = self.processed.times
@@ -79,7 +80,7 @@ class EyeStream:
             "processing_hz": processing_hz,
             "recent_pupil_support": support,
             "recent_processed_frames": len(frames),
-            "current_input_age_ms": input_age_ms(self.last_input, now),
+            "current_input_age_ms": None if age_ns is None else age_ns / 1e6,
             "sdk_skipped_frames": self.sdk_skips,
             "losses": self.losses,
             "reasons": dict(self.reasons),

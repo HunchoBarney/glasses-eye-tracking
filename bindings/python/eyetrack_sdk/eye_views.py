@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .camera_profile import EYE_ROLES
-from .eye_stream import MAX_INPUT_AGE_MS, is_fresh
+from .eye_stream import is_fresh
 from .performance import preview_rgb
+from .samples import MAX_INPUT_AGE_NS
 
 if TYPE_CHECKING:
     from .pupil_tracking import Roi
@@ -41,15 +42,15 @@ class EyeView:
     reason: str | None
     received_time: Timestamp
 
-    def fresh(self, now: Timestamp, limit_ms: float = MAX_INPUT_AGE_MS) -> bool:
-        return is_fresh(self.received_time, now, limit_ms)
+    def fresh(self, now: Timestamp, limit_ms: float = MAX_INPUT_AGE_NS / 1e6) -> bool:
+        return is_fresh(self.received_time, now, limit_ms * 1e6)
 
 
 class EyeViews:
     """Newest view per eye camera, read under the runtime lock and converted
     after releasing it."""
     MAX_EDGE = 320
-    CLICK_AGE_MS = 150  # Longer than a frame stays fresh, because the wearer clicks what they saw.
+    CLICK_AGE_NS = 150_000_000  # Longer than a frame stays fresh, because the wearer clicks what they saw.
 
     def __init__(self, runtime: SharedTracking):
         self.runtime = runtime
@@ -107,7 +108,7 @@ class EyeViews:
             raise ValueError("Click a point inside the camera image")
         with self.runtime.lock:
             if (generation != self.runtime.generation or
-                not is_fresh(stamp, self.runtime.capture_api.now(), self.CLICK_AGE_MS) or
+                not is_fresh(stamp, self.runtime.capture_api.now(), self.CLICK_AGE_NS) or
                 not self.runtime.ready or self.runtime.stop_event.is_set()):
                 raise ValueError("The image is no longer current. Click the pupil again.")
             self.runtime.set_region(role, x, y, width, height)

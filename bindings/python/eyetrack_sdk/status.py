@@ -73,6 +73,8 @@ CAMERA_FAULTS: dict[FaultCode | None, Status] = {
     FaultCode.CAMERA_DENIED: Status("Camera access is off", "warning",
                                     "Turn on camera access for desktop apps in Windows settings. EyeTrack reconnects",
                                     *RECONNECT),
+    FaultCode.SETTINGS_BUSY: Status("Can’t open the camera settings", "warning",
+                                    "Another app may be using them. EyeTrack keeps trying", *RECONNECT),
 }
 
 

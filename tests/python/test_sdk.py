@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from busy_file import busy
+
 from eyetrack_sdk import (
     CameraIntrinsics,
     Feature,
@@ -19,6 +21,7 @@ from eyetrack_sdk import (
 )
 from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.capture import CameraInfo
+from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.native import ImageView
 
 
@@ -290,6 +293,22 @@ class CameraAssignmentTests(unittest.TestCase):
         self.arrivals[self.right] = "100"
         self.settings.state_path.unlink()
         self.assertFalse(self.settings.begin_session(refresh=False)[2])
+
+    def test_busy_camera_preferences_are_an_error_and_are_never_saved_over(self):
+        self.confirm()
+        self.settings.set_mode("fast")
+        for path in (self.settings.state_path, self.path):
+            before = path.read_bytes()
+            with self.subTest(path.name), busy(path):
+                with self.assertRaises(OSError):
+                    self.make_settings()
+                with self.assertRaises(FaultError) as failure:
+                    self.settings.begin_session()
+                self.assertEqual(failure.exception.fault.code, FaultCode.SETTINGS_BUSY)
+            self.assertEqual(path.read_bytes(), before)
+        reopened = self.make_settings()
+        self.assertEqual(reopened.eye_mode, "fast")
+        self.assertTrue(reopened.begin_session()[2])
 
     def test_unusable_camera_preferences_only_cost_the_mode_and_the_confirmation(self):
         self.confirm()

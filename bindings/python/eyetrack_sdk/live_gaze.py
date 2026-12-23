@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, NamedTuple, Protocol, TypeGuard
 
+from .eye_stream import is_fresh
 from .fit_checks import MAX_DISAGREEMENT
 from .pupil_tracking import OneEuro
 from .samples import MAX_INPUT_AGE_NS, MAX_PAIR_GAP_NS, ClockDomain, InvalidReason, SourceKind, Timestamp
@@ -59,9 +60,7 @@ def eye_usable(eye: EyeObservation | None, now: Timestamp, source_kind: SourceKi
     return not (
         eye.source_kind != source_kind or point is None or len(point) != 2 or
         not math.isfinite(eye.quality) or not MIN_QUALITY <= eye.quality <= 1 or
-        not eye.timestamp.valid or eye.timestamp.domain != now.domain or
-        eye.timestamp.clock_id != now.clock_id or
-        not 0 <= now.value_ns - eye.timestamp.value_ns <= MAX_INPUT_AGE_NS or
+        not is_fresh(eye.timestamp, now) or
         not all(math.isfinite(value) and 0 <= value <= 1 for value in point))
 
 

@@ -182,6 +182,17 @@ class MotionTests(unittest.TestCase):
             self.assertFalse(self.session.estimate(self.pair, self.now).valid)
             self.assertFalse(self.session.gaze.eyes)
 
+    def test_an_old_image_is_refused_and_an_old_correction_is_no_longer_current(self):
+        self.motion.observe(self.quad, timestamp(self.now.value_ns - 60_000_000), self.now)
+        self.assertFalse(self.motion.poses)
+        self.motion.observe(self.quad, self.now, self.now)
+        self.assertTrue(self.session.estimate(self.pair, self.now).valid)
+        self.assertTrue(self.motion.current(self.now))
+        later = timestamp(self.now.value_ns + 101_000_000)
+        self.motion.observe(self.quad, later, later)
+        self.assertTrue(self.motion.ready(later))
+        self.assertFalse(self.motion.current(later))
+
     def test_interpolates_at_each_eye_instead_of_using_the_latest_pose(self):
         for delta in (-30, -10, 0):
             self.motion.observe(self.quad + [delta, 0], timestamp(self.now.value_ns + delta*1_000_000), self.now)

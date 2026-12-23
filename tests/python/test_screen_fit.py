@@ -1,11 +1,14 @@
 """Making a screen fit, from the first dot until the gaze dot appears, and replacing or cancelling one."""
+import threading
 from dataclasses import replace
 from unittest.mock import patch
 
 import controller_rig as rig
-from clocks import MS
+from clocks import MS, STUCK_S
 
 from eyetrack_sdk.app_controller import CommandError
+from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.camera_settings import write_json
 from eyetrack_sdk.desktop import Display
 
 
@@ -294,6 +297,58 @@ class ReplacingAFitTests(rig.ControllerTest):
         self.controller.runtime.cancel_calibration()
         self.complete_fit()
         self.assertTrue(self.controller.fit_saved)
+
+    def unsaved_fit(self):
+        """A fit that passed while the disk refused to write it."""
+        store = self.new_store()
+        with patch("eyetrack_sdk.calibration_store.write_json", side_effect=OSError("disk full")):
+            self.complete_fit()
+        self.assertTrue(self.controller.has_mapping)
+        self.assertFalse(self.controller.fit_saved)
+        self.assertIsNone(store.load())
+        return store, self.runtime.session.calibration_id
+
+    def test_a_fit_that_could_not_be_written_is_tried_again_with_its_adjustment(self):
+        store, fit_id = self.unsaved_fit()
+        self.controller.set_gaze_offset((0.05, -0.02))
+        attempts, followed = [], []
+
+        def slow_disk(path, document):
+            attempts.append(self.clock.ns)
+            eyes = threading.Thread(target=lambda: followed.append(self.runtime.gaze_pair()), daemon=True)
+            eyes.start()
+            eyes.join(STUCK_S)
+            self.assertEqual(len(followed), len(attempts), "the eye threads had to wait for the disk")
+            if len(attempts) == 1:
+                raise OSError("still full")
+            write_json(path, document)
+
+        with patch("eyetrack_sdk.calibration_store.write_json", side_effect=slow_disk):
+            for _ in range(25):
+                self.clock.ns += 100 * MS
+                self.controller.tick()
+                self.assertEqual(self.controller.fit_saved, len(attempts) == 2)
+        self.assertEqual(len(attempts), 2, "once a second until it is written, then no more")
+        self.assertGreaterEqual(attempts[1] - attempts[0], 1_000 * MS)
+        self.assertIn("saved now", self.state()["notice"])
+        runtime, restored = self.new_session(CalibrationStore(store.path.parent))
+        self.assertEqual(runtime.session.calibration_id, fit_id)
+        self.assertEqual(restored.gaze_offset, (0.05, -0.02))
+
+    def test_an_unsaved_fit_is_tried_once_more_when_the_cameras_close(self):
+        store, fit_id = self.unsaved_fit()
+        self.controller.close()
+        self.assertEqual(store.load()[1]["calibration_id"], fit_id)
+
+    def test_an_unsaved_fit_is_not_written_once_the_glasses_may_have_moved(self):
+        store, _ = self.unsaved_fit()
+        for _ in range(16):
+            self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.assertTrue(self.controller.fit_suspect)
+        self.clock.ns += 2_000 * MS
+        self.controller.tick()
+        self.controller.close()
+        self.assertFalse(store.path.exists())
 
     def test_a_new_session_forgets_that_an_earlier_fit_was_not_saved(self):
         store, _ = self.saved_fit()
