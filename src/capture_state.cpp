@@ -59,17 +59,14 @@ bool valid_config(const et_capture_config& config) noexcept {
 }
 
 bool excluded_device(std::string_view id, std::string_view name) noexcept {
-    constexpr std::string_view blocked = "obsbot";
-    for (const auto text : {id, name}) {
-        const auto match = std::search(text.begin(), text.end(), blocked.begin(), blocked.end(),
-            [](char c, char expected) {
-                return c == expected || c == expected - 'a' + 'A';
-            });
-        if (match != text.end()) {
-            return true;
-        }
-    }
-    return false;
+    // A camera can be renamed, so its USB ID counts too. camera_settings.py checks the same two.
+    constexpr std::string_view blocked[]{"obsbot", "vid_3564&pid_fef8"};
+    const auto contains = [](std::string_view text, std::string_view part) {
+        return !std::ranges::search(text, part, [](char c, char expected) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == expected;
+        }).empty();
+    };
+    return std::ranges::any_of(blocked, [&](auto part) { return contains(id, part) || contains(name, part); });
 }
 
 std::optional<et_camera_info> camera_info(uint32_t backend, std::string_view id, std::string_view name) noexcept {

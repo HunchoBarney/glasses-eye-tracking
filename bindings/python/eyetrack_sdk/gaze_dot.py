@@ -1,28 +1,18 @@
 """The newest exported gaze sample as a dot: fresh and on this screen, or a word for why there is none."""
 from __future__ import annotations
 
-import argparse
-import json
-import math
-import os
 import threading
-import time
-from dataclasses import dataclass, replace
-from typing import Any
+from dataclasses import dataclass
 
-from . import Sdk, SdkError
+from . import SdkError
 from .samples import (
     MAX_INPUT_AGE_NS,
-    ClockDomain,
     CoordinateSpace,
     GazeSample,
     GazeState,
-    InvalidReason,
-    ReplayEvent,
     SampleApi,
     SourceKind,
     Timestamp,
-    VirtualSource,
 )
 
 
@@ -92,63 +82,3 @@ class GazeDotModel:
         if not (0 <= sample.x <= 1 and 0 <= sample.y <= 1):
             return DotState("OUTSIDE_SURFACE", age_ns=result.age_ns)
         return DotState(f"VALID: {sample.estimate_kind.name}", (sample.x, sample.y), result.age_ns)
-
-
-def demo_events() -> list[ReplayEvent]:
-    events = []
-    for index in range(300):
-        if 200 <= index < 225:
-            continue
-        ns = index * 20_000_000
-        phase_x, phase_y = index % 160, (index + 30) % 120
-        value = GazeSample(
-            1, index, Timestamp(ns, 1, ClockDomain.REPLAY, True),
-            valid=True, invalid_reason=InvalidReason.NONE,
-            x=0.1 + 0.8 * min(phase_x, 160 - phase_x) / 80,
-            y=0.15 + 0.7 * min(phase_y, 120 - phase_y) / 60,
-            coordinate_space=CoordinateSpace.SURFACE_NORMALIZED, space_id=1, eye_mask=3,
-        )
-        if 110 <= index < 130:
-            value = replace(value, valid=False, x=math.nan, y=math.nan,
-                            invalid_reason=InvalidReason.BLINK)
-        if 250 <= index < 260:
-            value = replace(value, x=1.1)
-        events.append(ReplayEvent(ns, value))
-    return events
-
-
-def headless_check(api: SampleApi, simulate: bool) -> dict[str, Any]:
-    mode = SourceKind.SIMULATED if simulate else SourceKind.LIVE
-    model = GazeDotModel(api, source_kind=mode)
-    counts: dict[str, int] = {}
-    if simulate:
-        with VirtualSource(api, demo_events(), source_kind=mode) as source:
-            for position in range(0, 6_500_000_000, 20_000_000):
-                value = source.poll(position, latest=True)
-                if value is not None:
-                    model.submit(value)
-                state = model.render(Timestamp(position, source.clock_id, ClockDomain.REPLAY, True))
-                counts[state.status] = counts.get(state.status, 0) + 1
-    else:
-        state = model.render(Timestamp(time.monotonic_ns(), 1, ClockDomain.HOST_MONOTONIC, True))
-        counts[state.status] = 1
-    return {"source_mode": mode.name, "cameras_opened": False, "live_gaze_implemented": False,
-            "status_counts": counts}
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Check how gaze samples become a dot, without cameras or a window.")
-    parser.add_argument("--library", default=os.environ.get("EYETRACK_LIBRARY"))
-    parser.add_argument("--simulate", action="store_true", help="Use explicitly labelled synthetic gaze, not your eyes")
-    args = parser.parse_args()
-    if not args.library:
-        parser.error("--library or EYETRACK_LIBRARY is required")
-    try:
-        print(json.dumps(headless_check(SampleApi(Sdk(args.library)), args.simulate), indent=2))
-    except (OSError, ValueError, RuntimeError) as error:
-        parser.exit(1, f"Gaze diagnostic failed: {error}\n")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

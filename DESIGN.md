@@ -27,6 +27,25 @@ flowchart TD
 4. **Check.** A sample is valid only if it is recent and, when both eyes are visible, they point to nearly the same place. One visible eye is enough.
 5. **Show.** The dot is drawn separately from the sample. It can stay on screen, with a different look, while the sample is invalid.
 
+## How the pupil is found
+
+The C++ library measures the pupil in one picture. [detector.hpp](src/pupil/detector.hpp) lists its stages and says where their numbers come from:
+
+1. Find the reflections. A picture without contrast is left out.
+2. Collect dark patches of many sizes, and keep the eight most promising.
+3. Fit an ellipse to the outline of each patch. Parts of the outline that run along an eyelid or a band of glare do not count.
+4. Trace the edge around each ellipse, fit it again, and give it a quality from 0 to 1. A pupil that is mostly hidden is reported as missing, because a wrong position is worse than none.
+
+`PupilTracker` follows one eye from picture to picture:
+
+| State | What happens in the next picture |
+|---|---|
+| No pupil yet, or lost | Search. The searched area grows from the last position to the whole picture |
+| Found once | Measure it again at the same place. Only then does it count |
+| Tracking | Measure it near the last position. If it moved further, look for a pupil of the same size |
+
+A pupil that is missed while tracking may still be picked up at the old place for 100 ms. The result says it is missing meanwhile.
+
 ## Three different things
 
 People mix these up, so the code and the app keep them apart:

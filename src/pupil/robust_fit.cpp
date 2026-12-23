@@ -12,12 +12,15 @@ namespace {
 
 constexpr uint32_t brightness_samples = 48;
 constexpr size_t minimum_brightness_samples = brightness_samples / 4;
+// Grey levels from the iris up to what hides it: this many, or this share of
+// the step from pupil to iris if that is more.
+constexpr double minimum_iris_range = 15, iris_range_share = 0.4;
 // Far enough from the boundary, in pixels, to be past its blur.
 constexpr double beside = 3;
 // Eyelids and glare bands are wider than this, glints are not.
 constexpr double beyond_glint = 3 * beside;
 
-constexpr uint32_t sectors = 24;
+constexpr uint32_t sectors = 24; // Of 15 degrees.
 // With less of the outline in view, or more of it running along an occluder,
 // the fit is the visible part of an occluded pupil rather than the pupil.
 constexpr int minimum_seen_sectors = 17;
@@ -30,6 +33,17 @@ constexpr int refinements = 5;
 constexpr double minimum_coverage = 0.5;
 constexpr double minimum_trial_fraction = 0.55;
 constexpr double minimum_final_fraction = 0.58;
+
+// How far a point may lie off an ellipse: a share of its short half axis, but at
+// least some pixels.
+struct Tolerance {
+    double pixels, share;
+
+    double around(const Ellipse& ellipse) const { return std::max(pixels, ellipse.ry * share); }
+};
+
+constexpr Tolerance supporting{1.1, 0.045}; // To count as a point on the ellipse.
+constexpr Tolerance refitting{1.5, 0.075};  // To have any weight in a refit.
 
 struct ScoredSupport : Support {
     double score = 0;
@@ -44,7 +58,7 @@ class Agreement {
 
 public:
     Agreement(const Ellipse& ellipse, size_t total)
-        : tolerance_(std::max(1.1, ellipse.ry * 0.045)), total_(static_cast<double>(total)) {}
+        : tolerance_(supporting.around(ellipse)), total_(static_cast<double>(total)) {}
 
     bool accepts(double distance) const { return std::abs(distance) <= tolerance_; }
 
@@ -186,7 +200,7 @@ std::optional<Ellipse> best_trial(std::span<const Point> points, const Region& r
 Ellipse refine(Ellipse ellipse, std::span<const Point> points, const Region& region) {
     std::vector<double> weights(points.size());
     for (int iteration = 0; iteration < refinements; ++iteration) {
-        const double tolerance = std::max(1.5, ellipse.ry * 0.075);
+        const double tolerance = refitting.around(ellipse);
         for (size_t index = 0; index < points.size(); ++index) {
             const double relative = ellipse.signed_distance(points[index]) / tolerance;
             weights[index] = std::abs(relative) >= 1 ? 0 : std::pow(1 - relative * relative, 2);
@@ -204,7 +218,7 @@ Ellipse refine(Ellipse ellipse, std::span<const Point> points, const Region& reg
 
 Occluders::Occluders(const EyeImage& eye, const ClearView& clear, double pupil, double iris)
     : eye_(eye), clear_(clear), pupil_edge_(0.5 * (pupil + iris)),
-      iris_ceiling_(iris + std::max(15.0, 0.4 * (iris - pupil))) {}
+      iris_ceiling_(iris + std::max(minimum_iris_range, iris_range_share * (iris - pupil))) {}
 
 std::optional<Occluders> Occluders::around(const EyeImage& eye, const Ellipse& pupil) {
     const ClearView clear(eye, pupil);

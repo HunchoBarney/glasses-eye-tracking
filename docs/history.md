@@ -54,6 +54,33 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
   | LPW, real eyes | 3643 / 552 | 3598 / 607 |
 
   `v9` stayed the default because LPW is the only real footage of the two. Searching a full 640x480 frame took 17 ms with `v9` and 8 ms with `pure`; following a found pupil took about 2 ms with either. `v9` has been made faster since.
+- **How much each number in `v9` matters** (22 Dec). Each of 94 numbers was made a fifth smaller and a quarter larger, one at a time. The test pictures were 655 from LPW, 300 simulated ones of this rig and 320 from the older simulation. As it is, `v9` finds 856 pupils in them and picks a wrong place 104 times.
+
+  27 of the numbers changed nothing at all, and another 44 moved the correct finds by fewer than 10. These moved them most:
+
+  | Number | Change | Correct | Wrong place | Why |
+  |---|---|---:|---:|---|
+  | `iris_ring` | smaller | -733 | -83 | The ring lies inside the pupil |
+  | `rim_ring` | larger | -532 | +3 | The ring lies outside the pupil |
+  | `minimum_final_fraction` | larger | -158 | -54 | Good fits are refused |
+  | `minimum_trial_fraction` | larger | -131 | -44 | Good fits are refused |
+  | `minimum_seen_sectors` | larger | -108 | +4 | Partly covered pupils are refused |
+  | `supporting`, in pixels | smaller | -40 | -16 | Fewer edge points count |
+  | `patch_range` | smaller | -37 | -3 | Real pupils look too bright |
+  | `maximum_blocked_sectors` | smaller | -27 | -5 | Partly covered pupils are refused |
+  | `patch_range` | larger | +24 | +6 | More of a bright pupil counts, and more that is not one |
+
+  On simulated videos, a larger `full_contrast` or `minimum_quality` also made the tracker miss 110 of the 432 pictures it gets right.
+
+  No change found clearly more pupils without more wrong places, so every number stayed.
+- **A lucky oversight in `v9`** (22 Dec). A dark patch that turns up again at other thresholds may keep its first copy and one better one. After the better one has been replaced once, a third copy can still join, which nobody intended. Closing that gap was tried and dropped, because fewer pupils were found (correct / wrong place):
+
+  | Test | As it is | Gap closed |
+  |---|---:|---:|
+  | LPW, 6,544 pictures | 4556 / 691 | 4393 / 697 |
+  | Simulated images of this rig | 237 / 11 | 226 / 13 |
+  | Older simulated images | 153 / 23 | 152 / 23 |
+
 - **When both eyes go dark at the same moment, look at the glasses first.** One bad run was the glasses being moved, not the tracker.
 - **Do not tune on the wrong pictures.** Two early checks turned out to show a room, not eyes. Their results were thrown away.
 - A blink and a jump to a similar dark spot look the same to a single camera. The tracker waits for a second frame, which limits this but does not remove it.
@@ -76,6 +103,16 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 ## The dot
 
 - **Never disappearing, in simulation:** visible 100% of worn time against 91.3% before. Jitter while looking at one place fell from 12.6 to 5.2 px. Lag while following a moving target rose from 42 to 46 ms.
+- **What its motion numbers change** (22 Dec, simulated gaze, 4 seeds at 30 pictures per second). Each number in `DotPresenter` was made a fifth smaller and a quarter larger, one at a time:
+
+  | Movement | Now | With any one number changed |
+  |---|---:|---:|
+  | Looking at one place, low noise | 1.6 px off | 1.2 to 1.8 px |
+  | Looking at one place, high noise | 11.1 px off | 10.0 to 12.4 px |
+  | Following a moving target | 9.9 ms behind | 7.9 to 12.3 ms |
+  | Following a slow target | 35 ms behind | 28 to 42 ms |
+
+  Most gains had a price: a calmer dot follows later. The few that had none were too small to act on without a wearer, so nothing was changed.
 - A fully closed eye can look like no eye at all, so the dot may fade after 2 s with eyes shut. It returns at the first pupil.
 
 ## Published work behind the choices

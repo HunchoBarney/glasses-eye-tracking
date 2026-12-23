@@ -33,8 +33,6 @@ struct Ellipse {
     double signed_distance(Point point) const;
     // From the centre to the outline. The parameter is the angle on the unit circle.
     Point arm(double parameter) const;
-    // Not written as center + arm: detector v9 rounds in this order, and its
-    // results must stay bit for bit the same.
     Point outline(double parameter) const;
     // Unit vector pointing out of the ellipse.
     Point normal(Point point) const;

@@ -5,13 +5,21 @@
 namespace eyetrack::pupil {
 namespace {
 
-// The brightest 1% must stand this far above the darkest pixels.
+// The brightest 1% must stand this many grey levels above the darkest pixels.
 constexpr uint32_t minimum_range = 12;
 
 // Reflections are the brightest 2%, but never ordinary skin or sclera.
 constexpr uint32_t minimum_reflection = 180;
 constexpr uint32_t saturated = 240;
-constexpr size_t minimum_reflection_area = 3;
+constexpr size_t minimum_reflection_area = 3; // Pixels.
+constexpr size_t largest_glint = 12;          // Pixels, or one 50th of the image if that is more.
+constexpr size_t glint_part = 50, band_part = 5; // A glare band fills at most one 5th.
+
+// How far a reflection's blur reaches, as a share of the pupil's short half axis
+// and within these limits in pixels. One fixed reach hid too much of the edge of
+// a half-covered pupil in version 3.
+constexpr double halo_share = 0.08;
+constexpr double smallest_halo = 1;
 constexpr int halo_radius = 4;
 
 // A small bright spot away from the border is a glint. A lens can also mirror a
@@ -22,7 +30,7 @@ bool is_reflection(const GrayImage& image, const GroupFinder& group, uint32_t th
         return false;
     }
     const size_t count = image.pixels.size();
-    if (threshold >= saturated && group.area() <= count / 5) {
+    if (threshold >= saturated && group.area() <= count / band_part) {
         return true;
     }
     const auto touches_border = [&](Run run) {
@@ -30,7 +38,7 @@ bool is_reflection(const GrayImage& image, const GroupFinder& group, uint32_t th
                run.begin % image.width == 0 || run.end % image.width == 0;
     };
     const auto runs = group.runs();
-    return group.area() <= std::max<size_t>(12, count / 50) &&
+    return group.area() <= std::max(largest_glint, count / glint_part) &&
            std::none_of(runs.begin(), runs.end(), touches_border);
 }
 
@@ -152,7 +160,7 @@ std::optional<EyeImage> EyeImage::prepare(const GrayImage& image) {
 }
 
 ClearView::ClearView(const EyeImage& eye, const Ellipse& pupil) : eye_(eye) {
-    const double halo = std::clamp(pupil.ry * 0.08, 1.0, static_cast<double>(halo_radius));
+    const double halo = std::clamp(pupil.ry * halo_share, smallest_halo, static_cast<double>(halo_radius));
     excluded_ = 1 + halo * halo;
 }
 

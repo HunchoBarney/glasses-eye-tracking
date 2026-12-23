@@ -150,7 +150,11 @@ void selection() {
     using eyetrack::capture::excluded_device;
     expect(excluded_device("USB\\fixture", "OBSBOT Tiny"), "Excluded friendly name accepted");
     expect(excluded_device("usb\\ObSbOt\\device", "Camera"), "Excluded device ID accepted");
+    for (const auto id : {"USB\\VID_3564&PID_FEF8&MI_00\\fixture", "\\\\?\\usb#vid_3564&pid_fef8&mi_00#fixture"}) {
+        expect(excluded_device(id, "HD Camera"), "Excluded camera accepted under another name");
+    }
     expect(!excluded_device("usb\\fixture", "Eye Camera"), "Ordinary device excluded");
+    expect(!excluded_device("USB\\VID_3564&PID_0001\\fixture", "Eye Camera"), "Another product excluded");
 }
 
 void camera_entries() {

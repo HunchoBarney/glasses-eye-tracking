@@ -17,11 +17,12 @@ constexpr double minimum_pivot_ratio = 1e-7;
 constexpr double minimum_determinant = 1e-8;
 constexpr double minimum_eigenvalue = 1e-5;
 
-// Looser than the final size limit: a rough first fit may still grow.
+// Looser than the final size limit: a rough first fit may still grow. In pixels.
 constexpr double minimum_short_axis = 2.5;
-// Flatter than this is an eyelid gap or a lash, not a pupil seen at an angle.
+// Flatter than this is an eyelid gap or a lash, not a pupil seen at an angle: a
+// round pupil looks this flat from 72 degrees to its side.
 constexpr double maximum_aspect = 3.3;
-constexpr double maximum_growth = 2.2;
+constexpr double maximum_growth = 2.2; // Longer half axis over the region's radius.
 
 // a x^2 + b xy + c y^2 + d x + e y = 1
 using Conic = std::array<double, unknowns>;
@@ -125,15 +126,14 @@ Point Ellipse::arm(double parameter) const {
 }
 
 Point Ellipse::outline(double parameter) const {
-    const double u = rx * std::cos(parameter), v = ry * std::sin(parameter);
-    return {center.x + cosine * u - sine * v, center.y + sine * u + cosine * v};
+    return moved(center, arm(parameter), 1);
 }
 
 Point Ellipse::normal(Point point) const {
     const double dx = point.x - center.x, dy = point.y - center.y;
     const double u = (cosine * dx + sine * dy) / (rx * rx);
     const double v = (-sine * dx + cosine * dy) / (ry * ry);
-    const double norm = std::max(1e-9, std::hypot(u, v));
+    const double norm = std::max(1e-9, std::hypot(u, v)); // Zero at the centre.
     return {(cosine * u - sine * v) / norm, (sine * u + cosine * v) / norm};
 }
 

@@ -154,14 +154,13 @@ class PupilTracker:
             expanded_width, expanded_height,
         )
 
-    def _lost(self, now_ns: int | None = None, *, keep_pending: bool = False) -> None:
+    def _lost(self, now_ns: int | None = None) -> None:
         if self._prior is not None:
             self._statistics["losses"] += 1
         if self._ever_tracked and self._loss_ns is None and now_ns is not None:
             self._loss_ns = now_ns
         self._prior = self._prior_ns = self._output = None
-        if not keep_pending:
-            self._pending = self._pending_ns = None
+        self._pending = self._pending_ns = None
         self._velocity = (0.0, 0.0)
         self._smoother = OneEuro()
         self.state = "lost"
@@ -221,8 +220,7 @@ class PupilTracker:
         self._sequence, self._received = metadata.sequence, metadata.received_time.value_ns
         image = (frame.data, metadata.width, metadata.height, frame.row_stride,
                  metadata.pixel_format, self.orientation)
-        was_tracking = self._prior is not None
-        return self._refine(image, self._received) or self._search(image, self._received, was_tracking)
+        return self._refine(image, self._received) or self._search(image, self._received)
 
     def _reject_input(self, metadata: FrameMetadata, now: Timestamp) -> PupilTrackingResult | None:
         """A result when this frame must not be used: wrong camera, wrong clock or too old."""
@@ -288,10 +286,7 @@ class PupilTracker:
         if prior is None or prior_ns is None:
             return None
         if seen_ns - prior_ns > MAX_INPUT_AGE_NS:
-            # An expired confirmed prior must not erase an unconfirmed
-            # candidate: it may be the pupil already found again and only
-            # awaiting confirmation. An expired pending is dropped instead.
-            self._lost(seen_ns, keep_pending=confirmed)
+            self._lost(seen_ns)
         else:
             # Velocity leads the search only for a confirmed prior; a pending
             # candidate sits at a new position the stale velocity does not know.
@@ -314,7 +309,7 @@ class PupilTracker:
         self.roi = self._expanded()
         return None
 
-    def _search(self, image: Image, seen_ns: int, was_tracking: bool) -> PupilTrackingResult:
+    def _search(self, image: Image, seen_ns: int) -> PupilTrackingResult:
         """Look for a pupil without a prior. One found here must be confirmed by the next frame."""
         try:
             feature = self.detector.detect(*image, roi=self.roi)
@@ -331,14 +326,12 @@ class PupilTracker:
                 # A live candidate contradicts the missed prior: the pupil most
                 # likely moved. Confirm via pending next frame rather than
                 # blocking on the stale prior until its window expires.
-                self._lost(seen_ns, keep_pending=True)
+                self._lost(seen_ns)
             self._pending, self._pending_ns = feature, seen_ns
             self.roi, self.state = self._region(feature), "acquiring"
             return PupilTrackingResult(EyeFeature.missing(), self.roi, self.state, "confirming_candidate",
                                        confidence=feature.quality)
         if self._prior is None:
-            if was_tracking:
-                self._lost(seen_ns)
             self.roi = self._expanded()
         self.state = "lost" if self._ever_tracked else "acquiring"
         reason = "candidate_shape_mismatch" if feature.valid else "no_current_pupil"
