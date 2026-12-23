@@ -161,7 +161,8 @@ class ScreenFit:
     @property
     def displays(self) -> tuple[Display, ...]:
         """The screens gaze is on."""
-        return self.surface.displays if self.surface is not None else self.screens.displays
+        surface = self.surface
+        return surface.displays if surface is not None else self.screens.displays
 
     def waiting_point(self) -> Pixel:
         """Where the dot waits while the fit is in doubt: where it was, else low on the main screen."""
