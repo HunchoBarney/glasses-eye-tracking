@@ -70,7 +70,7 @@ Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.
 
 Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
-The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. Windows sometimes gives a screen another name, for example after a restart or a new cable. The fit is still used then, but only if every screen has the same place and size and is known to be the same monitor model. If Windows cannot say which model it is, EyeTrack asks for a new fit, because the same number of pixels on a larger monitor would put the dot in the wrong place. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful, the dot is held, and EyeTrack offers a check that is shorter when the shift is small.
+The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. Windows sometimes gives a screen another name, for example after a restart or a new cable. The fit is still used then, but only if every screen has the same place and size and is known to be the same monitor model. If Windows cannot say which model it is, EyeTrack asks for a new fit, because the same number of pixels on a larger monitor would put the dot in the wrong place. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful and gives no valid gaze until it passes a check, which is shorter when the shift is small.
 
 ## The dot
 
@@ -83,6 +83,7 @@ The dot must not vanish while the glasses are on, so it changes its look instead
 | The eyes disagree | The halo grows with the disagreement |
 | A blink | No change |
 | Eyes lost | The ring turns dashed and stays put while the halo grows |
+| The fit is doubtful | The ring is dashed and waits, with the widest halo, until the fit is checked. While the eyes still disagree, it follows them as a guess |
 | Looking past the screen | The dot waits at the nearest edge, fainter, with a small pointer outwards |
 | Camera problem, or the dot cannot be redrawn | A grey dashed ring at the last position |
 | Glasses off | The dot fades out, and returns when an eye is seen |
@@ -119,6 +120,8 @@ Wide is the default because a pupil that is out of view cannot be tracked at any
 
 The code that finds a fault gives it a fixed code, such as "camera busy", and the tray chooses the words and the one action that helps. The app never searches its own messages to learn what happened.
 
+A file that Windows will not open for a moment does not count as a missing one. EyeTrack waits for it instead of saving the defaults over the wearer's settings. It also keeps trying to write a fit that could not be saved.
+
 Unexpected errors also go to a small log on this PC, `errors.log`. It holds no pictures, and file paths and camera IDs are removed before anything is written.
 
 ## Look and wording
@@ -132,11 +135,13 @@ The engine is the part of the Python package without windows. Each part has one 
 | Part | Job |
 |---|---|
 | `TrackingRuntime` | Runs the threads: one reads each eye camera, one turns pupils into gaze |
-| `CalibrationSession` | Guides one screen fit from the first dot to live gaze |
+| `CalibrationSession` | Takes one screen fit through its phases: building, checking, then live or failed |
+| `FitDots` | Shows one dot after another, and waits until the eyes rest on it |
 | `Hold` | The pictures collected on one dot, and whether they are good enough |
 | `LiveGaze` | One gaze point from each new pair of pupils, or the reason there is none |
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
 | `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
+| `CalibrationStore` | One wearer's file of fits. It keeps where the pupils were on each dot, and the formulas are worked out again from that |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
 | `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |
 | `AppController` | Holds these parts for the windows, carries out the wearer's actions and publishes the state |
@@ -145,17 +150,18 @@ One lock guards everything the threads share. [shared_tracking.py](bindings/pyth
 
 ## Who does what in the tray app
 
-The tray app is everything in `shell/`, plus the steps of setup and the words of the tray. The windows read what `AppController` publishes, which [app_state.py](bindings/python/eyetrack_sdk/app_state.py) describes.
+The tray app is everything in `shell/`, plus the steps of setup and the words of the tray. The windows ask `AppController` and the parts it holds. They never use the runtime itself or take its lock. [app_state.py](bindings/python/eyetrack_sdk/app_state.py) describes the state it publishes for them.
 
 | Part | Job |
 |---|---|
 | `TrayApp` | Puts the parts together, ticks them, runs the commands and opens the windows |
-| `SetupFlow` | Decides which step of setup comes next. It knows no windows |
+| `SetupFlow` | Holds the state of setup and decides which step comes next. Nothing else changes that state, and it knows no windows |
 | `SetupHost` | What setup may ask of the app: cameras, eye sides, pictures and the dots |
 | `SetupWindow`, `SettingsWindow` | Turn the pages. Each page is a class of its own |
 | `tray_status` | Turns the situation into one message and at most one fix |
 | `Wearers` | Who is selected, and the person being added until their fit passes |
 | `Cameras`, `CameraMode` | The saved pair and its sessions, and the way back to the mode a fit was made in |
+| `Reconnect` | Gets the eye cameras back after a fault, without the wearer |
 | `Preferences`, `Shortcuts` | Put a changed setting to work at once |
 | `ScreenFitRun`, `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
 | `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
