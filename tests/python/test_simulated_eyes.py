@@ -1,7 +1,12 @@
 """The drawn eyes of the simulated wearer, and what the app is told while they are shut."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from eyetrack_sdk.sim import SimWorld, W
+from clocks import MS, Clock
+
+from eyetrack_sdk.dot_presenter import EyePresence
+from eyetrack_sdk.sim import UPRIGHT, SimRuntime, SimWorld, W
 
 
 class DrawnEyeTests(unittest.TestCase):
@@ -46,7 +51,7 @@ class DrawnEyeTests(unittest.TestCase):
                 self.assertLess(moved[52][column], moved[90][column] - 25, "the brow of a moved camera")
 
     def test_a_moved_camera_moves_the_whole_eye(self):
-        for closed, column, row, level in ((False, 160, 120, 215), (True, 160, 138, 45)):
+        for closed, column, row, level in ((False, 160, 150, 215), (True, 160, 138, 45)):
             with self.subTest(closed=closed):
                 self.assertEqual(self.picture("left", closed=closed)[row][column], level)
                 self.assertEqual(self.picture("left", shift=(9, 30), closed=closed)[row + 30][column + 9], level)
@@ -54,6 +59,49 @@ class DrawnEyeTests(unittest.TestCase):
     def test_a_closed_eye_shows_no_pupil(self):
         picture = self.picture("left", closed=True, pupil=(160, 120))
         self.assertGreaterEqual(min(map(min, picture)), 45)
+
+
+class GlassesOffTests(unittest.TestCase):
+    """The simulated glasses follow the real rule, on the pictures they draw."""
+
+    def setUp(self):
+        self.clock, self.world = Clock(), SimWorld()
+        for name, answer in (("monotonic", self.clock.monotonic), ("monotonic_ns", lambda: self.clock.ns)):
+            replaced = patch(f"time.{name}", answer)
+            replaced.start()
+            self.addCleanup(replaced.stop)
+        self.world.started = self.clock.monotonic()
+        profile = [SimpleNamespace(role=f"{side}_eye", device_instance_id=device, orientation=UPRIGHT[side])
+                   for device, side in self.world.devices.items()]
+        self.runtime = SimRuntime(self.world, profile)
+        self.runtime.selected_regions = {"right_eye", "left_eye"}
+        self.runtime.ready, self.runtime._streams_since_ns = True, self.clock.ns
+        self.assertFalse(self.off_after(4))
+
+    def off_after(self, seconds):
+        """Whether the glasses count as off after this many seconds of pictures."""
+        for _ in range(round(seconds * 30)):
+            self.clock.ns += 33 * MS
+            self.runtime._frame(None)
+        return self.runtime.glasses_off(self.clock.ns)
+
+    def test_glasses_taken_off_count_as_off_after_two_seconds(self):
+        self.world.glasses_on = False
+        self.assertFalse(self.off_after(1.9))
+        self.assertTrue(self.off_after(0.2))
+        self.world.glasses_on = True
+        self.assertFalse(self.off_after(0.1))
+
+    def test_shut_eyes_count_as_worn_while_they_match_and_not_longer(self):
+        self.world.closed = {"left", "right"}
+        self.assertFalse(self.off_after(6))
+        with patch.object(EyePresence, "MATCH", 0.99):
+            self.assertTrue(self.off_after(2.2))
+
+    def test_an_unplugged_camera_says_nothing_about_the_glasses(self):
+        self.world.glasses_on, self.world.unplugged = False, {"left"}
+        self.assertFalse(self.off_after(3))
+        self.assertIsNone(self.runtime.stream_fault(self.clock.ns))
 
 
 if __name__ == "__main__":

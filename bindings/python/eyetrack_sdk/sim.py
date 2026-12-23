@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any
 from . import Orientation, PixelFormat
 from .camera_profile import EYE_ROLES
 from .capture import CameraInfo
+from .dot_presenter import EyePresence
 from .errors import Fault, FaultCode
 from .experimental import EyeFeature
+from .eye_stream import EyeStream
 from .live_gaze import EyeObservation, Point
 from .samples import ClockDomain, SourceKind, Timestamp
 from .screen_map import AffineMap
@@ -141,7 +143,7 @@ class _EyeArt:
 
     def frame(self, shift: Shift, closed: bool, pupil: Point | None) -> bytes:
         base, spans = self.base(shift, closed)
-        if closed or pupil is None:
+        if pupil is None:
             return base
         data = bytearray(base)
         px, py = pupil
@@ -267,9 +269,7 @@ class SimRuntime(SharedTracking):
         self.thread: threading.Thread | None = None
         self._sequence = 0
         self._marks: dict[str, list[tuple[float, bool]]] = {role: [] for role in EYE_ROLES}
-        self._last_image: dict[str, int] = {}
-        self._last_eye: dict[str, int] = {}
-        self._started_ns: int | None = None
+        self._presence = {role: EyePresence() for role in EYE_ROLES}
         self.configs = {config.role: config for config in profile}
 
     def physical(self, role: str) -> str | None:
@@ -294,7 +294,7 @@ class SimRuntime(SharedTracking):
                 return
             with self.lock:
                 if not self.ready:
-                    self.ready, self._started_ns = True, now_ts().value_ns
+                    self.ready, self._streams_since_ns = True, now_ts().value_ns
                 if elapsed >= self.STARTUP_S + self.SEED_S:
                     self.selected_regions = set(EYE_ROLES)
                 target = self.session.target
@@ -334,9 +334,9 @@ class SimRuntime(SharedTracking):
                     (x / (W - 1), y / (H - 1)) if found else None, 0.8 if found else 0.0)
                 self._marks[role].append((time.monotonic(), found))
                 self._marks[role] = [mark for mark in self._marks[role] if time.monotonic() - mark[0] <= 2]
-                self._last_image[role] = now.value_ns
-                if found or (self.world.glasses_on and side not in self.world.unplugged):
-                    self._last_eye[role] = now.value_ns
+                presence = self._presence[role]
+                presence.observe(raw, W, H, W * 3, PixelFormat.BGR24, found, now.value_ns)
+                self.streams[role] = EyeStream(last_input=now, eye_seen_ns=presence.last_eye_like_ns)
         with self.lock:
             pair = self.gaze_pair()
             self.session.tick(pair, now_ts())
@@ -351,23 +351,6 @@ class SimRuntime(SharedTracking):
             self.thread.join(2)
         with self.lock:
             self.ready = False
-
-    def stream_fault(self, now_ns: int) -> Fault | None:
-        with self.lock:
-            if not self.ready or self._started_ns is None:
-                return None
-            for role in EYE_ROLES:
-                if now_ns - self._last_image.get(role, self._started_ns) < 500_000_000:
-                    return None
-            return Fault(FaultCode.STREAM_STALE,
-                         "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
-
-    def glasses_off(self, now_ns: int) -> bool:
-        with self.lock:
-            if not self.ready or self._started_ns is None or self.stream_fault(now_ns):
-                return False
-            return all(now_ns - self._last_eye.get(role, self._started_ns) >= 2_000_000_000
-                       for role in EYE_ROLES)
 
     def check_camera_connections(self) -> None:
         pass
