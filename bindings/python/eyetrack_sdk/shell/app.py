@@ -135,6 +135,8 @@ class TrayApp(QObject):
         data = Path(data_dir or app_data_dir())
         isolated = data_dir is not None or simulate is not None
         self.settings = _when_free(lambda: AppSettings(data / "settings.json"))
+        # The parts look each other up only once the app runs, so any order works in which each finds what it
+        # is made from. A wrong order fails at every start.
         self.paused = False
         self.setup_suspended = False
         """Setup was closed before it was done. The cameras stay off until it is opened again."""
@@ -165,6 +167,7 @@ class TrayApp(QObject):
         for apply in (self.preferences.apply_look, self.preferences.apply_visibility, self.preferences.apply_motion,
                       self.preferences.apply_theme):
             apply()
+        # From here on the order matters: the saved files, then all that can call the app, then the cameras.
         wearer = _when_free(self.wearers.restore)
         self._restore_cameras()
         # Not before the saved files are open, because its menu can already ask the app to quit.
