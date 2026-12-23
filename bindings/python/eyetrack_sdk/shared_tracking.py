@@ -15,6 +15,9 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .camera_profile import EYE_ROLES
+from .dot_presenter import PARK_NS
+from .errors import Fault, FaultCode
 from .pupil_detector import DEFAULT_DETECTOR
 from .samples import SourceKind, Timestamp
 
@@ -23,8 +26,8 @@ if TYPE_CHECKING:
     from .calibration_store import FitMapping
     from .camera_profile import CameraConfig
     from .capture import CapturedFrame
-    from .errors import Fault
     from .experimental import EyeFeature
+    from .eye_stream import EyeStream
     from .fit_dots import TargetToken
     from .gaze_dot import GazeDotModel
     from .head_motion import HeadMotion
@@ -36,6 +39,8 @@ if TYPE_CHECKING:
 
     # One eye's last image: the pupil in it, how to turn it upright, the region searched, and the tracker's state.
     Preview = tuple[CapturedFrame, EyeFeature, Orientation, Roi, str, str | None]
+
+STALE_STREAM_NS = 500_000_000
 
 
 class FitView(NamedTuple):
@@ -81,6 +86,8 @@ class SharedTracking:
         self.observations: dict[str, EyeObservation] = {}
         self.selected_regions: set[str] = set()
         self.scene_worker: HeadMotion | None = None
+        self.streams: dict[str, EyeStream] = {}
+        self._streams_since_ns: int | None = None  # When both cameras had started.
 
     # What the app may ask.
 
@@ -194,6 +201,44 @@ class SharedTracking:
             self.dot.clear()
             return True
 
+    def _streams_stalled(self, now_ns: int | None, timeout_ns: int) -> bool:
+        with self.lock:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
+                return False
+            if now_ns is None:
+                now_ns = self.capture_api.now().value_ns
+            return not any(0 <= now_ns - self._last_input_ns(role, since_ns) < timeout_ns for role in EYE_ROLES)
+
+    def _last_input_ns(self, role: str, since_ns: int) -> int:
+        """When this camera last sent an image, or when the cameras started if it never has."""
+        stamp = self.streams[role].last_input if role in self.streams else None
+        return stamp.value_ns if stamp is not None and stamp.valid else since_ns
+
+    def stream_fault(self, now_ns: int) -> Fault | None:
+        """The fault once neither eye camera has delivered an image for
+        STALE_STREAM_NS. One quiet camera is one-eye tracking."""
+        if not self._streams_stalled(now_ns, STALE_STREAM_NS):
+            return None
+        return Fault(FaultCode.STREAM_STALE,
+                     "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
+
+    def glasses_off(self, now_ns: int) -> bool:
+        """True once neither eye camera has shown an eye for PARK_NS while
+        both still stream: the only state in which the dot may hide."""
+        with self.lock:
+            since_ns = self._streams_since_ns
+            if not self.ready or since_ns is None:
+                return False
+            return all(self._sees_no_eye(role, now_ns, since_ns) for role in EYE_ROLES)
+
+    def _sees_no_eye(self, role: str, now_ns: int, since_ns: int) -> bool:
+        stream = self.streams.get(role)
+        if stream is None or stream.last_input is None or not stream.last_input.valid:
+            return False
+        return (0 <= now_ns - stream.last_input.value_ns < STALE_STREAM_NS and
+                now_ns - (stream.eye_seen_ns or since_ns) >= PARK_NS)
+
     # What each runtime does in its own way.
 
     def start(self) -> None:
@@ -221,14 +266,6 @@ class SharedTracking:
         raise NotImplementedError
 
     def confirm_camera_assignment(self) -> None:
-        raise NotImplementedError
-
-    def stream_fault(self, now_ns: int) -> Fault | None:
-        """The fault once neither eye camera has sent an image for a while."""
-        raise NotImplementedError
-
-    def glasses_off(self, now_ns: int) -> bool:
-        """Both cameras work, and neither has seen an eye for a while."""
         raise NotImplementedError
 
     def performance_snapshot(self) -> dict[str, StreamRow]:
