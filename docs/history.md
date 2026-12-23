@@ -103,7 +103,7 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 ## The dot
 
 - **Never disappearing, in simulation:** visible 100% of worn time against 91.3% before. Jitter while looking at one place fell from 12.6 to 5.2 px. Lag while following a moving target rose from 42 to 46 ms.
-- **What its motion numbers change** (22 Dec, simulated gaze, 4 seeds at 30 pictures per second). Each number in `DotPresenter` was made a fifth smaller and a quarter larger, one at a time:
+- **What its motion numbers change** (22 Dec, simulated gaze, 4 seeds at 30 pictures per second). Each of the dot's motion numbers was made a fifth smaller and a quarter larger, one at a time:
 
   | Movement | Now | With any one number changed |
   |---|---:|---:|

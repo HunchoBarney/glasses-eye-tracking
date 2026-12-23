@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from .desktop_dot import DesktopDot, DotMarker
+from .dot_motion import PIXELS_PER_DEGREE, DotMotion
 from .dot_presenter import DotPresenter, DotView
 from .errors import Fault, FaultCode
 from .eye_stream import is_fresh
@@ -289,5 +290,5 @@ class DesktopOutput:
         current = surface.point((estimate[0] + fit.offset[0], estimate[1] + fit.offset[1]))
         if current is None or not any(d.contains(current) and d.contains(shown_pixel) for d in fit.displays):
             return False
-        jump = DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE
+        jump = DotMotion.SACCADE_CONFIRM_DEG * PIXELS_PER_DEGREE
         return drawn_now or math.dist(current, shown_pixel) <= jump
