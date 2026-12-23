@@ -1,4 +1,5 @@
 """The tray app in everyday use: starting, the dot, shortcuts, the head-movement preview and setup."""
+import json
 import os
 import subprocess
 import sys
@@ -22,6 +23,27 @@ except ImportError:
     pass
 
 
+WINDOW_FILES = ["settings_pages", "settings_window", "setup_pages", "setup_window"]
+OPEN_BOTH_WINDOWS = f"""
+import json, linecache, sys, tempfile
+import app_rig as rig
+from eyetrack_sdk.shell.app import TrayApp
+
+def loaded():
+    return [name for name in {WINDOW_FILES} if "eyetrack_sdk.shell." + name in sys.modules]
+
+at_start = loaded()
+with tempfile.TemporaryDirectory() as data:
+    shell = TrayApp(rig.qt_app(), data_dir=data, simulate=rig.SimWorld(), pointer=rig.FakePointer(),
+                    hotkeys=rig.GlobalHotkeys(user32=None), login=rig.FakeLogin(), tray=False, start=False)
+    shell.open_setup()
+    shell.open_settings()
+    kept = [name for name, entry in linecache.cache.items() if len(entry) == 4]
+    shell.quit()
+print(json.dumps({{"at start": at_start, "opened": loaded(), "kept": kept}}))
+"""
+
+
 @rig.needs_qt
 class ImportTests(unittest.TestCase):
     def test_source_text_is_not_kept_in_memory(self):
@@ -31,6 +53,13 @@ class ImportTests(unittest.TestCase):
               "print(*(name for name, entry in linecache.cache.items() if len(entry) == 4), sep='\\n')")],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True, check=True)
         self.assertEqual(kept.stdout.split(), [])
+
+    def test_setup_and_settings_load_when_first_opened_and_keep_no_source_text(self):
+        result = subprocess.run([sys.executable, "-c", OPEN_BOTH_WINDOWS],
+                                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"at start": [], "opened": WINDOW_FILES, "kept": []})
 
 
 @rig.needs_qt

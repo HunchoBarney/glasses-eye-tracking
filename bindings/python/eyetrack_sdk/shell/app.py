@@ -55,8 +55,6 @@ from .pointer import PhysicalPointer, PointerActions
 from .preferences import Preferences
 from .screen_fit import ScreenFitRun
 from .screens import connected_displays
-from .settings_window import SettingsWindow
-from .setup_window import SetupWindow
 from .shortcuts import Shortcuts
 from .tray import Tray, tray_place
 from .widgets import app_image
@@ -70,6 +68,8 @@ if TYPE_CHECKING:
     from ..status import Status
     from ..wearers import Wearer
     from .screen_fit import ScreenFitStage
+    from .settings_window import SettingsWindow
+    from .setup_window import SetupWindow
 
 # Python keeps the text PySide6 read, but only an error report needs it, and then reads it again.
 linecache.clearcache()
@@ -374,6 +374,8 @@ class TrayApp(QObject):
                 mode = "setup"
         wearer = None if new_wearer else self.wearers.current()
         self.wearers.adding = new_wearer
+        from .setup_window import SetupWindow  # Not at the start, so an everyday start shows the dot sooner.
+        linecache.clearcache()
         window = self.setup_window = SetupWindow(self, mode=mode, name=wearer.name if wearer else "",
                                                  automatic=automatic, saved_fit=bool(wearer and wearer.has_mapping))
         window.closed.connect(lambda: self._setup_closed(window))
@@ -407,6 +409,8 @@ class TrayApp(QObject):
 
     def open_settings(self, page: str = "general") -> SettingsWindow:
         if self.settings_window is None:
+            from .settings_window import SettingsWindow  # Not at the start, like setup.
+            linecache.clearcache()
             self.settings_window = SettingsWindow(self, page)
             self.settings_window.closed.connect(self._settings_closed)
         else:
