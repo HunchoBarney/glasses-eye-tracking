@@ -8,6 +8,7 @@ who is wearing the glasses now) live in settings.json beside them.
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 import unicodedata
 from datetime import UTC, datetime
@@ -99,6 +100,16 @@ class WearerStore:
         if wearer is not None:
             wearer.store.update_metadata(used=_now())
 
+    def clear_drafts(self) -> None:
+        """Remove what is left of people who were being added when EyeTrack crashed. A draft in use, also by
+        another copy of the app, holds a file open, and Windows does not rename a folder with an open file."""
+        for folder in sorted(self.root.glob("tmp*")):
+            if folder.is_dir():  # Someone may be called Tmp.
+                try:
+                    shutil.rmtree(folder.rename(folder.with_name(folder.name + "-")))
+                except OSError:
+                    pass  # In use, or removed at a later start.
+
     def delete(self, wearer_id: str) -> None:
         wearer = self.get(wearer_id)
         if wearer is None:
@@ -112,6 +123,7 @@ class WearerDraft:
     def __init__(self, wearers: WearerStore, name: str) -> None:
         wearers.root.mkdir(parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=wearers.root)
+        self._in_use = tempfile.NamedTemporaryFile(dir=self.folder.name)  # Tells clear_drafts to leave this folder.
         self.wearer = wearers._create(wearers.clean_name(name), self.folder.name)
         self.destination = wearers.store(self.wearer.id).path
 
@@ -130,6 +142,7 @@ class WearerDraft:
         store.path = self.destination
 
     def close(self) -> None:
+        self._in_use.close()
         self.folder.cleanup()
 
 

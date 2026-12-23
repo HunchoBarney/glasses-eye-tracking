@@ -25,6 +25,7 @@ class _Before(NamedTuple):
 class Wearers:
     def __init__(self, shell: TrayApp, saved: WearerStore) -> None:
         self.shell, self.saved = shell, saved
+        saved.clear_drafts()
         self.name: str | None = None
         """The selected person's name, kept so that showing it reads no files."""
         self.adding = False
