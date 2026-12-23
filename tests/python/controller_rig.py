@@ -46,14 +46,18 @@ class ControllerTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def new_session(self, store=None, *, profile=PROFILE, eye_mode="detail", displays=(SCREEN,)):
-        """The cameras are opened, by a start of the app or by a reconnect."""
-        runtime = TrackingRuntime(self.sdk, profile, eye_mode=eye_mode)
+    def new_runtime(self, *, profile=PROFILE, eye_mode="detail", confirmed=True):
+        runtime = TrackingRuntime(self.sdk, profile, eye_mode=eye_mode, assignment_confirmed=confirmed)
         clock = patch.object(runtime.capture_api, "now", self.clock.now)
         clock.start()
         self.addCleanup(clock.stop)
         runtime.start, runtime.ready = Mock(), True
         runtime.selected_regions.update(EYES)
+        return runtime
+
+    def new_session(self, store=None, *, displays=(SCREEN,), **options):
+        """The cameras are opened, by a start of the app or by a reconnect."""
+        runtime = self.new_runtime(**options)
         controller = AppController(lambda: runtime, reference=self.presenter, dot_marker=self.dot_marker,
                                    calibration_store=store)
         controller.update_displays(displays)

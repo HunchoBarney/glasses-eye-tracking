@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from eyetrack_sdk.calibration_store import CalibrationStore, app_data_dir, same_setup
@@ -18,6 +19,26 @@ class CalibrationStoreTests(unittest.TestCase):
                 patch.dict(os.environ, {"APPDATA": self.root}):
             self.assertEqual(app_data_dir(), app_data_dir().__class__(self.root) / "EyeTrack")
             self.assertEqual(CalibrationStore(wearer="kv").path.parent.parent, app_data_dir())
+
+    def test_each_other_system_keeps_wearers_where_its_apps_do(self):
+        for system, folder in (("darwin", "Library/Application Support/EyeTrack"), ("linux", ".config/EyeTrack")):
+            with (patch("eyetrack_sdk.calibration_store.sys.platform", system), patch.dict(os.environ),
+                  patch("eyetrack_sdk.calibration_store.Path.home", return_value=Path(self.root))):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                self.assertEqual(app_data_dir(), Path(self.root) / folder)
+
+    def test_the_place_of_the_screen_is_given_only_for_a_trusted_fit(self):
+        store, key = CalibrationStore(self.root), {"fit": 1}
+        self.assertIsNone(store.scene_reference(key))
+        eyes = {"left_eye": ["a", 1], "right_eye": ["b", 2]}
+        store.save({"eyes": eyes}, {"calibration_id": 1})
+        store.save_scene_reference(key, [1, 2])
+        self.assertEqual(store.scene_reference(key), [1, 2])
+        store.quarantine(eyes)
+        self.assertIsNone(store.scene_reference(key))
+        store.save_scene_reference(key, [3, 4])
+        self.assertIsNone(store.select([{"eyes": {**eyes, "left_eye": ["c", 1]}}]))
+        self.assertIsNone(store.scene_reference(key), "no fit was found")
 
     def test_round_trip_and_rejection_of_damaged_files(self):
         store = CalibrationStore(self.root, wearer="kv")

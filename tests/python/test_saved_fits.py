@@ -73,6 +73,32 @@ class SavedFitTests(rig.ControllerTest):
         _, controller = self.new_session(CalibrationStore(store.path.parent))
         self.assertFalse(controller.fit.usable)
 
+    def test_a_saved_fit_waits_until_the_wearer_has_confirmed_the_eyes(self):
+        store, saved = self.saved_fit()
+        self.runtime, self.controller = self.new_session(store, confirmed=False)
+        for _ in range(3):
+            self.gaze((0.5, 0.5))
+            self.assertFalse(self.controller.fit.usable)
+            self.assertEqual(self.runtime.session.stage, "align")
+            self.assert_no_gaze_action()
+        self.runtime.assignment_confirmed = True
+        self.controller.tick()
+        self.assertTrue(self.controller.fit.usable)
+        self.assertEqual(self.runtime.session.calibration_id, saved)
+
+    def test_a_fit_does_not_come_back_with_its_screens_once_the_eyes_were_in_question(self):
+        layout = self.controller.displays
+        for asked_before in (True, False):
+            with self.subTest(asked_before=asked_before):
+                self.complete_fit()
+                self.runtime.assignment_confirmed = not asked_before
+                self.controller.update_displays(())
+                self.runtime.assignment_confirmed = asked_before
+                self.controller.tick()
+                self.runtime.assignment_confirmed = True
+                self.controller.update_displays(layout)
+                self.assertFalse(self.controller.fit.usable)
+
     def test_a_saved_fit_that_was_busy_is_read_again(self):
         store, _ = self.saved_fit()
         saved = store.load()[1]["calibration_id"]
