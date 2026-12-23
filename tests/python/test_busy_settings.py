@@ -1,6 +1,7 @@
 """Saved settings that Windows will not open for a moment, because another program holds the file."""
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import app_rig as rig
@@ -59,6 +60,30 @@ class BusySettingsTests(rig.SavedWearerTest):
                 kept = AppSettings(self.saved["settings.json"])
                 self.assertEqual((kept["wearer"], kept["appearance"], kept["dot_size"]),
                                  (self.wearer.id, "light", "large"))
+
+    def test_one_refused_read_of_the_wearers_file_changes_nothing_at_the_start(self):
+        from eyetrack_sdk.shell import app
+        path, open_file, refused = self.saved["the wearer's file"], Path.open, 0
+        while True:
+            reads = []
+
+            def opened(file, *options, **more):
+                if file == path:
+                    reads.append(file)
+                    if len(reads) == refused + 1:
+                        raise PermissionError(13, "busy")
+                return open_file(file, *options, **more)
+
+            with patch.object(Path, "open", opened), patch.object(app.logger, "warning"):
+                shell = self.start_app()
+            if len(reads) <= refused:
+                break
+            refused += 1
+            with self.subTest(read=refused):
+                self.assertIsNone(shell.setup_window)
+                self.assertEqual(shell.wearers.name, self.wearer.name)
+            shell.quit()
+        self.assertGreater(refused, 0)
 
     def test_a_long_wait_is_explained_and_ends_by_itself(self):
         shell, notices = self.start_while_busy(self.saved["settings.json"], 5)

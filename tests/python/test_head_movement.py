@@ -73,7 +73,7 @@ class HeadMovementTests(rig.SavedWearerTest):
         self.front.see_screen(np.frombuffer(image.bits(), np.uint8).reshape(540, 960))
 
         def finished():
-            self.world.gaze_override = motion.target
+            self.world.gaze_override = panel.check.target
             return shell.head_movement.alignment is None
 
         self.wait_for(finished, 12, lambda: motion.problem)
@@ -136,7 +136,7 @@ class HeadMovementTests(rig.SavedWearerTest):
         shell.head_movement.start()
         again = shell.head_movement.current()
         self.wait_for(lambda: again.tags is not None, 3)
-        self.assertEqual(again.target, (.5, .5))
+        self.assertEqual(again.check.target, (.5, .5))
         shell.head_movement.alignment.close()
         self.assertIsNone(shell.head_movement.current())
         self.wait_for(lambda: not again.thread.is_alive(), 3)
@@ -150,9 +150,21 @@ class HeadMovementTests(rig.SavedWearerTest):
         self.wait_for(lambda: motion.tags is not None, 3)
         self.wait(.2)
         preview.check_shown(preview.screen_check()._replace(tags=None))
-        self.assertIsNone(motion.presented)
+        preview.check_shown(preview.screen_check()._replace(step=1))
+        self.assertIsNone(motion.check.presented)
         panel.show()
-        self.wait_for(lambda: motion.presented is not None, 1)
+        self.wait_for(lambda: motion.check.presented is not None, 1)
+
+    def test_the_check_shows_how_many_dots_it_has(self):
+        shell = self.everyday_start()
+        self.wait_for(shell.can_point, 3)
+        shell.head_movement.start()
+        panel, drawn = shell.head_movement.alignment, []
+        self.assertEqual(panel.check.steps, 4)
+        for steps in (4, 10):
+            panel.check = panel.check._replace(steps=steps)
+            drawn.append(panel.grab().toImage())
+        self.assertNotEqual(*drawn)
 
     def test_a_preview_cannot_start_on_old_gaze(self):
         shell = self.everyday_start()

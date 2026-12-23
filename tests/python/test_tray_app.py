@@ -238,7 +238,7 @@ class TrayAppSimulationTests(rig.SavedWearerTest):
             background.return_value.submit.return_value = scan
             shell = self.start_app(simulate=None, start=False)
         shell.cameras.plugged_in = Mock(side_effect=AssertionError("the scan would block the window"))
-        shell.startup()
+        shell.startup(None)
         window = shell.setup_window
         background.return_value.submit.assert_called_once_with(shell.cameras.plugged_in)
         self.wait(1)

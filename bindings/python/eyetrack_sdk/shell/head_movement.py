@@ -92,8 +92,7 @@ class HeadMovement:
         elif motion.error or (motion.registering and time.monotonic() > self.deadline):
             self._close_alignment()
             self.shell.notices.on_hold(preview.give_up())
-        elif motion.registering:
-            check = preview.screen_check()
+        elif check := preview.screen_check():
             if self.alignment.show_check(check):
                 preview.check_shown(check)
         else:
@@ -115,7 +114,9 @@ class HeadMovement:
         self.shell.notices.clear()
         self.deadline = time.monotonic() + CHECK_LIMIT_S
         self._checked = motion
-        self.alignment = AlignScreen(self.shell.controller.preview.screen_check(), len(motion.CHECKS), self.stop)
+        check = self.shell.controller.preview.screen_check()
+        assert check is not None  # It has only just begun.
+        self.alignment = AlignScreen(check, self.stop)
         self.alignment.show()
         self.alignment.activateWindow()
         self.alignment.setFocus()
@@ -142,10 +143,10 @@ class HeadMovement:
 class AlignScreen(QWidget):
     """An intentional, temporary screen identity and saved-fit check."""
 
-    def __init__(self, check: ScreenCheck, count: int, cancel: Callable[[], None] | None) -> None:
+    def __init__(self, check: ScreenCheck, cancel: Callable[[], None] | None) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool)
-        self.check, self.count, self.cancel = check, count, cancel
+        self.check, self.cancel = check, cancel
         self._painted: ScreenCheck | None = None
         """The check that is really on the screen."""
         self.setWindowTitle("EyeTrack · Align main display")
@@ -193,7 +194,7 @@ class AlignScreen(QWidget):
         p.setFont(theme.font(14, QFont.Weight.DemiBold))
         p.setPen(QColor(theme.DARK.accent))
         p.drawText(QRectF(w*.2, h*.08+28, w*.6, 24), Qt.AlignmentFlag.AlignCenter,
-                   "Check saved screen" if check.only_centre else f"Check {check.step + 1} of {self.count}")
+                   "Check saved screen" if check.only_centre else f"Check {check.step + 1} of {check.steps}")
         p.setPen(QColor("white"))
         p.setFont(theme.font(14))
         p.drawText(QRectF(w*.2, h*.82, w*.6, h*.11), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,

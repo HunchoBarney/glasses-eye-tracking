@@ -315,8 +315,10 @@ def preview_head_movement(app: SimulatedApp) -> None:
     camera.show(np.frombuffer(image.bits(), np.uint8).reshape(height, width))
 
     def aligned() -> bool:
-        app.world.gaze_override = motion.target
-        return head_movement.alignment is None
+        if head_movement.alignment is None:
+            return True
+        app.world.gaze_override = head_movement.alignment.check.target
+        return False
 
     app.until(aligned, SCREEN_CHECK_SECONDS)
     app.meter.report("scene check", frames=camera.sequence, aligned=not motion.registering)

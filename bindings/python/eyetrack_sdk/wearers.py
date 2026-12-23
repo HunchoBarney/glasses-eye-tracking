@@ -29,12 +29,16 @@ def _slug(name: str) -> str:
 
 class Wearer:
     def __init__(self, store: CalibrationStore) -> None:
-        self.store = store
-        meta = store.metadata()
-        self.id = store.wearer
-        self.name: str = meta["name"] if isinstance(meta["name"], str) else store.wearer.capitalize()
+        self.store, self.id = store, store.wearer
+        self.read()
+
+    def read(self, *, required: bool = False) -> None:
+        """Read the name and whether there is a fit. A file that cannot be opened right now looks empty,
+        or raises OSError when required."""
+        meta = self.store.metadata(required=required)
+        self.name: str = meta["name"] if isinstance(meta["name"], str) else self.id.capitalize()
         self.created = meta["created"] if isinstance(meta["created"], str) else ""
-        self.has_mapping = store.load() is not None
+        self.has_mapping = self.store.load(required=required) is not None
 
 
 class WearerStore:
