@@ -335,6 +335,25 @@ class ReplacingAFitTests(rig.ControllerTest):
         self.assertEqual(runtime.session.calibration_id, fit_id)
         self.assertEqual(restored.fit.offset, (0.05, -0.02))
 
+    def test_a_new_fit_never_reaches_the_disk_with_the_adjustment_of_the_unsaved_one_before(self):
+        store, _ = self.unsaved_fit()
+        self.controller.set_gaze_offset((0.05, -0.02))
+        written = []
+
+        def refuse_the_second(path, document):
+            written.append(document["offset"])
+            if len(written) > 1:
+                raise OSError("full again")
+            write_json(path, document)
+
+        self.start_fit()
+        self.clock.ns += 1_000 * MS
+        with patch("eyetrack_sdk.calibration_store.write_json", side_effect=refuse_the_second):
+            for _ in range(self.runtime.session.dots.number[1]):
+                self.finish_dot()
+        self.assertEqual(written, [[0.0, 0.0]])
+        self.assertEqual(store.offset(), (0.0, 0.0))
+
     def test_an_unsaved_fit_is_tried_once_more_when_the_cameras_close(self):
         store, fit_id = self.unsaved_fit()
         self.controller.close()

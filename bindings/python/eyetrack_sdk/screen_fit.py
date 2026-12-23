@@ -249,7 +249,7 @@ class ScreenFit:
         if self.saved or self.store is None or not self.usable:
             return
         mapping = self._export()
-        if mapping is not None:
+        if mapping is not None and mapping["calibration_id"] == self._saved_id:
             self.saved = self._save(self.store, mapping)
             if self.saved:
                 self._say("The screen mapping is saved now.")
