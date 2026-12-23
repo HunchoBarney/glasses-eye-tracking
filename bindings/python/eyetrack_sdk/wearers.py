@@ -74,9 +74,20 @@ class WearerStore:
         return name
 
     def find(self, name: str) -> Wearer | None:
+        """The person with this name. Raises OSError when it may be someone whose file cannot be opened right now."""
         name = unicodedata.normalize("NFKC", self.clean_name(name)).casefold()
-        return next((wearer for wearer in self.list()
-                     if unicodedata.normalize("NFKC", wearer.name).casefold() == name), None)
+        busy: OSError | None = None
+        for wearer in self.list():
+            try:
+                wearer.read(required=True)
+            except OSError as error:
+                busy = error
+            else:
+                if unicodedata.normalize("NFKC", wearer.name).casefold() == name:
+                    return wearer
+        if busy is not None:
+            raise OSError("Can’t check the saved names yet. Another app may be using them. Try again.") from busy
+        return None
 
     def create(self, name: str) -> Wearer:
         """A new wearer, or the existing one with the same name."""

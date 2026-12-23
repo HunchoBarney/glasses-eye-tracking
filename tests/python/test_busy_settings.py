@@ -186,6 +186,28 @@ class BusySettingsTests(rig.SavedWearerTest):
         self.wait_for(lambda: window.flow.plan is not None, 2)
         self.assertTrue(window.flow.plan.from_profile)
 
+    def test_a_busy_file_cannot_make_the_same_person_twice(self):
+        shell = self.start_app(start=False)
+        other = shell.wearers.saved.create("Sam")
+        window = shell.open_setup(new_wearer=True)
+        self.wait_for(window.next.isEnabled, 3)
+        page = window.pages["connect"]
+        page.name.setText(self.wearer.name)
+        with busy(self.saved["the wearer's file"]):
+            window.next.click()
+            self.assertEqual(window.flow.step, "connect")
+            self.assertEqual(page.problem.text(),
+                             "Can’t check the saved names yet. Another app may be using them. Try again.")
+            with self.assertRaisesRegex(OSError, "Try again"):
+                shell.wearers.saved.create(self.wearer.name)
+            self.assertEqual(shell.wearers.saved.create("Sam").id, other.id, "Sam's own file can be read")
+        window.next.click()
+        self.assertIn("That name is saved.", page.problem.text())
+        page.name.setText("Someone new")
+        window.next.click()
+        self.assertEqual(window.flow.step, "match")
+        self.assertEqual({wearer.name for wearer in shell.wearers.saved.list()}, {self.wearer.name, "Sam"})
+
     def test_a_damaged_file_is_not_mistaken_for_a_busy_one(self):
         self.saved["settings.json"].write_text("{broken")
         with self.assertLogs("eyetrack_sdk", "WARNING") as log:
