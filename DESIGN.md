@@ -174,6 +174,7 @@ The tray app is everything in `shell/`, plus the steps of setup and the words of
 - **No second try.** Setup shows a dot again when the eyes were lost. The test does not, because leaving out bad moments would flatter the result. Time without gaze is reported beside the error.
 - **The fit is only read.** Eyes that disagree would make the app doubt the fit and write that down. The test goes on, and says that the app would have stopped.
 - **No gaze dot.** The wearer would look at it instead of at the test dot. It is worked out but not shown.
+- **Runs can be replayed.** Each saved run holds the pupil found in every eye picture, when each dot was painted and measured, and the fit with its training rows. Another formula can be tried on them without the wearer. `Replay` in `tools/accuracy/results.py` lists the values and their units.
 - **Degrees.** Each error is the angle between two lines from the eyes, which are taken to be straight in front of the middle of the screen. The screen's size comes from the monitor's own record. If that is missing or cannot be right, the wearer measures it.
 
 ## What is not proven

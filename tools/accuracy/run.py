@@ -4,14 +4,16 @@ It uses the app's own parts, so what is measured is what the app exports and dra
 fit, and the gaze dot is worked out but not shown, because a dot on the screen would pull the eyes."""
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Callable
+from bisect import bisect_right
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from eyetrack_sdk.calibration_store import CalibrationStore, app_data_dir
 from eyetrack_sdk.camera_session import CameraSession
-from eyetrack_sdk.desktop import Display, virtual_normalized, virtual_pixel
+from eyetrack_sdk.desktop import Display, desktop_frame, virtual_normalized, virtual_pixel
 from eyetrack_sdk.desktop_output import DesktopOutput
 from eyetrack_sdk.eye_stream import is_fresh
 from eyetrack_sdk.fit_checks import MIN_SAMPLES
@@ -26,12 +28,16 @@ from eyetrack_sdk.shell.preferences import set_motion
 from eyetrack_sdk.tracking import Live
 from eyetrack_sdk.wearers import AppSettings, WearerStore
 
-from .results import DotLooks, Look, Place
+from .results import DotLooks, Look, Place, Replay, Times
 
 if TYPE_CHECKING:
+    from eyetrack_sdk import Orientation
+    from eyetrack_sdk.calibration_store import FitMapping
+    from eyetrack_sdk.experimental import EyeFeature
     from eyetrack_sdk.fit_dots import TargetToken
     from eyetrack_sdk.live_gaze import Point
     from eyetrack_sdk.presentation import ReferencePresenter
+    from eyetrack_sdk.samples import SourceKind, Timestamp
     from eyetrack_sdk.shared_tracking import SharedTracking
     from eyetrack_sdk.sim import SimWorld
 
@@ -99,6 +105,46 @@ def read_setup(data: Path | None, world: SimWorld | None) -> SavedSetup:
     return SavedSetup(lambda: rig.open_session(cameras), fits, cameras.eye_mode, settings["motion"])
 
 
+class Pictures:
+    """Keeps what was found in every eye picture, as numbers and never the picture. A runtime's PupilLog."""
+    # x and y are pixels of the whole upright picture, and the radii half axes, the longer one first. The angle is
+    # the longer axis's, from right to down. Where no pupil was found, valid is False and its numbers are None.
+    COLUMNS = ("eye", "number", "arrived_ns", "dot", "measured", "valid", "x", "y", "radius_x", "radius_y",
+               "angle_radians", "quality", "edge_support", "fit_residual_pixels", "state")
+    FEATURE = COLUMNS[6:-1]
+
+    def __init__(self) -> None:
+        self.sizes: dict[str, tuple[int, int]] = {}
+        self.detector, self.detector_version = "", 0
+        self._rows: list[tuple[int, str, int, EyeFeature, str]] = []
+
+    def set_stream(self, role: str, *, width: int, height: int, orientation: Orientation,
+                   camera_role: str | None = None) -> None:
+        self.sizes[role.removesuffix("_eye")] = width, height
+
+    def record(self, role: str, *, sequence: int, timestamp: Timestamp, source_kind: SourceKind, detector: str,
+               feature: EyeFeature, confidence: float, state: str, reason: str | None = None) -> bool:
+        self.detector, self.detector_version = detector, feature.algorithm_version
+        self._rows.append((timestamp.value_ns, role.removesuffix("_eye"), sequence, feature, state))
+        return True
+
+    def close(self) -> None:
+        pass
+
+    def rows(self, times: Sequence[Times]) -> list[list[str | float | None]]:
+        """Those that arrived from the first dot to the end of the last, the oldest first. The time in which the
+        eyes settle is there too, but not measured."""
+        rows, painted = [], [dot.painted_ns for dot in times]
+        for arrived_ns, eye, number, feature, state in sorted(self._rows, key=lambda row: row[:3]):
+            dot = bisect_right(painted, arrived_ns) - 1
+            if dot >= 0 and arrived_ns <= times[-1].to_ns:
+                values = (getattr(feature, name) if feature.valid else math.nan for name in self.FEATURE)
+                rows.append([eye, number, arrived_ns, dot, times[dot].from_ns <= arrived_ns <= times[dot].to_ns,
+                             feature.valid, *(round(value, 4) if math.isfinite(value) else None for value in values),
+                             state])
+        return rows
+
+
 class Dots:
     """Shows each dot once, in the rhythm of setup. A dot on which the eyes were lost is not shown again:
     leaving out what went badly would make the result look better than it is."""
@@ -107,6 +153,7 @@ class Dots:
         self.count = count
         self.index = 0
         self.captured = False
+        self.times: list[Times] = []  # Of the dots that were measured to the end.
         self._moments = 0  # Measured on this dot.
         self._painted_ns: int | None = None  # No time runs before the dot is really on the screen.
 
@@ -133,6 +180,7 @@ class Dots:
         measured_ns = self._measured_ns(now_ns)
         # A PC that is too busy to look makes the dot stay longer. That is no missing gaze.
         if measured_ns >= Hold.DURATION_NS and self._moments >= MIN_SAMPLES:
+            self.times.append(Times(self._painted_ns, now_ns - measured_ns, now_ns))
             self.captured, self._painted_ns, self._moments = True, None, 0
             return False
         self._moments += measured_ns >= 0
@@ -185,7 +233,15 @@ class AccuracyRun:
         self._pixels = [self._surface.point(place) for place in PLACES]
         self._looks: list[list[Look]] = [[] for _ in PLACES]
         self._presenter = presenter
-        self._cameras = CameraSession(setup.open_runtime)
+        self._pictures = Pictures()
+        self._saved_fit: FitMapping | None = None
+
+        def open_runtime() -> SharedTracking:
+            runtime = setup.open_runtime()
+            runtime.feature_log = self._pictures
+            return runtime
+
+        self._cameras = CameraSession(open_runtime)
         self._output = DesktopOutput(None, _Unseen())
         set_motion(self._output.presenter, setup.motion)
         self._fit = ScreenFit(self._cameras, self._output, setup.fits, lambda _: None)
@@ -197,6 +253,18 @@ class AccuracyRun:
     @property
     def looks(self) -> list[DotLooks]:
         return [(self._on_main(pixel), looks) for pixel, looks in zip(self._pixels, self._looks) if pixel]
+
+    @property
+    def replay(self) -> Replay:
+        """Once all dots are done."""
+        frame, main, pictures = desktop_frame(self._fit.displays), self.main, self._pictures
+        assert self._saved_fit is not None  # There is a fit from the first dot on.
+        return {"fit": self._saved_fit, "offset": self._fit.offset, "scope": self._fit.scope,
+                "surface_px": self._fit_size(),
+                "main_in_surface_px": (main.left - frame.left, main.top - frame.top, main.width, main.height),
+                "detector": pictures.detector, "detector_version": pictures.detector_version,
+                "times": self.dots.times, "picture_px": pictures.sizes, "columns": list(Pictures.COLUMNS),
+                "pictures": pictures.rows(self.dots.times)}
 
     @property
     def correction_px(self) -> Place:
@@ -247,6 +315,7 @@ class AccuracyRun:
             if self._fit.usable:
                 self._each_eye = [LiveGaze(runtime.session.source_kind) for _ in range(2)]
                 self.simulated, self.fit_id = runtime.simulated, runtime.fit.calibration_id
+                self._saved_fit = runtime.export_calibration()
                 self._waiting_since = time.monotonic()
             elif self._fit.suspect:
                 self._fail(CHECK_FIRST)

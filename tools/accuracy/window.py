@@ -46,6 +46,8 @@ SCREENS_CHANGED_MIDWAY = f"Nothing was saved. {SCREENS_CHANGED}"
 MEANINGS = ("Usually: half of the time the gaze was closer to the dot than this. 95% within: for 1 moment in 20 it was "
             "further away. Steady offset: from the dot to the middle of your gaze. Shake: how much the gaze moved "
             "around that middle. The dot on the screen also counts while EyeTrack holds it, for example in a blink.")
+SAVED = ("Also saved, as numbers only: the place and size of your pupils in every picture. "
+         "To delete them, delete the folder {}")
 # What can be typed, in centimetres.
 DISTANCES, SIZES = (20, 300), (10, 300)
 
@@ -114,6 +116,7 @@ class AccuracyWindow(QWidget):
         layout.setSpacing(12)
         layout.addWidget(Label("How accurate is EyeTrack for you?", size=26, display=True))
         layout.addWidget(self.form)
+        layout.addWidget(Label(SAVED.format(results), size=13, role="muted", wrap=True))
         layout.addWidget(self.message)
         layout.addWidget(self.start, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.report, 1)
@@ -240,7 +243,7 @@ class AccuracyWindow(QWidget):
             "screen_px": (self.main.width, self.main.height), "screen_mm": self.size_mm,
             "screen_size_from": "windows" if typed == self.known_size else "typed", "distance_mm": self.distance_mm,
             "camera_mode": self.camera_mode, "fit": run.fit_id, "correction_px": run.correction_px,
-            "would_doubt": run.would_doubt}, run.looks)
+            "would_doubt": run.would_doubt}, run.looks, run.replay)
         try:
             save_run(self.results, made)
         except OSError as error:

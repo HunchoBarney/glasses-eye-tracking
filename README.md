@@ -55,7 +55,7 @@ Set EyeTrack up first, quit it from the tray and double-click **Accuracy test.ba
 - **Kind of run:** test right after setup, after a while, after taking the glasses off and on, and with small head movements. The runs are listed side by side.
 - **What is counted:** no eye rests exactly on a dot, so even a perfect tracker would not show 0. Near the edges, trust the gaze more than the dot, which never leaves the screen.
 
-The test never changes your screen fit. It saves numbers only, in `%LOCALAPPDATA%\EyeTrack\accuracy`.
+The test never changes your screen fit. It saves numbers only, in `%LOCALAPPDATA%\EyeTrack\accuracy`: each result, and the place and size of your pupils in every picture, so that a run can be worked out again without you. To delete them, delete that folder.
 
 ## If something goes wrong
 

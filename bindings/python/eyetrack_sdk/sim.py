@@ -291,6 +291,9 @@ class SimRuntime(SharedTracking):
         return self.world.devices.get(self.configs[role].device_instance_id)
 
     def start(self) -> None:
+        if self.feature_log is not None:
+            for role in EYE_ROLES:
+                self.feature_log.set_stream(role, width=W, height=H, orientation=self.configs[role].orientation)
         self.thread = threading.Thread(target=self._run, name="eyetrack-sim", daemon=True)
         self.thread.start()
 
@@ -341,6 +344,9 @@ class SimRuntime(SharedTracking):
             frame: Any = SimpleNamespace(data=raw, row_stride=W * 3, metadata=SimpleNamespace(
                 sequence=self._sequence, width=W, height=H, received_time=now,
                 pixel_format=PixelFormat.BGR24, source_kind=SourceKind.SIMULATED))
+            if self.feature_log is not None:
+                self.feature_log.record(role, sequence=self._sequence, timestamp=now, source_kind=SourceKind.SIMULATED,
+                                        detector="simulated", feature=feature, confidence=feature.quality, state=state)
             roi = (max(0, int(x) - 60), max(0, int(y) - 45), 120, 90)
             with self.lock:
                 self.previews[role] = (frame, feature, self.configs[role].orientation, roi, state, None)

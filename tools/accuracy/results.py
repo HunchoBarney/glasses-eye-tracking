@@ -11,7 +11,10 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, TypedDict, cast
+
+if TYPE_CHECKING:
+    from eyetrack_sdk.calibration_store import FitMapping
 
 Place = tuple[float, float]
 
@@ -140,6 +143,38 @@ class Conditions(TypedDict):
     """The eyes disagreed for so long that the app would have stopped and asked for a check."""
 
 
+class Times(NamedTuple):
+    """When a dot was painted, and from when to when the eyes were measured on it."""
+    painted_ns: int
+    from_ns: int
+    to_ns: int
+
+
+class Replay(TypedDict):
+    """All that another formula needs to work a run out again. Every time is on the clock that stamps the pictures
+    when they arrive."""
+    fit: FitMapping
+    """As it is saved. In its training rows a pupil is x / (width - 1), y / (height - 1) of the upright picture,
+    and a dot the same of the fit's surface."""
+    offset: Place
+    """The wearer's own correction of the dot, as a share of the fit's surface."""
+    scope: str
+    """Whether the fit covers the "main" screen or "all"."""
+    surface_px: tuple[int, int]
+    """The fit's surface as the app lays it over the screens now."""
+    main_in_surface_px: tuple[int, int, int, int]
+    """Left, top, width and height of the main screen in it."""
+    detector: str
+    detector_version: int
+    times: list[Times]
+    """Of each dot, in the order of the looks."""
+    picture_px: dict[str, tuple[int, int]]
+    """The width and height of each eye's pictures, turned upright."""
+    columns: list[str]
+    """The names of the values of a picture: see Pictures in run.py."""
+    pictures: list[list[str | float | None]]
+
+
 class Run(Conditions):
     kind: str
     version: int
@@ -148,9 +183,10 @@ class Run(Conditions):
     areas: dict[str, Score]
     """Of the exported gaze."""
     looks: list[DotLooks]
+    replay: Replay | None
 
 
-def make_run(conditions: Conditions, dots: list[DotLooks]) -> Run:
+def make_run(conditions: Conditions, dots: list[DotLooks], replay: Replay | None = None) -> Run:
     pixels = conditions["screen_px"]
     viewing = Viewing(pixels, conditions["screen_mm"], conditions["distance_mm"])
     return {**conditions, "kind": KIND, "version": VERSION,
@@ -158,7 +194,8 @@ def make_run(conditions: Conditions, dots: list[DotLooks]) -> Run:
             "scores": {source: score(viewing, dots, source) for source in SOURCES},
             "areas": {name: score(viewing, [dot for dot in dots if area(dot[0], pixels) == name], "gaze")
                       for name in AREAS},
-            "looks": [(place, [Look(*map(_rounded, look)) for look in looks]) for place, looks in dots]}
+            "looks": [(place, [Look(*map(_rounded, look)) for look in looks]) for place, looks in dots],
+            "replay": replay}
 
 
 def _rounded(place: Place | None) -> Place | None:

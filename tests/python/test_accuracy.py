@@ -19,11 +19,16 @@ from synthetic_eyes import eyes_looking_at
 from accuracy import results, screen_size
 from accuracy.results import AREAS, Look, Viewing, area, load_runs, make_run, score
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.desktop import Display, virtual_normalized
+from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.fit_checks import MIN_SAMPLES
 from eyetrack_sdk.fit_dots import FitDots
+from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.hold import Hold
+from eyetrack_sdk.live_gaze import EyeObservation, Gaze, LiveGaze
 from eyetrack_sdk.presentation import ReferencePresenter
-from eyetrack_sdk.samples import SourceKind
+from eyetrack_sdk.samples import ClockDomain, SourceKind, Timestamp
+from eyetrack_sdk.screen_map import fit_eye_maps
 from eyetrack_sdk.tracking import (
     QUICK_TRAIN_TARGETS,
     QUICK_VALIDATION_TARGETS,
@@ -43,6 +48,39 @@ VIEWING = Viewing(PIXELS, SIZE_MM, DISTANCE_MM)
 CONDITIONS = {"simulated": True, "label": "after_setup", "screen_px": PIXELS, "screen_mm": SIZE_MM,
               "screen_size_from": "windows", "distance_mm": DISTANCE_MM, "camera_mode": "detail", "fit": 7,
               "correction_px": (0.0, 0.0), "would_doubt": False}
+
+
+def pictures_of(run):
+    return [dict(zip(run["replay"]["columns"], values, strict=True)) for values in run["replay"]["pictures"]]
+
+
+def assert_replays(test, run, api):
+    """The saved numbers alone, put through the app's own formula, must give the gaze that was measured."""
+    replay = run["replay"]
+    fit, surface, (left, top, *size) = replay["fit"], replay["surface_px"], replay["main_in_surface_px"]
+    test.assertEqual(size, run["screen_px"])
+    maps = fit_eye_maps(api, fit["mode"], [(row[:4], row[4:]) for row in fit["training"]])
+    moments = {}
+    for picture in pictures_of(run):
+        moments.setdefault(picture["arrived_ns"], {})[picture["eye"]] = picture
+    for source, eyes in enumerate((("right", "left"), None, ("right",), ("left",))):
+        if eyes is None:
+            continue  # The dot on the screen has a motion of its own.
+        gaze, again = LiveGaze(SourceKind.REPLAY), [[] for _ in replay["times"]]
+        for at_ns, pictures in moments.items():
+            now, pair = Timestamp(at_ns, 1, ClockDomain.REPLAY, True), []
+            for eye in "right", "left":
+                picture, size = pictures[eye], replay["picture_px"][eye]
+                point = (picture["x"] / (size[0] - 1), picture["y"] / (size[1] - 1)) if picture["valid"] else None
+                pair.append(EyeObservation(picture["number"], now, SourceKind.REPLAY, point, picture["quality"] or 0.0)
+                            if eye in eyes else None)
+            look = gaze.look(maps, tuple(pair), now, doubted=False)
+            if isinstance(look, Gaze):
+                again[picture["dot"]].append((look.point[0] * (surface[0] - 1) - left,
+                                              look.point[1] * (surface[1] - 1) - top))
+        for (_, looks), points in zip(run["looks"], again, strict=True):
+            for measured in (look[source] for look in looks if look[source]):
+                test.assertLess(min(math.dist(measured, point) for point in points), 0.1, eyes)
 
 
 def seen(*points):
@@ -248,12 +286,15 @@ class DotTests(unittest.TestCase):
 @needs_qt
 class KnownEyesTests(ControllerTest):
     """The app's real tracking and a saved fit, with eyes that miss every dot by a known distance."""
+    SCREENS, SCOPE, MAIN_IN_SURFACE = (SCREEN,), "main", [0, 0, 1200, 700]
 
     def setUp(self):
         super().setUp()
+        self.controller.update_displays(self.SCREENS)
         self.start_patch("accuracy.run.time", SimpleNamespace(monotonic=self.clock.monotonic))
         self.store, self.calibration_id = self.saved_fit()
-        self.store.save_offset((0.02, -0.02))  # The wearer has moved the dot this far.
+        width, height = FitSurface(self.SCREENS).size
+        self.store.save_offset((24 / (width - 1), -14 / (height - 1)))  # The wearer has moved the dot this far.
         self.before = self.store.path.read_bytes()
         self.right_miss = self.left_miss = 0, 0
         self.eyes_open = self.camera_sends = lambda run: True
@@ -263,8 +304,10 @@ class KnownEyesTests(ControllerTest):
         self.idle.clear()
         setup = SavedSetup(lambda: self.live, ReadOnlyFits(self.store.path.parent, wearer=self.store.wearer),
                            "detail", "balanced")
-        run = AccuracyRun(setup, (SCREEN,), ReferencePresenter(self.root, self.marker))
+        run = AccuracyRun(setup, self.SCREENS, ReferencePresenter(self.root, self.marker))
         self.addCleanup(run.close)
+        for role in EYES:
+            self.live.feature_log.set_stream(role, width=640, height=480, orientation=None)
         return run
 
     def finish(self, run):
@@ -283,18 +326,26 @@ class KnownEyesTests(ControllerTest):
     def look(self, run):
         self.sequence += 1
         now, place = self.clock.now(), PLACES[min(run.dots.index, len(PLACES) - 1)]
-        right, left = ((place[0] + x / 1199, place[1] + y / 699)
+        right, left = (virtual_normalized(self.SCREENS, (SCREEN.left + place[0] * 1199 + x, place[1] * 699 + y))
                        for x, y in (self.miss_now(self.right_miss), self.miss_now(self.left_miss)))
         pair = eyes_looking_at(right, now, self.sequence, SourceKind.LIVE, left_point=left)
         self.live.observations = dict(zip(EYES, pair, strict=True)) if self.eyes_open(run) else {}
+        for role, eye in zip(EYES, pair):
+            pupil = (EyeFeature(True, eye.point[0] * 639, eye.point[1] * 479, 21.0, 18.0, eye.quality, 0.3, 0.9, 0.4)
+                     if self.eyes_open(run) else EyeFeature.missing())
+            self.live.feature_log.record(role, sequence=self.sequence, timestamp=now, source_kind=SourceKind.LIVE,
+                                         detector="v9", feature=pupil, confidence=pupil.quality, state="tracking")
         self.live.dot.submit(self.live.session.estimate(self.live.gaze_pair(), now))
 
     def miss_now(self, miss):
         return miss
 
+    def saved(self, run):
+        made = make_run({**CONDITIONS, "screen_px": (1200, 700), "screen_mm": (276, 161)}, run.looks, run.replay)
+        return json.loads(json.dumps(made, allow_nan=False))
+
     def scores(self, run):
-        made = make_run({**CONDITIONS, "screen_px": (1200, 700), "screen_mm": (276, 161)}, run.looks)
-        return made["scores"]
+        return self.saved(run)["scores"]
 
     def assert_file_unchanged(self):
         self.assertEqual(self.store.path.read_bytes(), self.before)
@@ -307,8 +358,8 @@ class KnownEyesTests(ControllerTest):
         for (place, _), (x, y) in zip(run.looks, PLACES):
             self.assertLess(math.dist(place, (x * 1199, y * 699)), 1, "from the corner of this screen")
         scores = self.scores(run)
-        corrected = 10 + 0.02 * 1199, 15 - 0.02 * 699
-        self.assertEqual([round(value) for value in run.correction_px], [24, -14])
+        corrected = 10 + 24, 15 - 14
+        self.assertEqual([round(value, 6) for value in run.correction_px], [24, -14])
         for source, miss, delta in (("right", (30, 10), 0.1), ("left", (-10, 20), 0.1), ("gaze", (10, 15), 0.1),
                                     ("dot", corrected, 2)):
             with self.subTest(source):
@@ -328,6 +379,46 @@ class KnownEyesTests(ControllerTest):
         scores = self.scores(self.finish(self.start_run()))
         self.assertAlmostEqual(scores["gaze"]["offset"]["pixels"], 40, delta=2)
         self.assertAlmostEqual(scores["gaze"]["shake"]["pixels"], 25 / math.sqrt(2), delta=2.5)
+
+    def test_the_saved_numbers_alone_give_the_same_gaze_again(self):
+        self.right_miss, self.left_miss = (30, 10), (-10, 20)
+        self.miss_now = lambda miss: (miss[0] + 25 * math.sin(self.clock.monotonic() / 1.2 * 2 * math.pi), miss[1])
+        self.eyes_open = lambda run: self.sequence % 7
+        assert_replays(self, self.saved(self.finish(self.start_run())), self.live.experimental)
+
+    def test_every_picture_is_kept_from_the_first_dot_to_the_end_of_the_last(self):
+        self.eyes_open = lambda run: self.sequence % 7
+        saved = self.saved(self.finish(self.start_run()))
+        replay, pictures, frame = saved["replay"], pictures_of(saved), 34 * MS
+        for eye in "right", "left":
+            numbers = [picture["number"] for picture in pictures if picture["eye"] == eye]
+            self.assertEqual(numbers, list(range(numbers[0], numbers[-1] + 1)), "none is left out")
+        times = [picture["arrived_ns"] for picture in pictures]
+        self.assertTrue(0 <= times[0] - replay["times"][0][0] < frame, "nothing from before the dots")
+        self.assertTrue(0 <= replay["times"][-1][2] - times[-1] < frame)
+        for index, (painted_ns, from_ns, to_ns) in enumerate(replay["times"]):
+            self.assertEqual(from_ns - painted_ns, FitDots.SETTLE_NS + (0 if index else FitDots.START_NS))
+            self.assertGreaterEqual(to_ns - from_ns, Hold.DURATION_NS)
+            ours = [picture for picture in pictures if picture["dot"] == index]
+            self.assertTrue(all(picture["arrived_ns"] >= painted_ns for picture in ours))
+            self.assertEqual([picture["measured"] for picture in ours],
+                             [from_ns <= picture["arrived_ns"] <= to_ns for picture in ours])
+            self.assertTrue(70 <= sum(picture["measured"] for picture in ours) <= 76, "both eyes for 1.2 s")
+        found = next(picture for picture in pictures if picture["number"] % 7)
+        self.assertEqual([found[name] for name in replay["columns"][8:]], [21, 18, 0.3, 0.8, 0.9, 0.4, "tracking"])
+        shut = next(picture for picture in pictures if picture["number"] % 7 == 0)
+        self.assertEqual([shut[name] for name in replay["columns"][5:-1]], [False, *[None] * 8])
+
+    def test_the_fit_is_kept_as_it_was_saved(self):
+        replay, file = self.saved(self.finish(self.start_run()))["replay"], json.loads(self.before)
+        for name in "training", "mode", "width", "height", "calibration_id":
+            self.assertEqual(replay["fit"][name], file["mapping"][name])
+        self.assertEqual((replay["offset"], replay["scope"]), (file["offset"], self.SCOPE))
+        self.assertEqual((replay["detector"], replay["detector_version"]), ("v9", 9))
+        self.assertEqual(replay["picture_px"], {"right": [640, 480], "left": [640, 480]})
+        self.assertEqual(replay["surface_px"], [replay["fit"]["width"], replay["fit"]["height"]])
+        self.assertEqual(replay["main_in_surface_px"], self.MAIN_IN_SURFACE)
+
 
     def test_shut_eyes_are_missing_time_and_never_a_better_error(self):
         self.right_miss = self.left_miss = 20, 0
@@ -382,6 +473,13 @@ class KnownEyesTests(ControllerTest):
         self.assertEqual((run.state, run.problem), ("failed", "The camera broke"))
 
 
+@needs_qt
+class TwoScreensTests(KnownEyesTests):
+    """The same with a fit that covers a second screen too. The dots stay on the main one."""
+    SCREENS, SCOPE = (SCREEN, Display("second", 0, -200, 1600, 900)), "all"
+    MAIN_IN_SURFACE = [0, 200, 1200, 700]
+
+
 class SimulatedWearerTests(app_rig.SavedWearerTest):
     """The whole test in its window, on the simulated wearer."""
 
@@ -422,6 +520,11 @@ class SimulatedWearerTests(app_rig.SavedWearerTest):
         self.assertIn("SIMULATED", self.window.windowTitle())
         self.assertEqual(self.wearer.store.path.read_bytes(), before)
         self.assertNotIn("Priya", next(self.results.iterdir()).read_text())
+        assert_replays(self, run, None)
+
+    def test_the_start_page_says_what_is_saved_and_how_to_delete_it(self):
+        self.assertIn("as numbers only: the place and size of your pupils in every picture", self.texts())
+        self.assertIn(f"To delete them, delete the folder {self.results}", self.texts())
 
     def test_escape_stops_it_and_saves_nothing(self):
         self.fill_in()
