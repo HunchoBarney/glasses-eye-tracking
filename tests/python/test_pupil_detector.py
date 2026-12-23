@@ -1,14 +1,15 @@
 import math
 import os
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import cv2
 import numpy as np
+import tools_path
 from orientation import turned_point
 
+import rig_scene
+import sequence
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
 from eyetrack_sdk.capture import CapturedFrame
 from eyetrack_sdk.experimental import ExperimentalApi
@@ -16,10 +17,6 @@ from eyetrack_sdk.pupil_detector import DEFAULT_DETECTOR, DETECTORS, NativeDetec
 from eyetrack_sdk.pupil_tracking import PupilTracker
 from eyetrack_sdk.pure_detector import PureDetector, oriented_gray
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pupil_bench"))
-import rig_scene
-import sequence
 
 
 def eye(center=(320.0, 240.0), axes=(30.0, 24.0), angle=20.0, size=(640, 480), noise=3.0, seed=0,

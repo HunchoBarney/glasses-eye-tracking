@@ -1,9 +1,7 @@
 import contextlib
-import importlib.util
 import io
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -11,9 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import tools_path
 from clocks import MS, STUCK_S, Clock
 from fake_cameras import PROFILE, IdleCameras, eye_image, fake_tracker, run_eye_loop
 
+import feature_replay
 from eyetrack_sdk import Orientation, Sdk
 from eyetrack_sdk.experimental import EyeFeature
 from eyetrack_sdk.eye_stream import EyeStream
@@ -331,18 +331,13 @@ class ReplayTests(Base):
 
 class ReplayToolTests(Base):
     def test_summary_replay_and_table_commands_print_without_cameras(self):
-        spec = importlib.util.spec_from_file_location(
-            "eyetrack_feature_replay", Path(__file__).resolve().parents[2] / "tools/feature_replay.py")
-        tool = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = tool
-        spec.loader.exec_module(tool)
         self.write([("right_eye", index, index * 400_000_000, index % 3 != 2, 0.6,
                      None if index % 3 != 2 else "no_current_pupil") for index in range(6)])
 
         def run(*arguments):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.assertEqual(tool.main([*arguments, str(self.path)] if arguments[0] == "summary" else
+                self.assertEqual(feature_replay.main([*arguments, str(self.path)] if arguments[0] == "summary" else
                                            [arguments[0], str(self.path), *arguments[1:]]), 0)
             return output.getvalue()
 
@@ -358,7 +353,7 @@ class ReplayToolTests(Base):
         table = run("replay", "--table").splitlines()
         self.assertEqual(len(table), 2 + 3)
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(tool.main(["summary", str(self.path) + ".missing"]), 1)
+            self.assertEqual(feature_replay.main(["summary", str(self.path) + ".missing"]), 1)
 
 
 class RuntimeHookTests(unittest.TestCase):

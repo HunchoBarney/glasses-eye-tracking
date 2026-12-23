@@ -1,15 +1,11 @@
-import importlib.util
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-path = Path(__file__).resolve().parents[2] / "tools/verify.py"
-spec = importlib.util.spec_from_file_location("eyetrack_verify_tools", path)
-verifier = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = verifier
-spec.loader.exec_module(verifier)
+import tools_path
+
+import verify as verifier
 
 
 class PortableVerificationTests(unittest.TestCase):

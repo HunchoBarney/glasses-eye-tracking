@@ -25,6 +25,9 @@ ignore = [
     "TC003",    # Python's own modules cost next to nothing, so they stay with the other imports.
 ]
 
+[tool.ruff.lint.pyflakes]
+allowed-unused-imports = ["sdk_path", "tools_path"]  # Importing it is all it takes.
+
 [tool.ruff.lint.per-file-ignores]
 "bindings/python/eyetrack_sdk/shell/app.py" = ["E402"]  # It notes the start time before anything loads.
 "tests/*" = [
@@ -43,6 +46,7 @@ enable_error_code = [
 files = ["bindings/python/eyetrack_sdk", "tools"]
 mypy_path = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench"]
 explicit_package_bases = true  # tools/ holds scripts that import each other by name, not a package.
+exclude = "pupil_bench/__main__"  # Two files called __main__ need two runs; see tools/check_code.py.
 cache_dir = ".build/mypy"
 
 [[tool.mypy.overrides]]

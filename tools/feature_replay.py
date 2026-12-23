@@ -11,11 +11,9 @@ import sys
 from collections import defaultdict
 from itertools import groupby, islice, pairwise
 from operator import itemgetter
-from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings" / "python"))
-
+import sdk_path
 from eyetrack_sdk.feature_log import read_feature_log, replay_observations, summarize
 
 NS_PER_MS = 1_000_000

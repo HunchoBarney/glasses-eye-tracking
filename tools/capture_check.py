@@ -17,11 +17,9 @@ from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
-from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
-
+import sdk_path
 from eyetrack_sdk import CameraConfig, Sdk, load_camera_profile
 from eyetrack_sdk.capture import CameraCapture, CaptureApi
 from eyetrack_sdk.samples import CameraRole, SampleApi

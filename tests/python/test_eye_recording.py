@@ -15,20 +15,19 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+from tools_path import TOOLS
 
+import labeller
+import recorder
+import scoring
+import storage
+from bench import classify
 from eyetrack_sdk import Orientation, PixelFormat, Sdk
 from eyetrack_sdk.capture import CaptureApi, CapturedFrame
 from eyetrack_sdk.feature_log import read_feature_log
 from eyetrack_sdk.samples import FrameMetadata, SourceKind
 
-TOOL = Path(__file__).resolve().parents[2] / "tools" / "eye_recording"
-sys.path.insert(0, str(TOOL))
-
-import labeller  # noqa: E402
-import recorder  # noqa: E402
-import scoring  # noqa: E402
-import storage  # noqa: E402
-
+TOOL = TOOLS / "eye_recording"
 spec = importlib.util.spec_from_file_location("eye_recording_main", TOOL / "__main__.py")
 command_line = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(command_line)
@@ -391,8 +390,7 @@ class BenchAndDeleteTests(Base):
         for name in ("v9", "pure"):
             self.assertFalse(by[(name, frames[1]["file"])]["present"])
             self.assertTrue(by[(name, frames[0]["file"])]["present"])
-            self.assertEqual(by[(name, frames[0]["file"])]["radius"], by[(name, frames[0]["file"])]["radius"])
-        from bench import classify
+            self.assertAlmostEqual(by[(name, frames[0]["file"])]["radius"], 18.0, delta=0.3)
         for name in ("v9", "pure"):
             first = by[(name, frames[0]["file"])]
             self.assertEqual(classify(first, None if name == "v9" else 0.0), "correct", name)

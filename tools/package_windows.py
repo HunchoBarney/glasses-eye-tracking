@@ -14,6 +14,8 @@ from pathlib import Path, PurePath
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import sdk_path
+
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = ROOT / "tools/portable"
 
@@ -145,7 +147,6 @@ def copy_app(folder: Path) -> None:
 
 
 def make_icon(build: Path) -> None:
-    sys.path.insert(0, str(ROOT / "bindings/python"))
     from eyetrack_sdk.shell.widgets import app_image
 
     if not app_image().save(str(build / "eye.ico")):

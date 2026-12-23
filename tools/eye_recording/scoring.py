@@ -1,26 +1,21 @@
 """Score the pupil detectors against hand-made labels."""
 from __future__ import annotations
 
-import math
-import statistics
-import sys
-import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
 
-from eyetrack_sdk import PixelFormat, Sdk
+from bench import bgr, measure, median_and_p95, summarize, table
 from eyetrack_sdk.experimental import ExperimentalApi
 from eyetrack_sdk.pupil_detector import NativeDetector, PupilDetector
 from eyetrack_sdk.pure_detector import PureDetector
 from labeller import LabelStore
 from storage import load_manifest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pupil_bench"))
-
-from bench import summarize, table
+if TYPE_CHECKING:
+    from eyetrack_sdk import Sdk
 
 
 def _load_image(path: Path) -> np.ndarray:
@@ -35,23 +30,15 @@ def _load_image(path: Path) -> np.ndarray:
 def _measure(name: str, detector: PupilDetector, gray: np.ndarray, entry: dict[str, Any],
              label: dict[str, Any]) -> dict[str, Any]:
     height, width = gray.shape
-    data = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR).tobytes()
-    start = time.perf_counter()
-    feature = detector.detect(data, width, height, width * 3, PixelFormat.BGR24)
-    elapsed_ms = (time.perf_counter() - start) * 1000
     ellipse = label.get("ellipse")
-    error = (math.hypot(feature.x - ellipse["cx"], feature.y - ellipse["cy"])
-             if feature.valid and ellipse else None)
     return dict(family="labelled", case=entry["role"], frame=entry["file"], detector=name,
-                present=label["status"] == "ellipse", visible=1.0,
-                radius=ellipse["semi_major"] if ellipse else 0.0, valid=bool(feature.valid),
-                confidence=feature.quality if feature.valid else 0.0, error=error, ms=elapsed_ms)
+                present=label["status"] == "ellipse", visible=1.0, radius=ellipse["semi_major"] if ellipse else 0.0,
+                **measure(detector, bgr(gray), width, height, (ellipse["cx"], ellipse["cy"]) if ellipse else None))
 
 
 def _latency(name: str, records: list[dict[str, Any]]) -> str:
-    times = sorted(record["ms"] for record in records if record["detector"] == name)
-    p95 = times[int(0.95 * (len(times) - 1))]
-    return f"{name}: median {statistics.median(times):.2f} ms, p95 {p95:.2f} ms per frame"
+    median, p95 = median_and_p95(record["ms"] for record in records if record["detector"] == name)
+    return f"{name}: median {median:.2f} ms, p95 {p95:.2f} ms per frame"
 
 
 def bench(folder: str | Path, sdk: Sdk, pure_threshold: float | None = None) -> tuple[str, list[dict[str, Any]]]:

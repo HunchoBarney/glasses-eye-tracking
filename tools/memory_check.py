@@ -26,6 +26,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NoReturn
 
+import sdk_path
+
 # The app is imported inside functions, so that the first line of the report is Python alone.
 if TYPE_CHECKING:
     import numpy as np
@@ -337,7 +339,6 @@ def run(data: Path, first_run: bool, options: argparse.Namespace) -> None:
     os.chdir(data.parent)  # Qt reads screen.json from here; it cannot take a path with a colon.
     os.environ.update(APPDATA=str(data.parent), LOCALAPPDATA=str(data.parent),
                       QT_QPA_PLATFORM="offscreen:configfile=screen.json")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings/python"))
     meter = Meter()
     meter.report("interpreter")
     app = SimulatedApp(data, meter, first_run=first_run)
