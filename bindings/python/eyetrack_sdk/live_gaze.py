@@ -123,7 +123,7 @@ class LiveGaze:
         self.eyes, self.eyes_ns = {}, now.value_ns
         self.unfiltered_point = None
         if self.motion is not None:
-            self.motion.fresh = False
+            self.motion.sample_pose = None
         if maps is None:
             return InvalidReason.NO_CALIBRATION
         eyes = pair if pair is not None and len(pair) == 2 and clock_usable(now, self.source_kind) else ()

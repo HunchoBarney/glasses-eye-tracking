@@ -139,10 +139,48 @@ class ScenePoses:
         return (before[1] * until + after[1] * since) / (since + until)
 
 
+class DotCheck:
+    """The wearer looks at a few dots, one after another, to show that the saved fit still holds.
+    HeadMotion has one while it checks the screen, and none once it follows it."""
+
+    DOTS = ((.25, .32), (.75, .32), (.5, .75), (.5, .5))  # Three spread dots, then the centre.
+
+    def __init__(self, *, only_centre: bool = False) -> None:
+        self.only_centre = only_centre  # The screen was checked before, so its centre is enough.
+        self.step = len(self.DOTS) - 1 if only_centre else 0
+        self.presented: int | None = None  # When the wearer was first shown this dot.
+        self.hold: list[int] = []  # When both eyes were on it, without a break.
+
+    @property
+    def target(self) -> Point:
+        return self.DOTS[self.step]
+
+    @property
+    def passed(self) -> bool:
+        return self.step == len(self.DOTS)
+
+    def look(self, points: Sequence[Point], sample_ns: int) -> str | None:
+        """Take in where both eyes look. They must rest on the dot for a moment before the next one comes.
+        Gives what to tell the wearer, or None while they may still be finding the dot."""
+        if self.presented is None or sample_ns < self.presented + SETTLE_NS:
+            return None
+        if any(math.dist(point, self.target) > TARGET_RADIUS for point in points):
+            self.hold.clear()
+            return "Look at the dot from your usual seat. Check the glasses fit if it won't lock."
+        if self.hold and sample_ns - self.hold[-1] > MAX_HOLD_GAP_NS:
+            self.hold.clear()
+        if not self.hold or sample_ns > self.hold[-1]:
+            self.hold.append(sample_ns)
+        if len(self.hold) >= HOLD_SAMPLES and sample_ns - self.hold[0] >= HOLD_NS:
+            self.step, self.presented, self.hold = self.step + 1, None, []
+        return "Hold still and look at the dot."
+
+
 class ScreenCheck(NamedTuple):
     """What the wearer sees while the screen is checked."""
     step: int
-    """The position of its dot in CHECKS."""
+    """The position of its dot in DotCheck.DOTS."""
+    steps: int
     target: Point
     problem: str
     tags: tuple[bytes, ...] | None
@@ -152,8 +190,6 @@ class ScreenCheck(NamedTuple):
 
 class HeadMotion:
     """One preview session. Its worker thread owns the images; everything else is shared under runtime.lock."""
-
-    CHECKS = ((.25, .32), (.75, .32), (.5, .75), (.5, .5))  # Three spread targets, then the centre.
 
     def __init__(self, displays: Sequence[Display], offset: Point, saved: list[Any] | None = None) -> None:
         self.displays = tuple(displays)
@@ -169,16 +205,10 @@ class HeadMotion:
 
         self.poses = ScenePoses()
         self.reference: Quad | None = None  # The display as it was when the saved fit held.
+        self.check: DotCheck | None = DotCheck()  # None once the wearer has passed it.
         self.silent = False  # The scene camera is sending no images, which outranks any other problem.
-        self.fresh = False  # The last eye pair was corrected.
-        self.sample_pose: Timestamp | None = None  # The oldest input behind that correction.
+        self.sample_pose: Timestamp | None = None  # The oldest input behind the last eye pair, if it was corrected.
         self.pending_pair: tuple[int, tuple[Timestamp, ...]] | None = None
-
-        self.registering = True
-        self.index = 0
-        self.only_centre = False  # The screen was checked before, so its centre is enough.
-        self.presented: int | None = None  # When the alignment screen first showed this target.
-        self.hold: list[int] = []
 
     @property
     def problem(self) -> str:
@@ -189,8 +219,14 @@ class HeadMotion:
         self._problem = problem
 
     @property
-    def target(self) -> Point:
-        return self.CHECKS[self.index]
+    def registering(self) -> bool:
+        """The screen is still being checked."""
+        return self.check is not None
+
+    @property
+    def fresh(self) -> bool:
+        """The last eye pair was corrected."""
+        return self.sample_pose is not None
 
     def start(self, runtime: SharedTracking, config: CameraConfig) -> None:
         self.thread = threading.Thread(target=self._run, args=(runtime, config),
@@ -221,8 +257,7 @@ class HeadMotion:
 
     def _fail(self, error: str) -> None:
         self.error = self.error or error
-        self.fresh = False
-        self.poses.clear()
+        self._lose_screen()
         self.stop.set()
 
     def _follow_screen(self, runtime: SharedTracking, config: CameraConfig) -> None:
@@ -298,32 +333,36 @@ class HeadMotion:
         with runtime.lock:
             if runtime.session.motion is not self or self.ready(runtime.capture_api.now()):
                 return
-            self.fresh = False
+            self.sample_pose = None
             runtime.dot.clear()
             if silent and not self.silent:
                 self.silent = True
                 log.warning("The scene camera is sending no images")
 
     def _load_reference(self) -> None:
-        """Start from the saved reference if it is one, so only the centre target is left to check."""
+        """Start from the saved reference if it is one, so only the centre dot is left to check."""
         from .screen_pose import saved_quad
         self.reference = saved_quad(self.saved)
         if self.reference is not None:
-            self.index, self.only_centre = len(self.CHECKS) - 1, True
+            self.check = DotCheck(only_centre=True)
 
     # Everything below runs under runtime.lock.
+
+    def _lose_screen(self) -> None:
+        """Forget where the screen was, and everything that rests on it."""
+        self.poses.clear()
+        self.sample_pose = self.pending_pair = None
+        if self.check is not None:
+            self.check.hold.clear()
 
     def observe(self, quad: Quad | None, stamp: Timestamp, now: Timestamp, problem: str = "") -> None:
         """Take in one scene image's answer. A miss forgets the poses before it."""
         if quad is None or not self.poses.accepts(stamp, now):
-            self.poses.clear()
-            self.pending_pair = None
-            self.fresh = False
-            self.hold.clear()
+            self._lose_screen()
             self.problem = problem or "Waiting for a new front camera image."
             return
         self.poses.add(stamp, quad)
-        if self.registering and self.reference is None:
+        if self.reference is None:
             self.reference = quad
             self.problem = "Hold still and look at the dot."
 
@@ -356,8 +395,7 @@ class HeadMotion:
             return None
 
     def _correct(self, predictions: dict[int, Look], now: Timestamp) -> dict[int, Look] | None:
-        self.fresh = False
-        self.pending_pair = None
+        self.sample_pose = self.pending_pair = None
         if self.reference is None or not self.ready(now):
             return None
         if len(predictions) != 2:
@@ -371,11 +409,10 @@ class HeadMotion:
         if max(times) - min(times) > MAX_PAIR_GAP_NS or math.dist(*points) > MAX_DISAGREEMENT:
             self.problem = "Eyes disagree. Check the glasses and camera arms."
             return None
-        if self.registering:
-            self._check_target(points, min(times))
+        if self.check is not None:
+            self._look_at_dot(self.check, points, min(times))
             return None
         self.sample_pose = oldest_pose
-        self.fresh = True
         self.problem = ""
         corrected: dict[int, Look] = {}
         for point, (eye, (_, stamp, quality)) in zip(points, predictions.items()):
@@ -423,10 +460,21 @@ class HeadMotion:
             return None
         return local
 
-    # Alignment.
+    # The check of the screen.
 
-    def screen_check(self) -> ScreenCheck:
-        return ScreenCheck(self.index, self.target, self.problem, self.tags, self.only_centre)
+    def _look_at_dot(self, check: DotCheck, points: Sequence[Point], sample_ns: int) -> None:
+        if said := check.look(points, sample_ns):
+            self.problem = said
+        if check.passed:
+            self.check = None
+            self._lose_screen()
+
+    def screen_check(self) -> ScreenCheck | None:
+        """None once it has passed."""
+        check = self.check
+        if check is None:
+            return None
+        return ScreenCheck(check.step, len(check.DOTS), check.target, self.problem, self.tags, check.only_centre)
 
     def give_up(self) -> str:
         """The check took too long, or has failed already. Gives the reason."""
@@ -435,36 +483,10 @@ class HeadMotion:
         return self.error
 
     def realign(self) -> None:
-        self.registering = self.only_centre = True
-        self.pending_pair = None
-        self.presented = None
-        self.hold.clear()
-        self.poses.clear()
-        self.fresh = False
+        """Check the screen again. It was checked before, so one dot is enough."""
+        self.check = DotCheck(only_centre=True)
+        self._lose_screen()
         self.problem = "Look at the dot to verify screen lock."
-
-    def _check_target(self, points: Sequence[Point], sample_ns: int) -> None:
-        """Both eyes must rest on the target for a moment. After the last target, following begins."""
-        if self.presented is None or sample_ns < self.presented + SETTLE_NS:
-            return
-        if any(math.dist(point, self.target) > TARGET_RADIUS for point in points):
-            self.problem = "Look at the dot from your usual seat. Check the glasses fit if it won't lock."
-            self.hold.clear()
-            return
-        if self.hold and sample_ns - self.hold[-1] > MAX_HOLD_GAP_NS:
-            self.hold.clear()
-        self.problem = "Hold still and look at the dot."
-        if not self.hold or sample_ns > self.hold[-1]:
-            self.hold.append(sample_ns)
-        if len(self.hold) < HOLD_SAMPLES or sample_ns - self.hold[0] < HOLD_NS:
-            return
-        self.hold.clear()
-        self.presented = None
-        if self.index + 1 < len(self.CHECKS):
-            self.index += 1
-        else:
-            self.registering = False
-            self.poses.clear()
 
 
 def _inside(point: Point) -> bool:

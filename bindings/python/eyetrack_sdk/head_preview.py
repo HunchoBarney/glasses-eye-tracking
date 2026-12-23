@@ -92,8 +92,8 @@ class HeadPreview:
             raise RuntimeError("The head-movement preview is not running")
         return runtime, motion
 
-    def screen_check(self) -> ScreenCheck:
-        """What the wearer should see now."""
+    def screen_check(self) -> ScreenCheck | None:
+        """What the wearer should see now. None once the check has passed."""
         runtime, motion = self._checked()
         with runtime.lock:
             return motion.screen_check()
@@ -102,8 +102,9 @@ class HeadPreview:
         """This check is on the screen now. Looking at its dot counts only from here."""
         runtime, motion = self._checked()
         with runtime.lock:
-            if check.tags and check.step == motion.index and motion.presented is None:
-                motion.presented = runtime.capture_api.now().value_ns
+            running = motion.check
+            if check.tags and running and check.step == running.step and running.presented is None:
+                running.presented = runtime.capture_api.now().value_ns
 
     def give_up(self) -> str:
         """End a check that failed or took too long, and keep gaze on hold. Gives the reason."""
