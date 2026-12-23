@@ -202,6 +202,19 @@ class RecheckTests(rig.ControllerTest):
         self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
 
+    def test_the_dot_of_a_doubted_fit_stays_after_a_pupil_was_picked_again(self):
+        self.main_screen_fit()
+        for picked in (False, True):
+            if picked:
+                self.pick_pupil()
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+            self.assertTrue(self.controller.fit.suspect)
+            self.assertTrue(self.state()["output"]["visible"], "the glasses are worn")
+            self.assertEqual(self.dot()["state"], "uncertain")
+            self.assert_no_gaze_action()
+
+
 class SavingDoubtTests(rig.ControllerTest):
     """Doubt about a saved fit must reach its file, even when the file is busy."""
 

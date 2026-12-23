@@ -227,7 +227,6 @@ class AppController:
         self.cameras.eye_views.select_pupil(role, sequence=sequence, generation=generation, x=x, y=y)
         self.output.forget_gaze()
         if not self.fit.usable:
-            self.fit.surface = None
             self.output.hide()
 
     # The wearer's actions on the screen fit.

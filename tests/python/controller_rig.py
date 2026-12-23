@@ -87,6 +87,12 @@ class ControllerTest(unittest.TestCase):
         self.runtime.dot.submit(session.estimate(pair, now))
         self.controller.tick()
 
+    def pick_pupil(self):
+        """The wearer points at the pupil in one picture."""
+        views = Mock(select_pupil=lambda role, **_: self.runtime.set_region(role, 200, 200, 640, 480))
+        with patch.object(self.controller.cameras, "eye_views", views):
+            self.controller.select_pupil("right_eye", sequence=1, generation=1, x=200, y=200)
+
     # The steps of a screen fit.
 
     def start_fit(self, scope="all", **options):
