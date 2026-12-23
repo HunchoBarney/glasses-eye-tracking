@@ -18,7 +18,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 - Never save a camera image or video without the owner's consent for that one session. Past consent does not carry over.
 - The only approved recorder is `tools/eye_recording`. Recordings stay on this PC, outside every repository and synced folder, and are deleted after use.
 - Never commit camera IDs, wearer files, recordings or secrets. `.local/` and `.build/` are ignored for this reason.
-- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `capture_check.py` and `eye_recording record` in `tools/` do open real ones.
+- Do not open real cameras unless the task says so. Tests and benches use simulated glasses. `accuracy_test.py`, `capture_check.py` and `eye_recording record` in `tools/` do open real ones.
 
 **Calibration**
 
@@ -53,7 +53,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 | `bindings/python/eyetrack_sdk/` | Python: tracking, calibration, saved fits, dot motion. No Qt here |
 | `bindings/python/eyetrack_sdk/shell/` | The tray app's windows and drawing |
 | `tests/` | C++ and Python tests |
-| `tools/` | Build check, packaging, camera diagnostics and benches |
+| `tools/` | Build check, packaging, accuracy test, camera diagnostics and benches |
 
 The wearer's data is in `%APPDATA%\EyeTrack`: `settings.json`, the camera profile `cameras.json`, and one file per person in `wearers\`. Errors go to `errors.log`, and the older ones to `errors.log.1`. All of these hold numbers and text only. Never log images, gaze points or a wearer's name. If there is no `cameras.json`, a source checkout falls back to `.local/cameras.windows.json`. Old files must keep loading.
 
@@ -125,4 +125,4 @@ $env:EYETRACK_LIBRARY = "$PWD\.build\windows-msvc\Release\eyetrack_sdk.dll"
 - Report simulation, real cameras, worn glasses and the installed app separately.
 - Passing tests, smooth motion and frame rate are not gaze accuracy. Accuracy on a real wearer has not been established.
 - Mac code builds and passes its tests in CI. No Mac camera has been tried, and the tray app is for Windows.
-- Report screen error in pixels. Do not claim degrees, research grade, or equality with another tracker without measuring it.
+- Report screen error in pixels. Give degrees only from `tools/accuracy_test.py`, which knows the screen's size and distance. Do not claim research grade or equality with another tracker without measuring it.

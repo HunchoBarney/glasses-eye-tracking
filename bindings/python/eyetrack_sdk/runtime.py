@@ -28,7 +28,7 @@ from .tracking import CalibrationSession
 if TYPE_CHECKING:
     from .app_state import StreamRow
     from .camera_profile import CameraConfig
-    from .feature_log import FeatureRecorder
+    from .feature_log import PupilLog
     from .tracking import Targets
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ class _EyeWatch:
 class TrackingRuntime(SharedTracking):
     def __init__(self, sdk: Sdk, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
                  assignment_confirmed: bool = True, connection_check: Callable[[], bool] | None = None,
-                 camera_connections: dict[str, str | None] | None = None, feature_log: FeatureRecorder | None = None,
+                 camera_connections: dict[str, str | None] | None = None, feature_log: PupilLog | None = None,
                  detector: str = DEFAULT_DETECTOR, refresh_cameras: Callable[[], None] | None = None):
         if eye_mode not in EYE_MODES:
             raise ValueError("Unknown eye mode; choose detail or fast")

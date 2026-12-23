@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .camera_profile import EYE_ROLES
 from .live_gaze import EyeObservation
@@ -63,6 +63,18 @@ def _check_metadata(value: object, path: str = "metadata") -> None:
             _check_metadata(item, path)
         return
     raise ValueError(f"{path} may hold only numbers, text, lists and dictionaries, never image data")
+
+
+class PupilLog(Protocol):
+    """Is told by a runtime about every eye picture. Its camera threads call it, so it must be quick and never raise."""
+
+    def set_stream(self, role: str, *, width: int, height: int, orientation: Orientation,
+                   camera_role: str | None = None) -> None: ...
+
+    def record(self, role: str, *, sequence: int, timestamp: Timestamp, source_kind: SourceKind, detector: str,
+               feature: EyeFeature, confidence: float, state: str, reason: str | None = None) -> bool: ...
+
+    def close(self) -> None: ...
 
 
 class FeatureRecorder:
