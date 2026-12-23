@@ -110,6 +110,23 @@ class LiveGazeTests(SessionTest):
                 x = self.look(right=(ms, 0.52)).x
                 self.assertEqual(round(x, 6) == 0.52, restarts)
 
+    def test_a_step_is_smoothed_up_to_a_twentieth_of_the_screen(self):
+        self.live_session()
+        for step, shown in ((0.01, 0.002520), (0.049, 0.022396), (0.051, 0.051)):
+            with self.subTest(step=step):
+                self.session.gaze.set_motion(None)
+                self.look(right=(0, 0.5))
+                self.assertAlmostEqual(self.look(right=(33, 0.5 + step)).x - 0.5, shown, places=5)
+
+    def test_eyes_that_disagree_for_a_quarter_of_a_second_end_the_trust_in_the_fit(self):
+        for last_ms, distrusted in ((249, False), (250, True)):
+            with self.subTest(last_ms=last_ms):
+                self.live_session()
+                for ms in (0, 80, 160, 240, last_ms):
+                    self.look(right=(ms, 0.5), left=(ms, 0.7))
+                self.assertEqual(self.session.gaze.disagreeing, distrusted)
+                self.session.reset()
+
     def test_live_dot_filters_fixation_jitter_but_follows_a_saccade(self):
         self.live_session()
         rng = random.Random(3)
@@ -143,6 +160,9 @@ class LiveGazeTests(SessionTest):
     def test_stale_skewed_wrong_source_and_bad_quality_pairs_fail(self):
         pair = self.pair(self.clock.ns, (0.5, 0.5))
         self.assertTrue(self.session.usable(pair, self.clock.now()))
+        for quality, usable in ((0.15, True), (0.149, False)):
+            weak = replace(pair[1], quality=quality)
+            self.assertEqual(self.session.usable((pair[0], weak), self.clock.now()), usable)
         self.assertFalse(self.session.usable(pair, replace(self.clock.now(), valid=False)))
         self.assertFalse(self.session.usable(pair, replace(self.clock.now(), clock_id=0)))
         self.assertFalse(self.session.usable(pair, self.clock.at(self.clock.ns + 100 * MS + 1)))

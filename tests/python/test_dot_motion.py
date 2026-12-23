@@ -117,6 +117,16 @@ class DotMotionTests(unittest.TestCase):
             self.observe(ms * MS, 0)
         self.assertLess(self.dot.render((ms + 450) * MS).halo_px, 40)
 
+    def test_a_lost_dot_widens_evenly_over_two_seconds(self):
+        self.observe(0, 0)
+        self.dot.render(400 * MS)
+        self.assertAlmostEqual(self.dot.render(1400 * MS).halo_px, (32 + 160) / 2)
+
+    def test_after_a_blink_the_dot_is_halfway_back_after_50_ms(self):
+        self.observe(0, 0)
+        self.observe(200 * MS, 30)
+        self.assertAlmostEqual((self.dot.render(250 * MS).point[0] - .5) * 2560, 15)
+
     def test_a_dot_far_behind_the_gaze_is_never_a_pointer_target(self):
         for ms in range(0, 1000, 33):
             self.observe(ms * MS, 0)

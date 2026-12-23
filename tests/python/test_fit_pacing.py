@@ -4,7 +4,7 @@ from dataclasses import replace
 from clocks import MS
 from session_rig import SessionTest
 
-from eyetrack_sdk.fit_dots import Paused, Showing
+from eyetrack_sdk.fit_dots import FitDots, Paused, Showing
 from eyetrack_sdk.hold import Hold
 from eyetrack_sdk.samples import ClockDomain, SourceKind
 from eyetrack_sdk.tracking import QUICK_VALIDATION_TARGETS, CalibrationSession
@@ -429,11 +429,29 @@ class CalibrationPacingTests(SessionTest):
         self.assertEqual(self.session.phase.rows[0][1], (0.5, 0.5))
         self.assertEqual(self.session.dots.samples, 0)
         self.session.present_target(self.session.dots.token, self.clock.ns)
-        self.feed(self.clock.ns + self.session.dots.SETTLE_NS, target)
+        shown_ns = self.clock.ns
+        self.feed(shown_ns + self.session.dots.SETTLE_NS, target)
         self.assertNotIsInstance(self.session.dots.step, Hold)
-        self.feed(self.session.dots.step.collect_at, target)
+        self.feed(shown_ns + 2_000 * MS - 1, target)
+        self.assertNotIsInstance(self.session.dots.step, Hold, "a wearer who came late gets 0.8 s more")
+        self.feed(shown_ns + 2_000 * MS, target)
         self.assertEqual(self.session.dots.samples, 1)
         self.assert_no_gaze()
+
+    def test_a_dot_waits_three_seconds_for_both_pupils_and_then_pauses(self):
+        self.start()
+        shown_ns, _, _ = self.present()
+        for ms, phase in ((1_200, "waiting"), (4_199, "waiting"), (4_200, "paused")):
+            self.tick(shown_ns + ms * MS)
+            self.assertEqual(self.session.collection(self.clock.ns)["phase"], phase)
+
+    def test_a_hold_may_scatter_as_much_as_this_wearer_usually_does(self):
+        for usual, allowed in ((0.001, 0.012), (0.006, 0.015), (0.01, 0.02)):
+            for spread, steady in ((allowed - 0.0001, True), (allowed + 0.0001, False)):
+                with self.subTest(usual=usual, spread=spread):
+                    dots = FitDots(1, ((0.5, 0.5),), (), wait_for_paint=True)
+                    dots.spreads = [usual, usual]
+                    self.assertEqual(dots._steady(spread), steady)
 
     def test_last_training_point_is_confirmed_before_a_distinct_check_boundary(self):
         self.start()
