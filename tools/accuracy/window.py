@@ -1,6 +1,7 @@
 """The accuracy test's own window: asks how the wearer sits, runs the dots and shows the result."""
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,11 +35,14 @@ from .screen_size import monitor_size
 if TYPE_CHECKING:
     from PySide6.QtGui import QCloseEvent
 
+    from eyetrack_sdk.desktop import Display
     from eyetrack_sdk.sim import SimWorld
 
 RUNS_SHOWN = 8
 RUNNING = "EyeTrack is running and uses the cameras. Right-click its eye near the clock, choose Quit and start again."
 STOPPED = "Stopped. Nothing was saved."
+SCREENS_CHANGED = "The screens changed. Check the size of the main screen and press Start again."
+SCREENS_CHANGED_MIDWAY = f"Nothing was saved. {SCREENS_CHANGED}"
 MEANINGS = ("Usually: half of the time the gaze was closer to the dot than this. 95% within: for 1 moment in 20 it was "
             "further away. Steady offset: from the dot to the middle of your gaze. Shake: how much the gaze moved "
             "around that middle. The dot on the screen also counts while EyeTrack holds it, for example in a blink.")
@@ -69,6 +73,7 @@ def table(rows: Sequence[Sequence[str]], *, titles: bool = True) -> Card:
 
 class AccuracyWindow(QWidget):
     TICK_MS = 16
+    SCREENS_S = 1  # How often a run looks whether the screens are still the same.
 
     def __init__(self, results: Path, *, data: Path | None = None, world: SimWorld | None = None) -> None:
         super().__init__(None, Qt.WindowType.Window)
@@ -82,8 +87,7 @@ class AccuracyWindow(QWidget):
         self.timer.timeout.connect(self.tick)
         self.displays = connected_displays() or ()
         self.main = next((display for display in self.displays if display.primary), self.displays[0])
-        known = monitor_size(self.main)
-        self.known_size = tuple(f"{mm / 10:g}" for mm in known) if known else None
+        self.known_size = self._size_of(self.main)
         runs = load_runs(results, simulated=world is not None)
         self.distance = QLineEdit(f"{runs[-1]['distance_mm'] / 10:g}" if runs else "")
         self.width_cm, self.height_cm = (QLineEdit(text) for text in self.known_size or ("", ""))
@@ -118,8 +122,7 @@ class AccuracyWindow(QWidget):
         self.resize(min(1000, area.width() - 32), min(900, area.height() - 60))
 
     def _build_form(self, *, measured_before: bool) -> QWidget:
-        size = ("From your monitor. Change it if it is wrong." if self.known_size else
-                "Windows does not know it. Measure the picture itself, without the frame.")
+        size = "Filled in when your monitor tells it. If empty or wrong, measure the picture itself, without the frame."
         distance = "From one eye straight to the middle of the screen, in centimetres."
         if measured_before:
             distance += " This is from last time. Measure again if you sit differently."
@@ -133,9 +136,37 @@ class AccuracyWindow(QWidget):
             "until it moves on. Your gaze dot stays hidden. Esc stops.", ()))
         return card
 
+    # The screens.
+
+    @staticmethod
+    def _size_of(display: Display) -> tuple[str, str] | None:
+        """In centimetres, as the form shows it."""
+        size = monitor_size(display)
+        return (f"{size[0] / 10:g}", f"{size[1] / 10:g}") if size else None
+
+    def _screens_changed(self) -> bool:
+        """Look again. The form then shows the size of what is the main screen now."""
+        found = connected_displays()
+        if not found:
+            return False  # Windows can fail to say for a moment.
+        main = next((display for display in found if display.primary), found[0])
+        size = self._size_of(main)
+        other_monitor = size not in (None, self.known_size)
+        if found == self.displays and not other_monitor:
+            return False
+        if main != self.main or other_monitor:
+            self.known_size = size
+            for field, text in zip((self.width_cm, self.height_cm), size or ("", "")):
+                field.setText(text)
+        self.displays, self.main = found, main
+        return True
+
     # A run.
 
     def _start(self) -> None:
+        if self._screens_changed():
+            self.message.setText(SCREENS_CHANGED)
+            return
         distance, width, height = (number(field.text(), limits) for field, limits in (
             (self.distance, DISTANCES), (self.width_cm, SIZES), (self.height_cm, SIZES)))
         if distance is None or width is None or height is None:
@@ -157,6 +188,7 @@ class AccuracyWindow(QWidget):
         self.run = AccuracyRun(setup, self.displays, ReferencePresenter(Idle(), self.stage))
         self.message.setText("Looking for your eyes. Put the glasses on and look at the screen.")
         self.start.setEnabled(False)
+        self._next_screens = time.monotonic() + self.SCREENS_S
         self.timer.start(self.TICK_MS)
 
     def _claim_cameras(self) -> None:
@@ -173,6 +205,11 @@ class AccuracyWindow(QWidget):
         if run is None:
             return
         run.tick()
+        if run.state == "done" or time.monotonic() >= self._next_screens:
+            self._next_screens = time.monotonic() + self.SCREENS_S
+            if self._screens_changed():
+                self._stop(SCREENS_CHANGED_MIDWAY)
+                return
         if run.state == "failed":
             self._stop(run.problem)
         elif run.state == "done":

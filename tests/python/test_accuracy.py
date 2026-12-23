@@ -4,6 +4,7 @@ import math
 import random
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -432,6 +433,51 @@ class SimulatedWearerTests(app_rig.SavedWearerTest):
         self.assertFalse(self.results.exists())
         self.assertIn("Nothing was saved", self.window.message.text())
         self.assertTrue(self.window.start.isEnabled())
+
+    def change_screens(self, *, size=None, **changes):
+        """From now on Windows reports another main screen, and its monitor this size."""
+        from accuracy import window
+        for name, value in (("connected_displays", (replace(self.window.main, **changes),)), ("monitor_size", size)):
+            change = patch.object(window, name, return_value=value)
+            change.start()
+            self.addCleanup(change.stop)
+
+    def test_screens_that_changed_before_the_start_are_read_again(self):
+        for case, change, size in (("another resolution", {"width": 1024}, ("", "")),
+                                   ("another monitor", {"size": (531, 298)}, ("53.1", "29.8"))):
+            with self.subTest(case):
+                self.fill_in()
+                self.change_screens(**change)
+                self.window.start.click()
+                self.assertIsNone(self.window.run)
+                self.assertIn("The screens changed", self.window.message.text())
+                self.assertEqual((self.window.width_cm.text(), self.window.height_cm.text()), size)
+        self.window.start.click()
+        self.assertIsNotNone(self.window.run, "the second time nothing has changed")
+        self.assertEqual(self.window.run.main, self.window.main)
+
+    def test_screens_that_change_during_the_dots_end_the_run_and_save_nothing(self):
+        self.fill_in()
+        self.window.start.click()
+        self.wait_for(lambda: self.window.stage.active, 10)
+        self.wait(5)
+        self.assertIsNotNone(self.window.run)
+        self.change_screens(width=1024)
+        self.wait(1.1)
+        self.assertIsNone(self.window.run)
+        self.assertFalse(self.window.stage.active)
+        self.assertIn("Nothing was saved", self.window.message.text())
+        self.assertFalse(self.results.exists())
+
+    def test_screens_that_change_in_the_last_moment_save_nothing(self):
+        self.fill_in()
+        self.window.start.click()
+        self.wait_for(lambda: self.window.stage.active, 10)
+        self.change_screens(width=1024)
+        self.window.run.state = "done"
+        self.wait(.02)
+        self.assertIsNone(self.window.run)
+        self.assertFalse(self.results.exists())
 
     def test_nothing_starts_before_every_question_is_answered(self):
         for text in "", "abc", "6200", "nan":
