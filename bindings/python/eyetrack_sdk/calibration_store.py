@@ -323,12 +323,12 @@ class CalibrationStore:
         self._commit(document)
 
     def metadata(self, *, required: bool = False) -> dict[str, Any]:
-        """Name and timestamps kept beside the mapping (numbers and text only)."""
+        """Name and date of creation kept beside the mapping (numbers and text only)."""
         document = self._document(required=required)
-        return {key: document.get(key) for key in ("name", "created", "used", "eyes")}
+        return {key: document.get(key) for key in ("name", "created", "eyes")}
 
     def update_metadata(self, **fields: object) -> None:
-        allowed = {"name", "created", "used", "eyes"}
+        allowed = {"name", "created", "eyes"}
         if set(fields) - allowed:
             raise ValueError("Unknown wearer field")
         document = self._document(writing=True)

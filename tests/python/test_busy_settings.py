@@ -208,6 +208,30 @@ class BusySettingsTests(rig.SavedWearerTest):
         self.assertEqual(window.flow.step, "match")
         self.assertEqual({wearer.name for wearer in shell.wearers.saved.list()}, {self.wearer.name, "Sam"})
 
+    def test_nobody_is_selected_whose_file_cannot_be_saved(self):
+        shell = self.everyday_start()
+        other = shell.wearers.saved.create("Sam").store.path
+        good = other.read_text()
+
+        def refused(reason):
+            with self.subTest(reason), self.assertLogs("eyetrack_sdk", "WARNING"):
+                shell.wearers.use("sam")
+                self.assertEqual(shell.toast.title.text(), "Could not switch wearer")
+                self.assertEqual((shell.settings["wearer"], shell.wearers.name), (self.wearer.id, self.wearer.name))
+                self.wait_for(shell.can_point, 3)
+            shell.toast.title.clear()
+
+        with busy(other):
+            refused("busy")
+        newer = good.replace('"version": 1', '"version": 2')
+        for reason, text in ("damaged", "{broken"), ("from a newer version", newer):
+            other.write_text(text)
+            refused(reason)
+            self.assertEqual(other.read_text(), text)
+        other.write_text(good)
+        shell.wearers.use("sam")
+        self.assertEqual(shell.settings["wearer"], "sam")
+
     def test_a_damaged_file_is_not_mistaken_for_a_busy_one(self):
         self.saved["settings.json"].write_text("{broken")
         with self.assertLogs("eyetrack_sdk", "WARNING") as log:

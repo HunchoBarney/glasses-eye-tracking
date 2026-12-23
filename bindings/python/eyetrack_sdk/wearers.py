@@ -19,10 +19,6 @@ from .calibration_store import CalibrationStore, app_data_dir
 from .camera_settings import read_json, write_json
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
 def _slug(name: str) -> str:
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:40] or "wearer"
@@ -103,13 +99,8 @@ class WearerStore:
         while self.store(wearer_id).path.exists():
             wearer_id, number = f"{base}-{number}", number + 1
         store = CalibrationStore(folder, wearer=wearer_id)
-        store.update_metadata(name=name, created=_now(), used=_now())
+        store.update_metadata(name=name, created=datetime.now(UTC).isoformat(timespec="seconds"))
         return Wearer(store)
-
-    def touch(self, wearer_id: str) -> None:
-        wearer = self.get(wearer_id)
-        if wearer is not None:
-            wearer.store.update_metadata(used=_now())
 
     def clear_drafts(self) -> None:
         """Remove what is left of people who were being added when EyeTrack crashed. A draft in use, also by

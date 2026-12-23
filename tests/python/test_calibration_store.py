@@ -46,7 +46,7 @@ class CalibrationStoreTests(unittest.TestCase):
         previous = store.path.read_bytes()
         with patch("pathlib.Path.open", side_effect=PermissionError("busy")):
             with self.assertRaises(PermissionError):
-                store.update_metadata(used="today")
+                store.update_metadata(name="Sam")
         self.assertEqual(store.path.read_bytes(), previous)
 
     def test_legacy_fit_offset_and_scene_survive_other_fits_and_metadata_changes(self):
@@ -54,7 +54,8 @@ class CalibrationStoreTests(unittest.TestCase):
         wide = {"eyes": {"left_eye": ["a", 1], "right_eye": ["b", 2]}, "eye_mode": "detail"}
         fast = {**wide, "eye_mode": "fast"}
         key = {"fit": 1, "camera": "scene"}
-        original = {"version": 1, "name": "Sam", "wearer": "sam", "created": "then", "eyes": {"left": 3},
+        original = {"version": 1, "name": "Sam", "wearer": "sam", "created": "then", "used": "then",
+                    "eyes": {"left": 3},
                     "fingerprint": wide, "mapping": {"calibration_id": 1}, "offset": [0.02, -0.03],
                     "scene": {"key": key, "corners": [1, 2]}}
         store.path.write_text(json.dumps(original))
@@ -63,7 +64,7 @@ class CalibrationStoreTests(unittest.TestCase):
         self.assertEqual(store.path.read_bytes(), legacy)
         store.save(fast, {"calibration_id": 2})
         store.save_offset((0.11, 0.01))
-        store.update_metadata(used="now")
+        store.update_metadata(created="now")
         fresh = CalibrationStore(self.root, wearer="sam")
         self.assertEqual(fresh.select([wide]), (wide, original["mapping"], (0.02, -0.03), False))
         self.assertEqual(fresh.scene_reference(key), [1, 2])
@@ -73,7 +74,7 @@ class CalibrationStoreTests(unittest.TestCase):
         self.assertIsNone(store.scene_reference(key))
         self.assertEqual(fresh.offset(), (-0.01, 0.01))
         self.assertEqual(fresh.scene_reference(key), [2, 3])
-        self.assertEqual(fresh.metadata(), {"name": "Sam", "created": "then", "used": "now", "eyes": {"left": 3}})
+        self.assertEqual(fresh.metadata(), {"name": "Sam", "created": "now", "eyes": {"left": 3}})
         store.save(wide, {"calibration_id": 3})
         self.assertIsNone(store.scene_reference(key))
         with self.assertRaises(OSError):

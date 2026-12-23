@@ -101,7 +101,8 @@ class Wearers:
             self.draft = None
 
     def _select(self, wearer: Wearer) -> None:
-        self.saved.touch(wearer.id)
+        """Raises OSError when nothing can be saved for this person now, such as a new fit."""
+        wearer.store.update_metadata()
         self.shell.settings.set(wearer=wearer.id)
         self.name = wearer.name
 
