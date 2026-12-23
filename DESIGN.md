@@ -86,7 +86,7 @@ The dot must not vanish while the glasses are on, so it changes its look instead
 | The fit is doubtful | The ring is dashed and waits, with the widest halo, until the fit is checked. While the eyes still disagree, it follows them as a guess |
 | Looking past the screen | The dot waits at the nearest edge, fainter, with a small pointer outwards |
 | Camera problem, or the dot cannot be redrawn | A grey dashed ring at the last position |
-| Glasses off | The dot fades out, and returns when an eye is seen |
+| Glasses off | The dot fades out, and returns when an eye is seen. Eyes shut for more than 2 s can look the same |
 
 Smoothing keeps the dot still while the eye rests and lets it follow at once when the eye really moves. A big jump needs a second picture to confirm it, so one bad measurement does not throw the dot across the screen.
 
@@ -142,6 +142,8 @@ The engine is the part of the Python package without windows. Each part has one 
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
 | `ScreenFit` | Takes the wearer's fit through its states: looking for a saved one, none, in use, in doubt or following dots. Decides what goes to disk |
 | `CalibrationStore` | One wearer's file of fits. It keeps where the pupils were on each dot, and the formulas are worked out again from that |
+| `DotPresenter` | Where the gaze dot is and how it looks, from what each eye sees |
+| `DotMotion` | Lets the dot rest, follow the eyes or jump with them |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
 | `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |
 | `AppController` | Holds these parts for the windows, carries out the wearer's actions and publishes the state |
