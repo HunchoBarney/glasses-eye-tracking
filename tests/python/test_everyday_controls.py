@@ -130,6 +130,7 @@ class EverydayTests(rig.SavedWearerTest):
         draft = first.wearers.draft
         self.addCleanup(draft.close)
         self.start_app(start=False)
+        self.assertTrue(draft.wearer.store.path.is_file())
         draft.wearer.store.save({"eye_mode": "detail"}, {"calibration_id": 99})
         draft.commit(first.settings)
         self.assertEqual({wearer.name for wearer in first.wearers.saved.list()}, {"Sam", self.wearer.name})
