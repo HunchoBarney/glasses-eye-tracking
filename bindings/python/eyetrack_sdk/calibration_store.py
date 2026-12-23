@@ -178,9 +178,9 @@ class CalibrationStore:
         return next((fit for fit in self._fits(document) if fit["mapping"].get("calibration_id") == calibration_id
                      and same_setup(fit["fingerprint"], None, fingerprint, {})), None)
 
-    def load(self) -> tuple[Fingerprint, FitMapping] | None:
+    def load(self, *, required: bool = False) -> tuple[Fingerprint, FitMapping] | None:
         """The selected saved fit, or the most recent trusted fit before selection."""
-        fit = self._selected(self._document())
+        fit = self._selected(self._document(required=required))
         if (fit and fit.get("suspect", False) is False and isinstance(fit.get("fingerprint"), dict)
                 and isinstance(fit.get("mapping"), dict)):
             return fit["fingerprint"], fit["mapping"]
@@ -322,9 +322,9 @@ class CalibrationStore:
         fit["offset"] = [dx, dy]
         self._commit(document)
 
-    def metadata(self) -> dict[str, Any]:
+    def metadata(self, *, required: bool = False) -> dict[str, Any]:
         """Name and timestamps kept beside the mapping (numbers and text only)."""
-        document = self._document()
+        document = self._document(required=required)
         return {key: document.get(key) for key in ("name", "created", "used", "eyes")}
 
     def update_metadata(self, **fields: object) -> None:
