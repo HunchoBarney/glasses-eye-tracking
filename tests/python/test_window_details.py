@@ -60,6 +60,15 @@ class StartTests(rig.SavedWearerTest):
             shell = self.start_app(data_dir=None, start=False)
         self.assertEqual(shell.settings.path, self.data / "EyeTrack" / "settings.json")
 
+    def test_a_camera_list_that_windows_refused_once_is_no_longer_a_problem_when_it_works(self):
+        cameras = self.start_app(start=False).cameras
+        with patch.object(cameras, "sim", None), patch.object(cameras, "plugged_in", side_effect=[OSError("busy"), ()]):
+            for refused in (True, False):
+                self.assertIsNone(cameras.scan())
+                cameras._scan.exception()
+                self.assertEqual(cameras.scan(), ())
+                self.assertEqual(cameras.scan_problem is not None, refused)
+
     def test_choosing_the_camera_mode_in_use_does_not_restart_the_cameras(self):
         shell = self.everyday_start()
         with patch.object(shell.controller, "set_camera_mode") as restart:
@@ -120,6 +129,17 @@ class MatchTests(rig.NewWearerTest):
         self.window.next.click()
         self.wait_for(lambda: self.flow.match_phase == "waiting", 10)
         self.wait_for(lambda: not self.window.back.isHidden(), 1)
+        self.assertIs(self.window.note.window(), self.window, "the hint under the page is shown")
+
+
+class StoppedFitTests(rig.SavedWearerTest):
+    def test_a_new_fit_does_not_report_that_the_last_one_was_stopped(self):
+        shell = self.everyday_start()
+        for stop, stopped in ((shell.screen_fit.cancel, True), (shell.controller.cancel_screen_fit, False)):
+            shell.screen_fit.start("main")
+            self.assertEqual(shell.screen_fit.result()[0], "running")
+            stop()
+            self.assertEqual("Stopped." in shell.screen_fit.result()[1], stopped)
 
 
 class SetupTests(rig.SavedWearerTest):
