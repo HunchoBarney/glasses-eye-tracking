@@ -23,6 +23,13 @@ MOTION = {"steady": (0.5, 0.6), "balanced": (DotPresenter.DEAD_ZONE_DEG, DotPres
           "responsive": (0.15, 2.0)}
 
 
+def set_motion(presenter: DotPresenter, motion: str) -> None:
+    dead_zone, cutoff = MOTION[motion]
+    presenter.DEAD_ZONE_DEG = dead_zone
+    presenter.SMOOTHING = {**DotPresenter.SMOOTHING, "min_cutoff": cutoff}
+    presenter.reset()
+
+
 def start_command() -> str:
     executable = Path(sys.executable)
     windowless = executable.with_name("pythonw.exe")
@@ -72,11 +79,7 @@ class Preferences:
             overlay.hide()
 
     def apply_motion(self) -> None:
-        dead_zone, cutoff = MOTION[self.settings["motion"]]
-        presenter = self.shell.controller.output.presenter
-        presenter.DEAD_ZONE_DEG = dead_zone
-        presenter.SMOOTHING = {**DotPresenter.SMOOTHING, "min_cutoff": cutoff}
-        presenter.reset()
+        set_motion(self.shell.controller.output.presenter, self.settings["motion"])
 
     def apply_theme(self) -> None:
         shell = self.shell

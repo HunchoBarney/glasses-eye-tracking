@@ -166,9 +166,19 @@ The tray app is everything in `shell/`, plus the steps of setup and the words of
 | `ScreenFitRun`, `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
 | `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
 
+## The accuracy test
+
+`tools/accuracy_test.py` measures how far off the gaze is on the worn glasses. It opens the cameras, finds the saved fit and works out the dot with the app's own parts, so it measures what the app really exports and draws.
+
+- **Other dots.** None of its 16 dots makes or checks a fit. They have the rhythm of setup.
+- **No second try.** Setup shows a dot again when the eyes were lost. The test does not, because leaving out bad moments would flatter the result. Time without gaze is reported beside the error.
+- **The fit is only read.** Eyes that disagree would make the app doubt the fit and write that down. The test goes on, and says that the app would have stopped.
+- **No gaze dot.** The wearer would look at it instead of at the test dot. It is worked out but not shown.
+- **Degrees.** Each error is the angle between two lines from the eyes, which are taken to be straight in front of the middle of the screen. The screen's size comes from the monitor's own record. If that is missing or cannot be right, the wearer measures it.
+
 ## What is not proven
 
-- Accuracy on a real wearer has not been measured. Simulation shows how the software behaves, not how well it sees.
+- Accuracy on a real wearer has not been measured. Simulation shows how the software behaves, not how well it sees. `Accuracy test.bat` measures it: see below.
 - The time from an eye movement to the dot is unknown. Arrival time is measured; exposure time is not.
 - Camera capture has not been tried on a Mac, and the tray app is for Windows.
 

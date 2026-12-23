@@ -47,6 +47,16 @@ A visible dot does not prove that it is accurate. A dashed ring means EyeTrack c
 
 Normal tracking expects your head to stay still. To try small turns and nods, right-click the eye near the clock and choose **Head movement preview…**, then **Start preview**, and follow the dots. The front camera needs to see all four dark edges of your main monitor. The preview lasts until you turn it off or quit, and pointer actions are off while it runs.
 
+## How accurate is it for you?
+
+Set EyeTrack up first, quit it from the tray and double-click **Accuracy test.bat**. Wear the glasses and look at 16 dots for about a minute. The result says how far off the gaze was, in degrees and in pixels, and how often there was none.
+
+- **Distance:** sit as you did in setup, hold the start of a tape measure at the middle of the screen and pull it straight to the outer corner of one eye. Read it there. 1 cm wrong at 60 cm makes the degrees about 2% wrong; the pixels stay right.
+- **Kind of run:** test right after setup, after a while, after taking the glasses off and on, and with small head movements. The runs are listed side by side.
+- **What is counted:** no eye rests exactly on a dot, so even a perfect tracker would not show 0. Near the edges, trust the gaze more than the dot, which never leaves the screen.
+
+The test never changes your screen fit. It saves numbers only, in `%LOCALAPPDATA%\EyeTrack\accuracy`.
+
 ## If something goes wrong
 
 - **The library is not built, or does not match:** run the `verify.py` line again. Do not copy a DLL from another folder.

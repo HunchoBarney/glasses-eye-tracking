@@ -80,7 +80,7 @@ BUSY_RETRY_S = 0.05
 QUIET_WAIT_S = 1
 
 
-class _Idle:
+class Idle:
     """ReferencePresenter's after_idle on Qt: runs after the paint it follows."""
 
     def after_idle(self, function: Callable[[], None]) -> None:
@@ -154,7 +154,7 @@ class TrayApp(QObject):
                                simulate=simulate, detector=detector, record_features=record_features)
         self.screen_fit = ScreenFitRun(self)
         self.controller = AppController(lambda: self.cameras.open_session(self.camera_settings),
-                                        reference=ReferencePresenter(_Idle(), self.stage), dot_marker=self.overlay)
+                                        reference=ReferencePresenter(Idle(), self.stage), dot_marker=self.overlay)
         self.setup, self.camera_mode = SetupHost(self), CameraMode(self)
         self.head_movement, self.situation = HeadMovement(self), SituationReader(self)
         self.pointer_actions = PointerActions(self, pointer or self._pointer(simulate))
@@ -515,7 +515,7 @@ def _single_instance(name: str) -> QLocalServer | None:
     return server
 
 
-def _instance_name(data: str | None) -> str:
+def instance_name(data: str | None) -> str:
     name = f"EyeTrack-{getpass.getuser()}"
     if data:
         import hashlib
@@ -572,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
         simulate = SimWorld()
         data = data or tempfile.mkdtemp(prefix="eyetrack-sim-")
     else:
-        instance = _single_instance(_instance_name(data))
+        instance = _single_instance(instance_name(data))
         if instance is None:
             return 0
         if find_library(args.library) is None:

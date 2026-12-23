@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from .calibration_store import FitMapping
     from .camera_profile import CameraConfig
     from .onboarding import SetupFlow
+    from .samples import GazeSample
     from .tracking import Targets
 
 Shift = tuple[int, int]  # How far an arm has moved an eye camera, in pixels.
@@ -251,6 +252,20 @@ class SimWorld:
             self.look_around_since = None
 
 
+class _NewestGaze:
+    """Stands in for GazeDotModel, which needs the SDK library."""
+
+    def __init__(self) -> None:
+        self.last_valid_sample: GazeSample | None = None
+
+    def clear(self) -> None:
+        self.last_valid_sample = None
+
+    def submit(self, sample: GazeSample) -> None:
+        if sample.valid:
+            self.last_valid_sample = sample
+
+
 class SimRuntime(SharedTracking):
     """Stands in for TrackingRuntime with the same attributes the controller
     and shell read. Calibration runs the real CalibrationSession."""
@@ -260,7 +275,7 @@ class SimRuntime(SharedTracking):
     def __init__(self, world: SimWorld, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
                  assignment_confirmed: bool = True, camera_connections: dict[str, str | None] | None = None,
                  fit_api: Any = None):
-        dot: Any = SimpleNamespace(clear=lambda: None)
+        dot: Any = _NewestGaze()
         super().__init__(CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED),
                          SimpleNamespace(now=now_ts, cameras=world.cameras), dot,
                          assignment_confirmed=assignment_confirmed)
@@ -340,7 +355,7 @@ class SimRuntime(SharedTracking):
         with self.lock:
             pair = self.gaze_pair()
             self.session.tick(pair, now_ts())
-            self.session.estimate(pair, now_ts())
+            self.dot.submit(self.session.estimate(pair, now_ts()))
         self.input_event.set()
 
     def close(self) -> None:
