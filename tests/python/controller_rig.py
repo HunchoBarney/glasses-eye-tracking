@@ -127,7 +127,7 @@ class ControllerTest(unittest.TestCase):
 
     def complete_fit(self, scope="all"):
         self.start_fit(scope)
-        for _ in range(self.runtime.session.target_number()[1]):
+        for _ in range(self.runtime.session.dots.number[1]):
             self.finish_dot()
         self.assertEqual(self.runtime.session.stage, "live")
         self.controller.tick()

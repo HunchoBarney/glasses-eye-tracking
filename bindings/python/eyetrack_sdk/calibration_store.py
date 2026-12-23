@@ -9,10 +9,13 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 from .camera_profile import EYE_ROLES
 from .camera_settings import write_json
+
+if TYPE_CHECKING:
+    from .fit_checks import FitMetrics
 
 
 def app_data_dir() -> Path:
@@ -23,18 +26,47 @@ def app_data_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "EyeTrack"
 
 
+class Fingerprint(TypedDict):
+    """What a saved fit depends on. It may only be used where all of this is the same."""
+    eyes: dict[str, list[Any]]
+    """For each eye, which camera sees it and how that is mounted."""
+    eye_mode: str
+    world: bool
+    """Always false. The removed head-free mode saved true."""
+    scope: NotRequired[str]
+    """"main" for the main screen only. Without it, the fit covers all screens."""
+    displays: list[dict[str, Any]]
+    detector: NotRequired[str]
+    """Only when it is not the default one."""
+
+
+class FitMapping(TypedDict):
+    """A fit in the wearer's file: what it was made from, and how well it did. The maps are made again
+    from this. A file may hold anything, so only CalibrationSession.read turns it into a fit."""
+    mode: str
+    feature_mode: str
+    world_mode: bool
+    width: int
+    height: int
+    calibration_id: int
+    training: list[list[float]]
+    """For each dot: the right pupil's x and y, the left pupil's, and the dot's."""
+    metrics: FitMetrics | None
+    monitors: NotRequired[dict[str, str]]
+    """The model of each screen's monitor. Older versions ignore it."""
+
+
 class SavedFit(NamedTuple):
     """One checked fit as it is kept on disk."""
-    fingerprint: dict[str, Any]
-    mapping: dict[str, Any]
+    fingerprint: Fingerprint
+    mapping: FitMapping
     offset: tuple[float, float]
     suspect: bool = False
     """The glasses may have moved since, so it may only be tested, not used."""
 
     @property
     def scope(self) -> str:
-        scope: str = self.fingerprint.get("scope", "all")
-        return scope
+        return self.fingerprint.get("scope", "all")
 
 
 def json_safe(value: object) -> object:
@@ -48,7 +80,7 @@ def json_safe(value: object) -> object:
     return value
 
 
-def same_setup(saved: dict[str, Any], saved_monitors: object, current: dict[str, Any],
+def same_setup(saved: Fingerprint, saved_monitors: object, current: Fingerprint,
                monitors: dict[str, str]) -> bool:
     """Whether a fit saved for one setup may be used on the current one.
 
@@ -64,7 +96,7 @@ def same_setup(saved: dict[str, Any], saved_monitors: object, current: dict[str,
                 for (_, old), (_, new) in zip(ours, theirs)))
 
 
-def _by_place(fingerprint: dict[str, Any]) -> list[tuple[str, object]]:
+def _by_place(fingerprint: Fingerprint) -> list[tuple[str, object]]:
     """Each screen's place and size as text, with Windows' name for it, in a fixed order."""
     displays = fingerprint.get("displays")
     screens = [display if isinstance(display, dict) else {"unreadable": display}
@@ -86,6 +118,9 @@ class CalibrationStore:
     VERSION = 1
     MAX_OFFSET = 0.35
     MAX_BYTES = 1 << 20
+    # The file is one object. The newest trusted fit's fields lie in it beside the wearer's name, where the
+    # first versions look for them, and every other fit is an object of its own in the list "fits".
+    # _fits reads that shape and _write_fits makes it.
     FIT_FIELDS = ("fingerprint", "mapping", "offset", "scene", "suspect")
 
     def __init__(self, root: str | Path | None = None, *, wearer: str = "default"):
@@ -93,7 +128,7 @@ class CalibrationStore:
             raise ValueError("A wearer name uses 1-64 letters, digits, '-' or '_'")
         self.wearer = wearer
         self.path = Path(root or app_data_dir() / "wearers") / f"{wearer}.json"
-        self._selection: tuple[dict[str, Any], object] | tuple[()] | None = None
+        self._selection: tuple[Fingerprint, object] | tuple[()] | None = None
         """The fit in use: its setup and calibration ID. Empty when none was found, None before the first look."""
 
     def _document(self, *, writing: bool = False, required: bool = False) -> dict[str, Any]:
@@ -131,7 +166,7 @@ class CalibrationStore:
                     and isinstance(fit.get("mapping"), dict)):
                 yield fit
 
-    def bind(self, fingerprint: dict[str, Any], mapping: dict[str, Any]) -> None:
+    def bind(self, fingerprint: Fingerprint, mapping: FitMapping) -> None:
         self._selection = fingerprint, mapping.get("calibration_id")
 
     def _selected(self, document: dict[str, Any]) -> dict[str, Any] | None:
@@ -143,7 +178,7 @@ class CalibrationStore:
         return next((fit for fit in self._fits(document) if fit["mapping"].get("calibration_id") == calibration_id
                      and same_setup(fit["fingerprint"], None, fingerprint, {})), None)
 
-    def load(self) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    def load(self) -> tuple[Fingerprint, FitMapping] | None:
         """The selected saved fit, or the most recent trusted fit before selection."""
         fit = self._selected(self._document())
         if (fit and fit.get("suspect", False) is False and isinstance(fit.get("fingerprint"), dict)
@@ -151,7 +186,7 @@ class CalibrationStore:
             return fit["fingerprint"], fit["mapping"]
         return None
 
-    def find(self, fingerprints: Sequence[dict[str, Any]], monitors: dict[str, str] | None = None, *,
+    def find(self, fingerprints: Sequence[Fingerprint], monitors: dict[str, str] | None = None, *,
              required: bool = False) -> SavedFit | None:
         """The first saved fit for any of these setups, without changing which fit owns corrections."""
         fit = next((item for item in self._fits(self._document(required=required))
@@ -165,7 +200,7 @@ class CalibrationStore:
     def _read(cls, fit: dict[str, Any]) -> SavedFit:
         return SavedFit(fit["fingerprint"], fit["mapping"], cls._offset(fit), fit.get("suspect", False) is not False)
 
-    def select(self, fingerprints: Sequence[dict[str, Any]], monitors: dict[str, str] | None = None) -> SavedFit | None:
+    def select(self, fingerprints: Sequence[Fingerprint], monitors: dict[str, str] | None = None) -> SavedFit | None:
         """Select the fit for this setup, including quarantined fits for independent rechecking only.
         Raises OSError when the file cannot be opened right now, which says nothing about its fits."""
         self._selection = ()
@@ -185,7 +220,7 @@ class CalibrationStore:
                 return
         raise OSError("The saved screen fit has changed.")
 
-    def note_screens(self, fingerprint: dict[str, Any], monitors: dict[str, str]) -> None:
+    def note_screens(self, fingerprint: Fingerprint, monitors: dict[str, str]) -> None:
         """Keep the selected fit's screen names and monitor models up to date, so that it is found
         again after the next change of name. The caller has checked that the fit is for this setup."""
         document = self._document(writing=True)
@@ -239,7 +274,7 @@ class CalibrationStore:
         if changed:
             self._write_fits(document, fits)
 
-    def save(self, fingerprint: dict[str, Any], mapping: dict[str, Any],
+    def save(self, fingerprint: Fingerprint, mapping: FitMapping,
              offset: tuple[float, float] = (0.0, 0.0)) -> None:
         """Put a fit first, in place of the one for the same setup. A new fit has no offset yet."""
         fit = dict(fingerprint=fingerprint, mapping=json_safe(mapping), offset=list(offset))

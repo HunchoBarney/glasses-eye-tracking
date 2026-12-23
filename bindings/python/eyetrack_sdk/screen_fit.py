@@ -5,9 +5,9 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from .calibration_store import CalibrationStore, Quarantines, SavedFit
+from .calibration_store import CalibrationStore, FitMapping, Quarantines, SavedFit
 from .desktop import Display, display_pixel, virtual_normalized
 from .errors import CommandError
 from .fit_screens import FitPlan, FitScreens, FitSurface, fit_seconds
@@ -15,7 +15,7 @@ from .fit_screens import FitPlan, FitScreens, FitSurface, fit_seconds
 if TYPE_CHECKING:
     from .camera_session import CameraSession
     from .desktop_output import DesktopOutput
-    from .tracking import CalibrationSession
+    from .tracking import Live
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +111,7 @@ class ScreenFit:
         if check and self.usable:
             runtime = self._cameras.open_runtime
             with runtime.lock:
-                eligible = (self.displays == surface.displays and runtime.fit.size == surface.size and
-                            runtime.session.can_recheck())
+                eligible = self.displays == surface.displays and runtime.session.can_recheck(surface.size)
         if eligible and not self.needs_full and surface.mode == "quick":
             return FitPlan(count, fit_seconds(count), short, fit_seconds(short))
         return FitPlan(count, fit_seconds(count))
@@ -131,7 +130,7 @@ class ScreenFit:
         runtime, surface = self._cameras.open_runtime, self.screens.surface(scope)
         if check and self.plan(scope, check=True).check_targets is None:
             raise CommandError("No matching saved fit to check. Choose a new screen fit.")
-        prior: tuple[dict[str, Any], Point] | None = None
+        prior: tuple[FitMapping, Point] | None = None
         prior_target: Point | None = None
         if previous:
             prior = previous.fit.mapping, previous.fit.offset
@@ -222,7 +221,7 @@ class ScreenFit:
             self.saved = self._save(self.store, mapping)
         self._saved_id = calibration_id
 
-    def _save(self, store: CalibrationStore, mapping: dict[str, Any]) -> bool:
+    def _save(self, store: CalibrationStore, mapping: FitMapping) -> bool:
         fingerprint = self.screens.fingerprint(self._cameras.open_runtime, self._scope)
         self._next_save = time.monotonic() + self.RETRY_SECONDS
         try:
@@ -250,7 +249,7 @@ class ScreenFit:
         if time.monotonic() >= self._next_save:
             self._save_again()
 
-    def _export(self) -> dict[str, Any] | None:
+    def _export(self) -> FitMapping | None:
         """The active fit as it is saved, with the monitors it was made on."""
         mapping, monitors = self._cameras.open_runtime.export_calibration(), self.screens.monitors_for(self._scope)
         return {**mapping, "monitors": monitors} if mapping and monitors else mapping
@@ -280,8 +279,8 @@ class ScreenFit:
         runtime = self._cameras.open_runtime
         found = store.find(self.screens.fingerprints_for(runtime, "main"), self.screens.monitors)
         prior = runtime.read_fit(found.mapping) if found else None
-        self._short_check = (prior is not None and prior.can_recheck() and
-                             (prior.width, prior.height) == self.screens.surface("main").size)
+        self._short_check = (prior is not None and prior.fit.can_recheck() and
+                             prior.fit.size == self.screens.surface("main").size)
 
     def _quarantine_unsaved(self, store: CalibrationStore, error: OSError) -> None:
         if self.store is not None and self.store.path == store.path:
@@ -294,6 +293,7 @@ class ScreenFit:
         self.take_warning()
         had_screens = bool(self.screens.displays)
         if had_screens and self.usable:
+            self._save_again()  # The other screens may have a saved fit, which then takes the place of this one.
             self._previous = self._remember()
             self._generation = self._cameras.open_runtime.generation
         if self.running:
@@ -445,21 +445,21 @@ class ScreenFit:
         found = self._saved_for(scope)
         if store is None or found is None:
             raise CommandError("No matching saved fit for those screens.")
-        saved, session = found
+        saved, ready = found
         try:
             store.prefer(saved)
         except OSError as error:
             raise CommandError(f"Could not switch screen fits: {error}") from error
         # The eyes were followed while the file was written, and may have cast doubt on every fit.
-        if not runtime.replace_fit(session, current, generation):
+        if not runtime.replace_fit(ready, current, generation):
             raise CommandError("Tracking changed while switching. Try again.")
         self._previous = self.failure = None
         self._use(saved)
         self.saved = True
-        self._output.start_fit(session.gaze.sequence)
+        self._output.start_fit(runtime.fit.sequence)
 
-    def _saved_for(self, scope: str) -> tuple[SavedFit, CalibrationSession] | None:
-        """The trusted fit saved for the other choice of screens, already running in a session of its own."""
+    def _saved_for(self, scope: str) -> tuple[SavedFit, Live] | None:
+        """The trusted fit saved for the other choice of screens, ready for use."""
         runtime = self._cameras.runtime
         if (runtime is None or scope not in ("main", "all") or scope == self.scope or
                 len(self.screens.displays) < 2 or not self._cameras.connected or not self.usable or
@@ -470,10 +470,10 @@ class ScreenFit:
                                  if fingerprint.get("scope", "all") == scope], self.screens.monitors)
         if not found or found.suspect or not self.screens.match(runtime, found):
             return None
-        session = runtime.read_fit(found.mapping)
-        if session is None or (session.width, session.height) != self.screens.surface(scope).size:
+        ready = runtime.read_fit(found.mapping)
+        if ready is None or ready.fit.size != self.screens.surface(scope).size:
             return None
-        return found, session
+        return found, ready
 
     def saved_mode(self) -> str | None:
         """The other camera mode ("fast" or "detail"), when this same setup has

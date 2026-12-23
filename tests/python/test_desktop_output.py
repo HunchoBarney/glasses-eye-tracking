@@ -139,7 +139,7 @@ class LiveDotTests(rig.ControllerTest):
             self.assertEqual(start.call_count, 2)
 
             replacement.registering = False
-            self.runtime.session.calibration_id += 1
+            self.runtime.session.phase.calibration_id += 1
             self.assertIsNone(self.controller.preview.check_again(), "another fit needs its own preview")
 
 

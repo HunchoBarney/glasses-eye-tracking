@@ -12,9 +12,11 @@ from fixture_runtime import FixtureRuntime, frame_entry
 
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.fit_dots import Showing
 from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import SourceKind
+from eyetrack_sdk.tracking import Live
 
 
 class ControllerBoundaryTests(unittest.TestCase):
@@ -102,7 +104,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.camera_settings = settings
         runtime.camera_views_ready = Mock(return_value=True)
         runtime.close_gate.clear()
-        runtime.session.stage = "live"
+        runtime.session.phase = Live("", None, 1, None)
         self.controller.output.enabled = True
         self.controller.fit.surface = FitSurface(self.displays[:1])
         old_id = self.controller.cameras.runtime_id
@@ -220,7 +222,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertIsNone(state["cameras"]["right_eye"]["other"])
         self.assertTrue(state["test_mode"])
         json.dumps(state, allow_nan=False)
-        self.assertIsNone(runtime.session.presented_token)
+        self.assertIsInstance(runtime.session.dots.step, Showing)
 
     def test_eye_views_belong_to_one_runtime_and_stop_with_it(self):
         runtime = self.start()

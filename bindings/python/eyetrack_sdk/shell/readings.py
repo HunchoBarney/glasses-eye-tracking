@@ -35,7 +35,7 @@ class Readings:
         """How far the dot was from the last check dots, in pixels."""
         controller = self.shell.controller
         metrics = controller.state["calibration"]["metrics"] if controller.fit.usable else None
-        error = (metrics or {}).get("logical_pixel_rms")
+        error = metrics.get("logical_pixel_rms") if metrics else None
         return error if isinstance(error, (float, int)) and math.isfinite(error) and error >= 0 else None
 
     def _device(self, role: str) -> str | None:
