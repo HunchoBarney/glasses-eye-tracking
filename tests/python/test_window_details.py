@@ -6,8 +6,9 @@ from unittest.mock import Mock, patch
 
 import app_rig as rig
 
+from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.onboarding import CameraPlan
-from eyetrack_sdk.status import Situation, tray_status
+from eyetrack_sdk.status import Situation, Status, tray_status
 
 
 @rig.needs_qt
@@ -34,6 +35,19 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(self.titles(fine, lost, lost, lost), ["Can't see your eyes"])
         self.assertEqual(self.titles(fine, lost), ["Can't see your eyes"])
 
+    def test_eyes_lost_again_after_they_were_found(self):
+        fine = Situation(connection="connected", has_mapping=True, dot_state="tracking")
+        lost = replace(fine, dot_state="lost", lost_for_s=60)
+        self.assertEqual(len(self.titles(fine, lost, fine, lost)), 2)
+
+    def test_the_offer_to_change_the_camera_mode_goes_once_it_no_longer_helps(self):
+        now = Situation(connection="connected", has_mapping=True, dot_state="tracking")
+        for action, hidden in (("restore_mode", False), ("", True)):
+            self.notices.other_mode("fast")
+            self.shell.toast.hide.reset_mock()
+            self.notices.follow(now, replace(tray_status(now), action=action))
+            self.assertEqual(self.shell.toast.hide.called, hidden)
+
     def test_a_head_movement_preview_that_lost_the_screen(self):
         fine = Situation(connection="connected", has_mapping=True, dot_state="tracking", motion=True)
         lost = replace(fine, dot_state="lost", lost_for_s=60, motion_problem="Lost the screen.")
@@ -51,6 +65,61 @@ class StartTests(rig.SavedWearerTest):
         with patch.object(shell.controller, "set_camera_mode") as restart:
             shell.camera_mode.use(shell.camera_mode.current())
             restart.assert_not_called()
+
+
+class RefusalTests(rig.SavedWearerTest):
+    """What the wearer asked for and did not get is said, never ignored."""
+
+    def setUp(self):
+        super().setUp()
+        self.shell = self.everyday_start()
+        said = patch.object(self.shell.notices, "notify")
+        self.notify = said.start()
+        self.addCleanup(said.stop)
+
+    def assert_said(self, title):
+        self.assertEqual([call.args[0] for call in self.notify.call_args_list], [title])
+
+    def test_a_camera_mode_that_cannot_be_used(self):
+        with patch.object(self.shell.controller, "set_camera_mode", side_effect=CommandError("Busy.")):
+            self.shell.camera_mode.use("fast")
+        self.assert_said("Camera mode not changed")
+
+    def test_a_saved_fit_that_is_gone(self):
+        with patch.object(self.shell.camera_mode, "saved", return_value=None):
+            self.shell.camera_mode.restore()
+        self.assert_said("Saved fit unavailable")
+
+    def test_a_head_movement_preview_without_a_dot(self):
+        with patch.dict(self.shell.settings.values, show_dot=False):
+            self.shell.head_movement.start()
+        self.assert_said("Preview unavailable")
+
+
+class MenuTests(rig.SavedWearerTest):
+    def test_the_adjustment_can_be_undone_only_after_one(self):
+        from eyetrack_sdk.shell.flyout import Flyout, FlyoutModel
+        flyout = Flyout()
+        self.addCleanup(flyout.close)
+        for can_undo in (False, True):
+            flyout.update_view(FlyoutModel(
+                status=Status("Tracking", "success", ""), wearer_name="Sam", failed={}, has_mapping=True, paused=False,
+                setup_needed=False, motion=False, can_undo=can_undo, can_point=True, show_dot=True))
+            commands = [flyout.menu.itemAt(n).widget().command for n in range(flyout.menu.count())]
+            self.assertEqual("undo_offset" in commands, can_undo)
+
+    def test_settings_show_which_page_is_open(self):
+        window = self.everyday_start().open_settings()
+        for page in list(window.nav)[:2]:
+            window.show_page(page)
+            self.assertEqual([key for key, item in window.nav.items() if item.selected], [page])
+
+
+class MatchTests(rig.NewWearerTest):
+    def test_the_wearer_can_go_back_while_the_eyes_are_matched(self):
+        self.window.next.click()
+        self.wait_for(lambda: self.flow.match_phase == "waiting", 10)
+        self.wait_for(lambda: not self.window.back.isHidden(), 1)
 
 
 class SetupTests(rig.SavedWearerTest):
