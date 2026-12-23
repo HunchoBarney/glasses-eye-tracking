@@ -16,6 +16,7 @@ from eyetrack_sdk.fit_dots import Showing
 from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import SourceKind
+from eyetrack_sdk.screen_fit import InUse
 from eyetrack_sdk.tracking import Live
 
 
@@ -106,7 +107,8 @@ class ControllerBoundaryTests(unittest.TestCase):
         runtime.close_gate.clear()
         runtime.session.phase = Live("", None, 1, None)
         self.controller.output.enabled = True
-        self.controller.fit.surface = FitSurface(self.displays[:1])
+        self.controller.fit._state = InUse(Mock(), FitSurface(self.displays[:1]))
+        self.assertTrue(self.controller.fit.usable)
         old_id = self.controller.cameras.runtime_id
         self.command(self.controller.set_camera_mode, mode="fast")
         settings.set_mode.assert_called_once_with("fast")

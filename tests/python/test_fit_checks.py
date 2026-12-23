@@ -8,6 +8,7 @@ from synthetic_eyes import eyes_looking_at
 
 from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
+from eyetrack_sdk.camera_settings import write_json
 from eyetrack_sdk.samples import SourceKind
 
 
@@ -202,6 +203,19 @@ class RecheckTests(rig.ControllerTest):
         self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
 
+    def test_the_dot_of_a_doubted_fit_stays_after_a_pupil_was_picked_again(self):
+        self.main_screen_fit()
+        for picked in (False, True):
+            if picked:
+                self.pick_pupil()
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+            self.assertTrue(self.controller.fit.suspect)
+            self.assertTrue(self.state()["output"]["visible"], "the glasses are worn")
+            self.assertEqual(self.dot()["state"], "uncertain")
+            self.assert_no_gaze_action()
+
+
 class SavingDoubtTests(rig.ControllerTest):
     """Doubt about a saved fit must reach its file, even when the file is busy."""
 
@@ -220,6 +234,30 @@ class SavingDoubtTests(rig.ControllerTest):
         _, controller = self.new_session(CalibrationStore(store.path.parent))
         self.assertTrue(controller.fit.suspect)
         self.assertFalse(controller.fit.usable)
+
+    def test_a_file_that_was_busy_when_the_doubt_came_does_not_hide_that_a_few_dots_will_do(self):
+        self.main_screen_fit()
+        with patch("pathlib.Path.open", side_effect=PermissionError("busy")):
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.assertTrue(self.controller.fit.suspect)
+        self.assertEqual(self.controller.fit.plan("main").check_targets, 5)
+        self.start_fit("main")
+        self.finish_dot()
+        self.assertEqual(self.runtime.session.dots.number, (2, 5), "as many as were promised")
+
+    def test_a_few_dots_never_do_for_a_fit_of_another_size(self):
+        store = self.main_screen_fit()
+        for _ in range(15):
+            self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.assertEqual(self.controller.fit.plan("main").check_targets, 5)
+        document = json.loads(store.path.read_text(encoding="utf-8"))
+        document["fits"][0]["mapping"]["height"] += 1
+        write_json(store.path, document)
+        self.assertIsNone(self.controller.fit.plan("main").check_targets)
+        self.start_fit("main")
+        self.finish_dot()
+        self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
     def switch_during_quarantine_failure(self):
         original, _ = self.saved_fit()

@@ -13,6 +13,7 @@ from eyetrack_sdk.camera_settings import CameraSettings
 from eyetrack_sdk.errors import FaultCode, FaultError
 from eyetrack_sdk.fit_screens import FitScreens
 from eyetrack_sdk.onboarding import Swap
+from eyetrack_sdk.screen_fit import InDoubt
 from eyetrack_sdk.sim import EYE_DEVICES
 
 try:
@@ -189,7 +190,9 @@ class ShellRecoveryTests(rig.SavedWearerTest):
         now = self.clock.ns
         window.tick(now)
         self.assertTrue(window.flow.successful)
-        shell.controller.fit.suspect = True
+        shell.controller.cameras.runtime.session.fit_warning_pending = True
+        shell.controller.fit.take_warning()
+        self.assertTrue(shell.controller.fit.suspect)
         window.tick(now + 3_000_000_000)
         self.assertFalse(window.flow.successful)
         self.assertNotEqual(shell.screen_fit.result()[0], "passed")
@@ -307,7 +310,7 @@ class ShellRecoveryTests(rig.SavedWearerTest):
                   patch.object(shell.screen_fit, "result", return_value=("running", None))):
                 window.next.click()
                 start.assert_called_once_with("main", check=True)
-            controller.fit.needs_full = controller.fit.suspect = True
+            controller.fit._state = InDoubt(needs_full=True)
             with patch.object(shell.screen_fit, "result", return_value=("failed", "Check failed")):
                 shell.stage.close()
                 window.tick(self.clock.ns)
