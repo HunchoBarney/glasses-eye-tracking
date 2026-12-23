@@ -10,6 +10,7 @@ from clocks import MS, STUCK_S
 from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore
 from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.errors import Fault, FaultCode
 from eyetrack_sdk.fit_screens import FitScreens
 
 SIDE = Display("side", 0, 0, 1200, 700)
@@ -276,6 +277,23 @@ class FollowingDotsTests(StateTest):
         self.assertTrue(self.fit.usable)
         self.assertEqual(self.runtime.session.calibration_id, fit_id)
 
+    def test_the_earlier_fit_stays_away_when_the_cameras_fail_during_the_dots(self):
+        def fault():
+            self.runtime.fault = Fault(FaultCode.CAMERA_FAILED, "The camera stopped.")
+
+        def disconnect():
+            self.controller.cameras.state = "error"
+
+        for fail in (fault, disconnect):
+            with self.subTest(fail.__name__):
+                self.runtime, self.controller = self.new_session()
+                self.feed(33 * MS)
+                self.complete_fit()
+                self.start_fit()
+                fail()
+                self.fit.cancel()
+                self.assertEqual(self.runtime.session.stage, "align")
+
     def test_a_failure_is_told_once(self):
         self.start_fit()
         self.slip = 0
@@ -398,6 +416,21 @@ class OtherScreensTests(StateTest):
                     self.away_and_back()
                     self.assertEqual(self.runtime.session.calibration_id, newer)
                     self.assertFalse(self.fit.saved)
+
+    def test_a_doubt_that_comes_with_new_screens_is_on_disk_at_once(self):
+        store = self.main_screen_fit()
+        self.assertIsNotNone(store.load())
+        self.warn()
+        self.controller.update_displays(OTHER)
+        self.assertIsNone(store.load())
+
+    def test_a_fit_that_waits_for_its_screens_does_not_come_back_for_another_wearer(self):
+        store = self.main_screen_fit()
+        self.controller.update_displays(OTHER)
+        self.controller.use_calibration_store(CalibrationStore(store.path.parent, wearer="other"))
+        self.controller.update_displays((rig.SCREEN,))
+        self.controller.tick()
+        self.assertFalse(self.fit.usable)
 
     def test_a_choice_of_screens_ends_with_them(self):
         self.controller.update_displays((rig.SCREEN, SIDE))
