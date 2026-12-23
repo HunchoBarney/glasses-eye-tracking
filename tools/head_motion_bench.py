@@ -170,12 +170,14 @@ def register(scene: Scene, session: CalibrationSession,
     rng = np.random.default_rng(2)
     for n in range(250):
         ns = 60_000_000_000 + n*FRAME
-        if motion.presented is None:
-            motion.presented = ns
+        check = motion.check
+        assert check is not None  # The loop ends once it has passed.
+        if check.presented is None:
+            check.presented = ns
         now = timestamp(ns + 4_000_000)
         observe(tracker, motion, scene.render(case, 0, ns, True), now)
-        session.estimate(eyes("still", 0, motion.target, ns, rng), now)
-        if not motion.registering:
+        session.estimate(eyes("still", 0, check.target, ns, rng), now)
+        if motion.check is None:
             return tracker, motion, ns
     raise RuntimeError(f"Alignment failed: {motion.problem}")
 

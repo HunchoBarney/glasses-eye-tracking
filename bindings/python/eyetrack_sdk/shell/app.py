@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from ..onboarding import Mode, SetupFlow
     from ..sim import SimPointer, SimWorld
     from ..status import Status
+    from ..wearers import Wearer
     from .screen_fit import ScreenFitStage
 
 # Python keeps the text PySide6 read, but only an error report needs it, and then reads it again.
@@ -164,7 +165,7 @@ class TrayApp(QObject):
         for apply in (self.preferences.apply_look, self.preferences.apply_visibility, self.preferences.apply_motion,
                       self.preferences.apply_theme):
             apply()
-        _when_free(self.wearers.restore)
+        wearer = _when_free(self.wearers.restore)
         self._restore_cameras()
         # Not before the saved files are open, because its menu can already ask the app to quit.
         if tray and QSystemTrayIcon.isSystemTrayAvailable():
@@ -182,7 +183,7 @@ class TrayApp(QObject):
         self._next_status_ns = 0
         self._next_displays = time.monotonic() + self.DISPLAYS_S
         if start:
-            self.startup()
+            self.startup(wearer)
 
     @staticmethod
     def _pointer(simulate: SimWorld | None) -> PhysicalPointer | SimPointer:
@@ -222,12 +223,11 @@ class TrayApp(QObject):
 
     # Sessions ----------------------------------------------------------------------
 
-    def startup(self) -> None:
+    def startup(self, wearer: Wearer | None) -> None:
         """Everyday start opens the cameras at once (zero clicks); a first
-        run opens setup."""
+        run opens setup. wearer is the person restored from last time."""
         if not self.setup_needed:
             self.start_cameras()
-            wearer = self.wearers.current()
             if wearer is not None and not wearer.has_mapping:
                 self.open_setup().flow.proceed_from_profile()
         elif self.wearers.must_choose():

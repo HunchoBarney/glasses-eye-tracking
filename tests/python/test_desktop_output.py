@@ -124,7 +124,7 @@ class LiveDotTests(rig.ControllerTest):
         with patch("eyetrack_sdk.head_motion.HeadMotion.start") as start:
             motion = self.controller.preview.start()
             self.assertIsNone(self.controller.preview.check_again(), "it is still aligning")
-            motion.registering = False
+            motion.check = None
             self.assertIs(self.controller.preview.check_again(), motion)
             self.assertTrue(motion.registering)
 
@@ -138,7 +138,7 @@ class LiveDotTests(rig.ControllerTest):
             self.assertIs(self.runtime.session.motion, replacement)
             self.assertEqual(start.call_count, 2)
 
-            replacement.registering = False
+            replacement.check = None
             self.runtime.session.phase.calibration_id += 1
             self.assertIsNone(self.controller.preview.check_again(), "another fit needs its own preview")
 

@@ -12,7 +12,7 @@ from clocks import STUCK_S
 
 from eyetrack_sdk import Orientation, SdkError
 from eyetrack_sdk.dot_presenter import DotPresenter
-from eyetrack_sdk.head_motion import CAMERA_PROBLEM, INTERNAL_PROBLEM, HeadMotion
+from eyetrack_sdk.head_motion import CAMERA_PROBLEM, INTERNAL_PROBLEM, DotCheck, HeadMotion
 from eyetrack_sdk.runtime import TrackingRuntime
 from eyetrack_sdk.samples import SourceKind
 from eyetrack_sdk.screen_pose import ScreenTracker, scene_image
@@ -145,6 +145,59 @@ class ScreenTests(unittest.TestCase):
                 self.assertEqual(visible, 25)
 
 
+class DotCheckTests(unittest.TestCase):
+    HOLD, FIND = "Hold still and look at the dot.", "Look at the dot from your usual seat."
+
+    def setUp(self):
+        self.check = DotCheck()
+        self.check.presented = 0
+
+    def look(self, *times_ms, eyes_at=None):
+        """Both eyes rest on the dot at these times. Returns what the wearer was told at the last one."""
+        for ms in times_ms:
+            said = self.check.look([eyes_at or self.check.target, self.check.target], ms * 1_000_000)
+        return said
+
+    def test_looking_counts_only_after_the_dot_was_shown_and_had_time_to_be_found(self):
+        self.check.presented = None
+        self.assertIsNone(self.look(1_000))
+        self.check.presented = 0
+        self.assertIsNone(self.look(449))
+        self.assertEqual(self.check.hold, [])
+        self.assertEqual(self.look(450), self.HOLD)
+        self.assertEqual(len(self.check.hold), 1)
+
+    def test_a_rest_needs_enough_different_images_over_enough_time(self):
+        for name, times, passes in (("six in a quarter second", (450, 500, 550, 600, 650, 700), True),
+                                    ("too few images", (450, 513, 576, 639, 702), False),
+                                    ("too short", (450, 490, 530, 570, 610, 650, 690), False),
+                                    ("the same image again", (450, 540, 540, 540, 630, 700), False),
+                                    ("a break", (450, 500, 550, 651, 700, 750), False),
+                                    ("no break yet", (450, 500, 550, 650, 700, 750), True)):
+            with self.subTest(name):
+                self.setUp()
+                self.assertEqual(self.look(*times), self.HOLD)
+                self.assertEqual(self.check.step, int(passes))
+
+    def test_one_eye_off_the_dot_starts_the_rest_again_and_says_so(self):
+        self.look(450, 500, 550)
+        x, y = self.check.target
+        self.assertEqual(self.look(600, eyes_at=(x + .054, y)), self.HOLD)
+        self.assertIn(self.FIND, self.look(650, eyes_at=(x + .056, y)))
+        self.assertEqual(self.check.hold, [])
+
+    def test_every_dot_must_be_shown_and_held_or_only_the_centre_when_checked_before(self):
+        for only_centre, dots in ((False, DotCheck.DOTS), (True, DotCheck.DOTS[-1:])):
+            self.check, seen = DotCheck(only_centre=only_centre), []
+            while not self.check.passed:
+                seen.append(self.check.target)
+                self.assertIsNone(self.check.presented)
+                self.assertEqual(self.check.hold, [])
+                self.check.presented = 0
+                self.look(450, 500, 550, 600, 650, 700)
+            self.assertEqual(tuple(seen), dots)
+
+
 class MotionTests(unittest.TestCase):
     def setUp(self):
         self.session = fit()
@@ -154,7 +207,7 @@ class MotionTests(unittest.TestCase):
         self.now = timestamp(80_000_000_000)
         self.pair = eyes("still", 0, (.5, .5), self.now.value_ns, np.random.default_rng(1))
         self.motion.reference = self.quad
-        self.motion.registering = False
+        self.motion.check = None
 
     def test_worn_again_with_no_pose_shows_a_hold_not_a_fresh_point(self):
         dot = DotPresenter()
@@ -177,6 +230,57 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(self.session.gaze.unfiltered_point)
         self.session.set_motion(None)
         self.assertTrue(self.session.estimate(self.pair, self.now).valid)
+
+    def test_a_correction_that_ended_never_counts_again(self):
+        ends = {"the screen was lost": lambda: self.motion.observe(None, self.now, self.now),
+                "no eye was seen": lambda: self.session.estimate((None, None), self.now),
+                "one eye was seen": lambda: self.motion.correct({0: ((.5, .5), self.now, .9)}, self.now)}
+        for name, end in ends.items():
+            with self.subTest(name):
+                self.motion.poses.clear()
+                self.motion.observe(self.quad, self.now, self.now)
+                self.assertTrue(self.session.estimate(self.pair, self.now).valid)
+                self.assertTrue(self.motion.current(self.now))
+                end()
+                later = timestamp(self.now.value_ns + 1_000_000)
+                self.motion.observe(self.quad, later, later)
+                self.assertTrue(self.motion.ready(later))
+                self.assertFalse(self.motion.current(later))
+
+    def check_again(self, shown_ms_ago):
+        self.motion.realign()
+        self.motion.check.presented = self.now.value_ns - shown_ms_ago * 1_000_000
+        self.motion.observe(self.quad, self.now, self.now)
+
+    def test_a_lost_screen_starts_the_rest_on_a_dot_again(self):
+        self.check_again(shown_ms_ago=1_000)
+        self.session.estimate(self.pair, self.now)
+        self.assertEqual(len(self.motion.check.hold), 1)
+        self.motion.observe(None, self.now, self.now)
+        self.assertEqual(self.motion.check.hold, [])
+
+    def test_the_older_eye_decides_whether_the_dot_was_already_found(self):
+        for older_ms, counts in ((9, True), (11, False)):
+            self.check_again(shown_ms_ago=460)
+            older = timestamp(self.now.value_ns - older_ms * 1_000_000)
+            self.motion.correct({0: ((.5, .5), older, .9), 1: ((.5, .5), self.now, .9)}, self.now)
+            self.assertEqual(len(self.motion.check.hold), int(counts))
+            said = "Hold still and look at the dot." if counts else "Look at the dot to verify screen lock."
+            self.assertEqual(self.motion.problem, said)
+
+    def test_the_first_sight_of_the_screen_stays_the_reference_and_gaze_waits_for_an_image_after_the_check(self):
+        self.motion.reference = None
+        self.check_again(shown_ms_ago=1_000)
+        now = self.now
+        while self.motion.registering:
+            now = timestamp(now.value_ns + FRAME)
+            self.motion.observe(self.quad + 1, now, now)
+            pair = eyes("still", 0, (.5, .5), now.value_ns, np.random.default_rng(1))
+            self.assertFalse(self.session.estimate(pair, now).valid)
+        np.testing.assert_array_equal(self.motion.reference, self.quad)
+        self.assertFalse(self.session.estimate(pair, now).valid)
+        self.motion.observe(self.quad + 1, now, now)
+        self.assertTrue(self.session.estimate(pair, now).valid)
 
     def test_bad_pose_times_and_skew_reject(self):
         for stamp in (timestamp(self.now.value_ns - 60_000_000), timestamp(self.now.value_ns - 26_000_000),
@@ -258,21 +362,20 @@ class MotionTests(unittest.TestCase):
 
     def test_scene_wake_cannot_add_repeated_alignment_holds(self):
         self.motion.realign()
-        self.motion.index = 3
-        self.motion.presented = self.now.value_ns - 1_000_000_000
+        self.motion.check.presented = self.now.value_ns - 1_000_000_000
         runtime, signature = self.waiting_runtime()
         for n in range(10):
             now = timestamp(self.now.value_ns + n*4_000_000)
             self.motion.observe(self.quad, now, now)
             self.submit(runtime, self.pair, now, signature)
         runtime.dot.submit.assert_called_once()
-        self.assertEqual(self.motion.hold, [self.now.value_ns])
+        self.assertEqual(self.motion.check.hold, [self.now.value_ns])
 
     def test_scene_wake_cannot_replay_across_loss_cancellation_or_staleness(self):
         for case in ("loss", "realign", "stop", "unconfirmed", "stale", "changed time"):
             with self.subTest(case=case):
                 self.motion = HeadMotion([DISPLAY], (0, 0))
-                self.motion.reference, self.motion.registering = self.quad, False
+                self.motion.reference, self.motion.check = self.quad, None
                 self.session.set_motion(self.motion)
                 runtime, signature = self.waiting_runtime()
                 now, pair = self.now, self.pair
@@ -306,12 +409,11 @@ class MotionTests(unittest.TestCase):
 
     def test_alignment_needs_distinct_gaze_samples_and_correct_saved_fit(self):
         self.motion.realign()
-        self.motion.index = 3
-        self.motion.presented = self.now.value_ns - 1_000_000_000
+        self.motion.check.presented = self.now.value_ns - 1_000_000_000
         self.motion.observe(self.quad, self.now, self.now)
         for _ in range(30):
             self.session.estimate(self.pair, self.now)
-        self.assertEqual(len(self.motion.hold), 1)
+        self.assertEqual(len(self.motion.check.hold), 1)
         for n in range(1, 14):
             stamp = timestamp(self.now.value_ns + n*32_000_000)
             self.motion.observe(self.quad, stamp, stamp)
@@ -407,6 +509,14 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIsNone(self.motion.error)
         self.assertTrue(self.motion.poses)
 
+    def test_a_silent_camera_ends_the_last_correction_and_clears_the_dot(self):
+        def corrected():
+            self.motion.sample_pose = self.now
+
+        self.play(["image", corrected] + ["pause"] * 5)
+        self.assertFalse(self.motion.fresh)
+        self.runtime.dot.clear.assert_called()
+
     def test_a_camera_that_starts_slowly_is_named_but_still_used(self):
         seen, logs = self.play(["pause"] * 12 + ["image"] * 2)
         self.assertEqual(logs, ["The scene camera is sending no images"])
@@ -493,7 +603,7 @@ class PreviewFailureTests(unittest.TestCase):
 
     def test_a_correction_error_ends_the_preview_not_eye_tracking(self):
         quad = np.float32([[240, 130], [720, 130], [720, 400], [240, 400]])
-        self.motion.reference, self.motion.registering = quad, False
+        self.motion.reference, self.motion.check = quad, None
         self.motion.observe(quad, self.now, self.now)
         bug = ZeroDivisionError("bug")
         pair = eyes("still", 0, (.5, .5), self.now.value_ns, np.random.default_rng(1))
@@ -503,4 +613,5 @@ class PreviewFailureTests(unittest.TestCase):
         self.assertIs(logs.records[0].exc_info[1], bug)
         self.assertEqual(self.motion.error, INTERNAL_PROBLEM)
         self.assertTrue(self.motion.stop.is_set())
+        self.assertFalse(self.motion.poses)
         self.assert_eyes_still_work()
