@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 if TYPE_CHECKING:
     from .desktop import Pixel, Point
+    from .fit_dots import TargetToken
     from .fit_screens import FitSurface
-    from .tracking import TargetToken
 
 
 class FitMarker(Protocol):

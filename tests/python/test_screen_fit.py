@@ -16,13 +16,13 @@ class ScreenFitTests(rig.ControllerTest):
     def test_a_screen_fit_advances_by_itself_once_each_dot_was_seen(self):
         self.start_fit()
         session = self.runtime.session
-        self.assertTrue(session.presentation_required)
+        self.assertTrue(session.dots.wait_for_paint)
         self.assertIsNone(self.runtime.dot.last_valid_sample)
         self.capture_dot()
-        self.assertEqual(session.target_number()[0], 1)
+        self.assertEqual(session.dots.number[0], 1)
         self.acknowledge()
         self.feed(600 * MS)
-        self.assertEqual(session.target_number()[0], 2)
+        self.assertEqual(session.dots.number[0], 2)
 
     def test_calibrate_click_tolerates_one_lost_frame_after_steady_tracking(self):
         # The steadied button stays enabled through a single lost frame; the
@@ -70,7 +70,7 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertAlmostEqual(state["progress"], 0.25)
         self.assertAlmostEqual(self.marker.show.call_args.kwargs["progress"], 0.25)
         self.assertEqual(self.marker.show.call_args.kwargs["label"], "Hold")
-        self.assertEqual(self.runtime.session.completed, 0)
+        self.assertEqual(self.runtime.session.dots.completed, 0)
         self.assertFalse(self.state()["output"]["visible"])
 
     def test_accepted_feedback_and_next_point_have_consistent_published_counts(self):
@@ -88,7 +88,7 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["phase"], "presenting")
         self.assertEqual(state["samples"], 0)
-        self.assertEqual(self.runtime.session.completed, 1)
+        self.assertEqual(self.runtime.session.dots.completed, 1)
 
     def test_pause_during_feedback_preserves_progress_and_never_duplicates_training(self):
         self.start_fit()
@@ -98,14 +98,14 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertEqual(state["phase"], "paused")
         self.assertEqual(state["progress"], 1)
         self.assertEqual(state["target"], [1, 10])
-        training = list(self.runtime.session.training)
+        training = list(self.runtime.session.phase.rows)
         self.feed(5_000 * MS)
         self.command(self.controller.resume_screen_fit)
         self.acknowledge()
         self.feed(600 * MS)
-        self.assertEqual(self.runtime.session.completed, 1)
-        self.assertEqual(self.runtime.session.training, training)
-        self.assertEqual(self.runtime.session.target_number(), (2, 10))
+        self.assertEqual(self.runtime.session.dots.completed, 1)
+        self.assertEqual(self.runtime.session.phase.rows, training)
+        self.assertEqual(self.runtime.session.dots.number, (2, 10))
 
     def test_pause_mid_capture_discards_only_partial_progress_and_hides_reference(self):
         self.start_fit()
@@ -119,14 +119,14 @@ class ScreenFitTests(rig.ControllerTest):
         self.assertEqual(state["target"], [2, 10])
         self.assertEqual(state["progress"], 0)
         self.assertEqual(state["samples"], 0)
-        self.assertEqual(self.runtime.session.completed, 1)
+        self.assertEqual(self.runtime.session.dots.completed, 1)
         self.marker.hide.assert_called()
 
     def test_output_stays_hidden_until_all_independent_checks_and_final_feedback_pass(self):
         self.start_fit()
         for number in range(1, 11):
             self.capture_dot()
-            self.assertEqual(self.runtime.session.completed, number)
+            self.assertEqual(self.runtime.session.dots.completed, number)
             self.assertFalse(self.state()["output"]["visible"])
             self.assertIsNone(self.runtime.dot.last_valid_sample)
             self.acknowledge()
@@ -153,16 +153,16 @@ class ScreenFitTests(rig.ControllerTest):
             Display("left", -1200, 0, 1200, 700),
             Display("main", 0, 0, 1200, 700, True)))
         self.start_fit()
-        total = self.runtime.session.target_number()[1]
+        dots = self.runtime.session.dots
+        total = dots.number[1]
         for number in range(total):
             self.capture_dot()
-            self.assertEqual(self.runtime.session.completed, number + 1)
+            self.assertEqual(dots.completed, number + 1)
             self.acknowledge()
             self.feed(600 * MS)
         self.assertEqual(self.runtime.session.stage, "live")
-        self.assertEqual(self.runtime.session.metrics["held_out_targets"],
-                         len(self.runtime.session.validation_targets))
-        self.assertGreater(len(self.runtime.session.train_targets), 8)
+        self.assertEqual(self.runtime.session.metrics["held_out_targets"], len(dots.checks))
+        self.assertGreater(len(dots.train), 8)
         self.gaze((0.25, 0.5))
         # The dot confirms a saccade on its second frame (a one-frame jump
         # could be an outlier).
@@ -197,10 +197,10 @@ class ReplacingAFitTests(rig.ControllerTest):
         saved = store.path.read_bytes()
         self.start_fit()
         session = self.runtime.session
-        for _ in range(session.target_number()[1]):
+        for _ in range(session.dots.number[1]):
             self.capture_dot()
             if session.stage == "validate":
-                session.checks.dots[-1] = replace(session.checks.dots[-1], miss=(0.25, 0.0))
+                session.phase.checks.dots[-1] = replace(session.phase.checks.dots[-1], miss=(0.25, 0.0))
             self.acknowledge()
             self.feed(600 * MS)
         self.assertTrue(self.controller.has_mapping)
@@ -254,10 +254,10 @@ class ReplacingAFitTests(rig.ControllerTest):
         self.saved_fit()
         self.start_fit()
         session = self.runtime.session
-        for _ in range(session.probe_index):
+        for _ in range(session.phase.probe_index):
             self.finish_dot()
-        center, target = session.training[0]
-        session.training[0] = (tuple(value + 0.04 for value in center), target)
+        first = session.phase.first
+        session.phase.first = first._replace(center=tuple(value + 0.04 for value in first.center))
         self.wait_for_dot()
         self.hold_still()
         self.assertFalse(self.controller.has_mapping)
@@ -339,6 +339,20 @@ class ReplacingAFitTests(rig.ControllerTest):
         store, fit_id = self.unsaved_fit()
         self.controller.close()
         self.assertEqual(store.load()[1]["calibration_id"], fit_id)
+
+    def test_an_unsaved_fit_is_tried_once_more_before_another_layout_takes_over(self):
+        self.new_store()
+        self.controller.update_displays((replace(rig.SCREEN, width=1920, height=1080),))
+        self.complete_fit()
+        other_id = self.runtime.session.calibration_id
+        self.controller.update_displays((rig.SCREEN,))
+        with patch("eyetrack_sdk.calibration_store.write_json", side_effect=OSError("disk full")):
+            self.complete_fit()
+        fit_id = self.runtime.session.calibration_id
+        for width, height, expected in ((1920, 1080, other_id), (1200, 700, fit_id)):
+            self.controller.update_displays((replace(rig.SCREEN, width=width, height=height),))
+            self.controller.tick()
+            self.assertEqual(self.runtime.session.calibration_id, expected)
 
     def test_an_unsaved_fit_is_not_written_once_the_glasses_may_have_moved(self):
         store, _ = self.unsaved_fit()

@@ -5,20 +5,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .calibration_store import SavedFit, same_setup
+from .calibration_store import Fingerprint, SavedFit, same_setup
 from .camera_profile import EYE_ROLES
 from .camera_settings import device_key
 from .desktop import Display, Pixel, Point, desktop_frame, desktop_targets
 from .errors import CommandError
+from .fit_dots import FitDots
+from .hold import Hold
 from .presentation import ReferencePresenter
 from .pupil_detector import DEFAULT_DETECTOR
-from .tracking import (
-    QUICK_TRAIN_TARGETS,
-    QUICK_VALIDATION_TARGETS,
-    TRAIN_TARGETS,
-    VALIDATION_TARGETS,
-    CalibrationSession,
-)
+from .tracking import QUICK_TRAIN_TARGETS, QUICK_VALIDATION_TARGETS, TRAIN_TARGETS, VALIDATION_TARGETS
 
 if TYPE_CHECKING:
     from .shared_tracking import SharedTracking
@@ -41,9 +37,8 @@ class FitPlan:
 
 def fit_seconds(targets: int) -> int:
     """Time on the dots without pauses or retries."""
-    session = CalibrationSession
-    waiting = session.START_NS + session.VALIDATION_START_NS
-    showing = targets * (session.SETTLE_NS + session.COLLECT_NS + session.FEEDBACK_NS)
+    waiting = FitDots.START_NS + FitDots.CHECKS_START_NS
+    showing = targets * (FitDots.SETTLE_NS + Hold.DURATION_NS + FitDots.FEEDBACK_NS)
     moving = (targets - 1) * ReferencePresenter.TRANSIT_SECONDS
     return round((waiting + showing) / 1e9 + moving + targets * TARGET_OVERHEAD_SECONDS)
 
@@ -108,23 +103,24 @@ class FitScreens:
         """The same for the screens one fit covers, to save with it."""
         return _known_monitors(self.surface(scope).displays)
 
-    def fingerprint(self, runtime: SharedTracking, scope: str) -> dict[str, Any]:
-        """What a saved fit depends on: which camera is each eye and how it is
-        mounted, the capture mode, and the screens it covers."""
+    def fingerprint(self, runtime: SharedTracking, scope: str) -> Fingerprint:
+        """What a fit made here and now depends on."""
         eyes = {config.role: [device_key(config.device_instance_id, config.platform), int(config.orientation)]
                 for config in runtime.profile if config.role in EYE_ROLES}
-        screen: dict[str, Any] = {"displays": [_saved_screen(display) for display in self.displays]}
+        screens = self.surface(scope).displays if scope == "main" else self.displays
+        fingerprint: Fingerprint = {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": False,
+                                    "displays": [_saved_screen(display) for display in screens]}
         if scope == "main":
-            screen = {"scope": "main", "displays": [_saved_screen(self.surface(scope).displays[0])]}
+            fingerprint["scope"] = "main"
         if runtime.detector != DEFAULT_DETECTOR:
-            screen["detector"] = runtime.detector
-        return {"eyes": eyes, "eye_mode": runtime.eye_mode, "world": False, **screen}
+            fingerprint["detector"] = runtime.detector
+        return fingerprint
 
-    def fingerprints(self, runtime: SharedTracking) -> list[dict[str, Any]]:
+    def fingerprints(self, runtime: SharedTracking) -> list[Fingerprint]:
         """Every saved fit that could be used here, the widest first."""
         return [self.fingerprint(runtime, scope) for scope in (("all", "main") if self.main_is_known else ("all",))]
 
-    def fingerprints_for(self, runtime: SharedTracking, scope: str) -> list[dict[str, Any]]:
+    def fingerprints_for(self, runtime: SharedTracking, scope: str) -> list[Fingerprint]:
         """The saved fits for one choice of screens. With one screen, "main" and "all" are the same."""
         return self.fingerprints(runtime) if len(self.displays) == 1 else [self.fingerprint(runtime, scope)]
 
