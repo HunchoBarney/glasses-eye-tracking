@@ -149,9 +149,9 @@ class SetupTests(rig.SavedWearerTest):
         cameras = {camera.device_id: camera for camera in self.world.cameras()}
         eyes = tuple(cameras[config.device_instance_id] for role in ("right_eye", "left_eye")
                      for config in saved if config.role == role)
-        before = shell.controller.runtime_id
+        before = shell.controller.cameras.runtime_id
         shell.setup.begin(CameraPlan(eyes, None, scene_changed=True), self.wearer.name)
-        self.wait_for(lambda: shell.controller.runtime_id != before and shell.setup.views_ready(), 5)
+        self.wait_for(lambda: shell.controller.cameras.runtime_id != before and shell.setup.views_ready(), 5)
         self.assertTrue(shell.setup.assignment_confirmed())
 
     def test_someone_new_is_saved_once_their_fit_has_passed(self):
@@ -159,8 +159,8 @@ class SetupTests(rig.SavedWearerTest):
         window = shell.open_setup(new_wearer=True)
         self.wait_for(lambda: window.flow.plan is not None, 3)
         shell.setup.begin(window.flow.plan, "Sam")
-        shell.controller.calibration_store.save(*self.wearer.store.load())
-        self.wait_for(lambda: shell.controller.has_mapping, 5)
+        shell.controller.fit.store.save(*self.wearer.store.load())
+        self.wait_for(lambda: shell.controller.fit.usable, 5)
         window.flow.step = "done"
         window.close()
         self.assertEqual(shell.wearers.current().name, "Sam")

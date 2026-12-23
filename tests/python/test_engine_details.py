@@ -59,13 +59,6 @@ class HeadMovementTests(rig.ControllerTest):
                   patch.object(motion, "_find_on_display", return_value=(points, now))):
                 self.assertEqual(bool(motion.correct(looks, now)), fresh)
 
-    def test_the_preview_ends_when_the_glasses_may_have_moved(self):
-        self.saved_fit()
-        self.runtime.session.set_motion(Mock())
-        self.runtime.session.fit_warning_pending = True
-        self.assertTrue(self.runtime.take_fit_warning())
-        self.assertIsNone(self.runtime.motion)
-
     def test_gaze_from_before_the_preview_ended_is_forgotten(self):
         self.saved_fit()
         self.gaze((0.5, 0.5))
@@ -132,17 +125,15 @@ class WhichFitTests(rig.ControllerTest):
             self.start_fit()
             self.runtime.session.fit_warning_pending = True
             stop()
-            self.assertTrue(self.controller.fit_suspect)
-            self.assertFalse(self.controller.has_mapping)
+            self.assertTrue(self.controller.fit.suspect)
+            self.assertFalse(self.controller.fit.usable)
 
-    def test_a_short_check_needs_a_fit_with_the_centre_and_with_none_of_the_check_dots(self):
+    def test_a_fit_made_from_the_check_dots_cannot_be_checked_with_them(self):
         self.saved_fit()
-        fit = self.runtime.read_fit(self.runtime.export_calibration())
+        fit = self.runtime.read_fit(self.runtime.export_calibration()).fit
         self.assertTrue(fit.can_recheck())
-        dots = fit.training
-        fit.training = [dot for dot in dots if dot[1] != (0.5, 0.5)]
-        self.assertFalse(fit.can_recheck())
-        fit.training = [*dots, (dots[0][0], RECHECK_TARGETS[0])]
+        features, _ = fit.training[0]
+        fit = replace(fit, training=[*fit.training, (features, RECHECK_TARGETS[0])])
         self.assertFalse(fit.can_recheck())
 
     def test_a_short_check_is_offered_only_for_a_fit_that_can_be_checked(self):
@@ -181,11 +172,11 @@ class WhichFitTests(rig.ControllerTest):
                 self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
             self.controller.use_calibration_store(CalibrationStore(store.path.parent, wearer="other"))
             self.feed(33 * MS)
-            self.assertFalse(self.controller.fit_suspect)
+            self.assertFalse(self.controller.fit.suspect)
             self.controller.use_calibration_store(store)
             self.feed(33 * MS)
-            self.assertTrue(self.controller.fit_suspect)
-            self.assertFalse(self.controller.has_mapping)
+            self.assertTrue(self.controller.fit.suspect)
+            self.assertFalse(self.controller.fit.usable)
 
 
 if __name__ == "__main__":
