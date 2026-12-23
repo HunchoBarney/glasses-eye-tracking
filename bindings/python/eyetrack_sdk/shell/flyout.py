@@ -11,11 +11,11 @@ from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout,
 
 from . import theme
 from .instrument import Illustration
-from .widgets import Icon, Label, Switch, Wordmark, button
+from .widgets import Icon, Label, Switch, Wordmark, button, paint_row
 
 if TYPE_CHECKING:
-    from PySide6.QtCore import QEvent, QRect
-    from PySide6.QtGui import QEnterEvent, QKeyEvent, QPaintEvent, QScreen
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QKeyEvent, QPaintEvent, QScreen
     from PySide6.QtWidgets import QLayout
 
     from ..status import Status
@@ -56,12 +56,12 @@ class MenuRow(QAbstractButton):
                  trailing: QWidget | None = None, accent: bool = False, tile: bool = False) -> None:
         super().__init__()
         self.command = command
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # Paints again when the mouse comes and goes.
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(86 if tile else 42)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(text)
         self.accent = accent
-        self._hover = False
         self.tile = tile
         layout = QVBoxLayout(self) if tile else QHBoxLayout(self)
         layout.setContentsMargins(10, 18 if tile else 0, 10, 10 if tile else 0)
@@ -79,14 +79,6 @@ class MenuRow(QAbstractButton):
         if trailing is not None:
             layout.addWidget(trailing)
 
-    def enterEvent(self, _event: QEnterEvent) -> None:
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, _event: QEvent) -> None:
-        self._hover = False
-        self.update()
-
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
@@ -97,15 +89,10 @@ class MenuRow(QAbstractButton):
 
     def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(theme.SIGNAL), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
-        fill = p.border if self.isDown() else p.hover if self._hover else p.surface
-        painter.setBrush(QColor(p.text if self.accent else fill))
+        fill = p.border if self.isDown() else p.hover if self.underMouse() else p.surface
         radius = 20 if self.command in ("settings", "quit") or self.accent else 7
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
+        painter = paint_row(self, p.text if self.accent else fill, radius)
         if self.tile:
-            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(p.border if self.isDown() else p.raised))
             radius = 17 if self.isDown() else 19
             painter.drawEllipse(self.symbol.geometry().center(), radius, radius)

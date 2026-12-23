@@ -3,17 +3,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import theme
 from .settings_pages import CamerasPage, DiagnosticsPage, DotPage, GeneralPage, ShortcutsPage, WearersPage
-from .widgets import Icon, Label, Wordmark
+from .widgets import Icon, Label, Wordmark, paint_row
 
 if TYPE_CHECKING:
-    from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QCloseEvent, QEnterEvent, QHideEvent, QKeyEvent, QMouseEvent, QPaintEvent, QShowEvent
+    from PySide6.QtGui import QCloseEvent, QHideEvent, QKeyEvent, QMouseEvent, QPaintEvent, QShowEvent
 
     from .app import TrayApp
     from .settings_pages import SettingsPage
@@ -36,7 +35,8 @@ class NavItem(QWidget):
 
     def __init__(self, key: str, text: str, icon_name: str) -> None:
         super().__init__()
-        self.key, self.selected, self._hover = key, False, False
+        self.key, self.selected = key, False
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # Paints again when the mouse comes and goes.
         self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -56,14 +56,6 @@ class NavItem(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if selected else Qt.FocusPolicy.ClickFocus)
         self.update()
 
-    def enterEvent(self, _event: QEnterEvent) -> None:
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, _event: QEvent) -> None:
-        self._hover = False
-        self.update()
-
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
             self.clicked.emit(self.key)
@@ -80,12 +72,7 @@ class NavItem(QWidget):
 
     def paintEvent(self, _event: QPaintEvent) -> None:
         p = theme.current()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(theme.SIGNAL), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.hover if self._hover else p.surface))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter = paint_row(self, p.hover if self.underMouse() else p.surface, 8)
         painter.setBrush(QColor(p.text if self.selected else p.raised))
         painter.drawEllipse(QPointF(21, 22), 16, 16)
 

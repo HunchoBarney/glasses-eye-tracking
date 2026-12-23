@@ -187,6 +187,17 @@ class Wordmark(QWidget):
         painter.drawEllipse(QPointF(141, 12), 4, 4)
 
 
+def paint_row(row: QWidget, fill: str, radius: float) -> QPainter:
+    """Start painting a row with its rounded box, which has a red edge when the row has the keyboard."""
+    painter = QPainter(row)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(theme.SIGNAL), 2) if row.hasFocus() else Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(fill))
+    painter.drawRoundedRect(QRectF(row.rect()).adjusted(1, 1, -1, -1), radius, radius)
+    painter.setPen(Qt.PenStyle.NoPen)
+    return painter
+
+
 class Label(QLabel):
     def __init__(self, text: str = "", *, size: int = 14, weight: QFont.Weight = QFont.Weight.Normal,
                  role: str | None = None, wrap: bool = False, display: bool = False,
