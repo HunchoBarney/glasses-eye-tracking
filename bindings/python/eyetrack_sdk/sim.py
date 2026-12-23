@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from .tracking import Targets
 
 Shift = tuple[int, int]  # How far an arm has moved an eye camera, in pixels.
+Span = tuple[int, int]  # The open columns of one row: the first, and the one after the last.
 
 W, H = 320, 240
 EYE_DEVICES = (r"USB\VID_32E4&PID_9230&MI_00\7&1A2B3C&0&0000", r"USB\VID_32E4&PID_9230&MI_00\7&4D5E6F&0&0002")
@@ -50,88 +51,107 @@ def _opening(t: float) -> float:
     return math.pow(max(0.0, math.sin(math.pi * t)), 0.85)
 
 
+def _draw_column(rows: list[bytearray], x: int, top: int, bottom: int, level: int) -> None:
+    """Paint the pixels from top up to bottom, those outside the picture left out."""
+    if 0 <= x < W:
+        for y in range(max(0, top), min(H, bottom)):
+            rows[y][x] = level
+
+
+def _draw_between_lids(data: bytearray, spans: list[Span | None], y: int, left: int, right: int, level: int) -> None:
+    span = spans[y] if 0 <= y < H else None
+    if span is not None:
+        left, right = max(span[0], left), min(span[1], right)
+        if left < right:
+            data[(y * W + left) * 3:(y * W + right) * 3] = bytes((level,)) * ((right - left) * 3)
+
+
 class _EyeArt:
-    """Drawn upright eye images for one physical eye, cached per camera pose."""
+    """Drawn upright eye images for one physical eye, cached per camera pose. In pixels and grey levels."""
+    CORNERS, MIDDLE = (40, 280), 120  # The lids meet at these columns, on this row.
+    UPPER_LID, LOWER_LID = 70, 42  # How far each lid is from the middle where the eye is widest open.
+    CLOSED_LID = 10  # How far a closed lid hangs down there.
+    BROW = 22  # Its row, and how far it fades out above and below.
+    CARUNCLE = 14, 8  # The pink corner beside the nose: how far inside the opening, and its radius.
+    IRIS, PUPIL = (48, 46, 95), (17, 14, 22)  # Half the width, half the height and the grey level.
+    SCLERA, LASH, LID_EDGE, CLOSED_EDGE, CARUNCLE_LEVEL, GLINT = 215, 40, 30, 45, 120, 250
 
     def __init__(self, side: str):
         self.side = side
-        self._bases: dict[tuple[Shift, bool], tuple[bytes, list[tuple[int, int] | None]]] = {}
+        self.nose_left = side == "right"
+        self._bases: dict[tuple[Shift, bool], tuple[bytes, list[Span | None]]] = {}
 
-    def base(self, shift: Shift, closed: bool) -> tuple[bytes, list[tuple[int, int] | None]]:
+    def base(self, shift: Shift, closed: bool) -> tuple[bytes, list[Span | None]]:
+        """The eye without its pupil, and which columns of each row are open between the lids."""
         key = (shift, closed)
-        if key in self._bases:
-            return self._bases[key]
-        ox, oy = shift
-        data = bytearray(W * H * 3)
-        nasal_left = self.side == "right"
+        if key not in self._bases:
+            rows = self._face(shift)
+            spans = self._closed_lid(rows, shift) if closed else self._opening(rows, shift)
+            data = bytearray(W * H * 3)
+            data[0::3] = data[1::3] = data[2::3] = b"".join(rows)
+            self._bases[key] = bytes(data), spans
+        return self._bases[key]
+
+    def _face(self, shift: Shift) -> list[bytearray]:
+        """Skin and brow. Both change towards the temple, so the two eyes look different."""
         rows = []
         for y in range(H):
-            line = bytearray()
+            brow = max(0.0, 1 - abs(y - (self.BROW + shift[1])) / self.BROW)
+            row = bytearray()
             for x in range(W):
-                value = 150 + 30 * x / W - 20 * y / H
-                nasal = (W - x) if nasal_left else x
-                value -= max(0.0, 45 - nasal * 0.6)
-                brow = max(0.0, 1 - abs(y - (22 + oy)) / 22) * max(0.0, (x / W - 0.3) if nasal_left else (0.7 - x / W))
-                value -= 60 * brow
-                line.append(int(max(0, min(255, value))))
-            rows.append(line)
-        spans: list[tuple[int, int] | None] = [None] * H
-        if not closed:
-            left, right = 40 + ox, 280 + ox
-            for x in range(max(0, left), min(W, right)):
-                t = (x - left) / (right - left)
-                skew = (1 - t) if nasal_left else t
-                top = 120 + oy - 70 * _opening(t) * (0.9 + 0.2 * skew)
-                bottom = 120 + oy + 42 * _opening(t)
-                for y in range(max(0, int(top)), min(H, int(bottom) + 1)):
-                    rows[y][x] = 215
-                    span = spans[y]
-                    spans[y] = (x, x + 1) if span is None else (min(span[0], x), max(span[1], x + 1))
-                for lash in range(int(top) - 9, int(top) - 1):
-                    if 0 <= lash < H and x % 9 < 2:
-                        rows[lash][x] = 40
-                if 0 <= int(top) < H:
-                    rows[int(top)][x] = 30
-            caruncle = (left + 14, 120 + oy) if nasal_left else (right - 14, 120 + oy)
-            for y in range(caruncle[1] - 8, caruncle[1] + 8):
-                for x in range(caruncle[0] - 8, caruncle[0] + 8):
-                    if 0 <= x < W and 0 <= y < H and math.hypot(x - caruncle[0], y - caruncle[1]) < 8:
-                        rows[y][x] = 120
-        else:
-            for x in range(40 + ox, 280 + ox):
-                if 0 <= x < W:
-                    t = (x - 40 - ox) / 240
-                    y = int(128 + oy + 10 * _opening(t))
-                    for lid in range(y - 2, y + 2):
-                        if 0 <= lid < H:
-                            rows[lid][x] = 45
-        for y, line in enumerate(rows):
-            data[y * W * 3:(y + 1) * W * 3] = bytes(value for value in line for _ in range(3))
-        self._bases[key] = (bytes(data), spans)
-        return self._bases[key]
+                from_temple = W - x if self.nose_left else x
+                skin = 150 + 30 * x / W - 20 * y / H - max(0.0, 45 - from_temple * 0.6)
+                value = skin - 60 * (brow * max(0.0, 0.7 - from_temple / W))
+                row.append(int(max(0, min(255, value))))
+            rows.append(row)
+        return rows
+
+    def _opening(self, rows: list[bytearray], shift: Shift) -> list[Span | None]:
+        """The white of the eye between two lids, with lashes on the upper one."""
+        spans: list[Span | None] = [None] * H
+        left, right = (corner + shift[0] for corner in self.CORNERS)
+        middle = self.MIDDLE + shift[1]
+        for x in range(max(0, left), min(W, right)):
+            t = (x - left) / (right - left)
+            to_nose = (1 - t) if self.nose_left else t
+            top = middle - self.UPPER_LID * _opening(t) * (0.9 + 0.2 * to_nose)
+            bottom = middle + self.LOWER_LID * _opening(t)
+            for y in range(max(0, int(top)), min(H, int(bottom) + 1)):
+                rows[y][x] = self.SCLERA
+                span = spans[y]
+                spans[y] = (x if span is None else span[0]), x + 1
+            if x % 9 < 2:
+                _draw_column(rows, x, int(top) - 9, int(top) - 1, self.LASH)
+            _draw_column(rows, x, int(top), int(top) + 1, self.LID_EDGE)
+        inset, radius = self.CARUNCLE
+        corner = left + inset if self.nose_left else right - inset
+        for x in range(corner - radius, corner + radius):
+            for y in range(middle - radius, middle + radius):
+                if math.hypot(x - corner, y - middle) < radius:
+                    _draw_column(rows, x, y, y + 1, self.CARUNCLE_LEVEL)
+        return spans
+
+    def _closed_lid(self, rows: list[bytearray], shift: Shift) -> list[Span | None]:
+        """One dark curve where the lids meet, a little below the middle of the open eye."""
+        left, right = (corner + shift[0] for corner in self.CORNERS)
+        for x in range(left, right):
+            y = int(self.MIDDLE + 8 + shift[1] + self.CLOSED_LID * _opening((x - left) / (right - left)))
+            _draw_column(rows, x, y - 2, y + 2, self.CLOSED_EDGE)
+        return [None] * H
 
     def frame(self, shift: Shift, closed: bool, pupil: Point | None) -> bytes:
         base, spans = self.base(shift, closed)
-        data = bytearray(base)
         if closed or pupil is None:
-            return bytes(data)
+            return base
+        data = bytearray(base)
         px, py = pupil
-        for radius_x, radius_y, value in ((48, 46, 95), (17, 14, 22)):
-            for y in range(max(0, int(py - radius_y)), min(H, int(py + radius_y) + 1)):
-                span = spans[y]
-                if span is None:
-                    continue
+        for radius_x, radius_y, level in (self.IRIS, self.PUPIL):
+            for y in range(int(py - radius_y), int(py + radius_y) + 1):
                 half = radius_x * math.sqrt(max(0.0, 1 - ((y - py) / radius_y) ** 2))
-                a, b = max(span[0], int(px - half)), min(span[1], int(px + half) + 1)
-                if a < b:
-                    data[(y * W + a) * 3:(y * W + b) * 3] = bytes((value,)) * ((b - a) * 3)
-        gx, gy = int(px + 9), int(py - 8)
-        for y in range(gy - 2, gy + 3):
-            span = spans[y] if 0 <= y < H else None
-            if span:
-                a, b = max(span[0], gx - 2), min(span[1], gx + 3)
-                if a < b:
-                    data[(y * W + a) * 3:(y * W + b) * 3] = b"\xfa" * ((b - a) * 3)
+                _draw_between_lids(data, spans, y, int(px - half), int(px + half) + 1, level)
+        glint_x, glint_y = int(px + 9), int(py - 8)
+        for y in range(glint_y - 2, glint_y + 3):
+            _draw_between_lids(data, spans, y, glint_x - 2, glint_x + 3, self.GLINT)
         return bytes(data)
 
     def pupil_visible(self, shift: Shift, pupil: Point) -> bool:
