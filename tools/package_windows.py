@@ -4,15 +4,17 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import marshal
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from importlib import metadata
+from importlib.util import MAGIC_NUMBER, cache_from_source, source_hash
 from pathlib import Path, PurePath
 from typing import Any
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import sdk_path
 
@@ -35,7 +37,10 @@ PYTHON_EXTENSIONS = ("_asyncio", "_bz2", "_ctypes", "_decimal", "_elementtree", 
                      "_multiprocessing", "_overlapped", "_queue", "_socket", "_uuid", "_wmi",
                      "pyexpat", "select", "unicodedata")
 PYTHON_LIBRARIES = ("libcrypto-3.dll", "libffi-8.dll", "zlib1.dll")
+PYTHON_LIBRARY = "python313.zip"
 UNUSED_STDLIB = {"idlelib", "ensurepip", "tkinter", "test"}
+# From PEP 552: before each use, Python compares the hash in a compiled file with the source beside it.
+CHECK_SOURCE_HASH = (0b11).to_bytes(4, "little")
 SELF_TEST_SECONDS = 30
 
 
@@ -121,8 +126,8 @@ def copy_python(runtime: Path) -> None:
     for name in (*(f"{name}.pyd" for name in PYTHON_EXTENSIONS), *PYTHON_LIBRARIES):
         copy(base / "DLLs" / name, runtime / name)
     copy(base / "LICENSE.txt", runtime / "notices/Python/LICENSE.txt")
-    zip_stdlib(base / "Lib", runtime / "python313.zip")
-    (runtime / "python313._pth").write_text("python313.zip\n.\nLib\nbindings/python\n", encoding="ascii")
+    zip_stdlib(base / "Lib", runtime / PYTHON_LIBRARY)
+    (runtime / "python313._pth").write_text(f"{PYTHON_LIBRARY}\n.\nLib\nbindings/python\n", encoding="ascii")
 
 
 def zip_stdlib(lib: Path, target: Path) -> None:
@@ -144,6 +149,26 @@ def copy_app(folder: Path) -> None:
         copy(ROOT / name, runtime / name)
     copy(PORTABLE / "eyetrack.pyw", runtime / "tools/eyetrack.pyw")
     copy(PORTABLE / "Read Me.txt", folder / "Read Me.txt")
+
+
+def compiled(source: bytes, name: str) -> bytes:
+    """What Python would write to a .pyc file. If the source is replaced later, Python ignores this and reads that."""
+    code = compile(source, name, "exec", dont_inherit=True)
+    return MAGIC_NUMBER + CHECK_SOURCE_HASH + source_hash(source) + marshal.dumps(code)
+
+
+def compile_sources(runtime: Path, names: list[str]) -> None:
+    """Add a compiled file for each source, so that EyeTrack need not compile them at every start."""
+    with ZipFile(runtime / PYTHON_LIBRARY, "a") as library:
+        for name in names:
+            source = runtime / name
+            if source.is_file():
+                target = Path(cache_from_source(source))
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(compiled(source.read_bytes(), name))
+            else:
+                member = library.getinfo(name.removeprefix(f"{PYTHON_LIBRARY}/"))
+                library.writestr(ZipInfo(f"{member.filename}c", member.date_time), compiled(library.read(member), name))
 
 
 def make_icon(build: Path) -> None:
@@ -178,28 +203,38 @@ def assemble(work: Path) -> Path:
     versions = {"EyeTrack": commit, "CPython": sys.version.split()[0], **wheels}
     (runtime / "notices/versions.txt").write_text(
         "".join(f"{name} {version}\n" for name, version in versions.items()), encoding="utf-8")
+    compile_sources(runtime, loaded_sources(folder, work / "First start"))
     return folder
 
 
-def smoke_test(folder: Path, scratch: Path) -> None:
-    """Start the app from a new place with nothing of this PC's setup, then without its library."""
-    scratch.mkdir()
+def self_test(folder: Path, scratch: Path, **options: Any) -> subprocess.CompletedProcess[bytes]:
+    """Start the packaged app on simulated eyes, with nothing of this PC's setup."""
+    scratch.mkdir(exist_ok=True)
     isolated = dict.fromkeys(("APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "PYTHONPATH", "PYTHONHOME",
                               "QT_PLUGIN_PATH"), str(scratch))
     env = {**os.environ, **isolated, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
+    return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
+                          timeout=SELF_TEST_SECONDS, check=False, **options)
 
-    def self_test(**options: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run([folder / "EyeTrack.exe", "--self-test"], cwd=scratch, env=env,
-                              timeout=SELF_TEST_SECONDS, check=False, **options)
 
+def loaded_sources(folder: Path, scratch: Path) -> list[str]:
+    """The Python files the app loads, as its self-test lists them."""
+    test = self_test(folder, scratch, capture_output=True)
+    if test.returncode != 0:
+        raise RuntimeError(f"The packaged app did not pass its self-test:\n{test.stderr.decode(errors='replace')}")
+    return test.stdout.decode().splitlines()
+
+
+def smoke_test(folder: Path, scratch: Path) -> None:
+    """Start the app from a new place, then without its library."""
     # No output is captured here: like a double-clicked app, it must work without any.
-    if self_test().returncode != 0:
-        errors = self_test(capture_output=True).stderr.decode(errors="replace")
-        raise RuntimeError(f"The packaged app did not pass its self-test:\n{errors}")
+    if self_test(folder, scratch).returncode != 0:
+        loaded_sources(folder, scratch)  # Fails again, and says why.
+        raise RuntimeError("The packaged app passes its self-test only while its output is captured")
     library = folder / "runtime/eyetrack_sdk.dll"
     hidden = library.rename(scratch / library.name)
     try:
-        if self_test().returncode != 1:
+        if self_test(folder, scratch).returncode != 1:
             raise RuntimeError("Missing SDK did not trigger recovery")
     finally:
         hidden.rename(library)
