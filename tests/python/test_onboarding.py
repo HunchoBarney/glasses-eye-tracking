@@ -386,6 +386,23 @@ class FitCheckTests(unittest.TestCase):
         self.assertEqual(flow.step, "screen")
         self.assertFalse(env.calls)
 
+    def test_a_pupil_is_good_up_to_each_edge_of_the_box_and_close_just_beside_it(self):
+        def view_of(point):
+            check = FitCheck()
+            for step in range(20):
+                check.observe("right_eye", point, step * 33 * MS)
+            eye = check.status(20 * 33 * MS)["eyes"]["right_eye"]
+            return eye["box"], eye["view"]
+
+        for edge, inside, close, far in (("left", (0.331, 0.5), (0.329, 0.5), (0.24, 0.5)),
+                                         ("right", (0.669, 0.5), (0.671, 0.5), (0.76, 0.5)),
+                                         ("top", (0.5, 0.281), (0.5, 0.279), (0.5, 0.19)),
+                                         ("bottom", (0.5, 0.679), (0.5, 0.681), (0.5, 0.77))):
+            with self.subTest(edge=edge):
+                self.assertEqual(view_of(inside), ("success", "clear"))
+                self.assertEqual(view_of(close), ("warning", "close"))
+                self.assertEqual(view_of(far), ("neutral", "edge"))
+
     def test_lower_lid_and_lost_pupil_have_their_own_guidance(self):
         check = FitCheck()
         for step in range(60):

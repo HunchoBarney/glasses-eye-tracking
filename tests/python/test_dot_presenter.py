@@ -1,9 +1,11 @@
 import math
 import unittest
 from itertools import pairwise
+from unittest.mock import patch
 
 from eyetrack_sdk import PixelFormat
 from eyetrack_sdk.desktop import Display, clamp_to_displays, display_pixel, virtual_pixel
+from eyetrack_sdk.dot_motion import PIXELS_PER_DEGREE, DotMotion
 from eyetrack_sdk.dot_presenter import DotPresenter, EyePresence, correlation, thumbnail
 from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import ClockDomain, InvalidReason, SourceKind, Timestamp
@@ -99,7 +101,7 @@ class PresenterStateTests(unittest.TestCase):
             self.presenter.update(now, eyes(noisy(now), time_ns=now))
             points.append(self.presenter.render(now).point)
         steps = [math.hypot((a[0] - b[0]) * 2560, (a[1] - b[1]) * 1440) for a, b in pairwise(points)]
-        self.assertLess(max(steps), DotPresenter.SACCADE_CONFIRM_DEG * DotPresenter.PIXELS_PER_DEGREE)
+        self.assertLess(max(steps), DotMotion.SACCADE_CONFIRM_DEG * PIXELS_PER_DEGREE)
 
     def test_a_one_frame_outlier_does_not_move_the_ring(self):
         self.feed(0, 1000 * MS, (0.2, 0.5))
@@ -344,6 +346,13 @@ class PresenceTests(unittest.TestCase):
                     presence.observe(synthetic_frame(scene=scene), 160, 120, 480,
                                      PixelFormat.BGR24, False, now)
                 self.assertEqual(presence.last_eye_like_ns, worn_until)
+
+    def test_a_view_counts_as_an_eye_from_a_match_of_0_6(self):
+        for match, seen_ns in ((0.6, 7), (0.599, None)):
+            with self.subTest(match=match), patch("eyetrack_sdk.dot_presenter.correlation", return_value=match):
+                presence = EyePresence()
+                presence.observe(synthetic_frame(), 160, 120, 480, PixelFormat.BGR24, False, 7)
+                self.assertEqual(presence.last_eye_like_ns, seen_ns)
 
     def test_a_tracked_pupil_counts_at_once(self):
         presence = EyePresence()

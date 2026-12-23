@@ -103,7 +103,7 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 ## The dot
 
 - **Never disappearing, in simulation:** visible 100% of worn time against 91.3% before. Jitter while looking at one place fell from 12.6 to 5.2 px. Lag while following a moving target rose from 42 to 46 ms.
-- **What its motion numbers change** (22 Dec, simulated gaze, 4 seeds at 30 pictures per second). Each number in `DotPresenter` was made a fifth smaller and a quarter larger, one at a time:
+- **What its motion numbers change** (22 Dec, simulated gaze, 4 seeds at 30 pictures per second). Each of the dot's motion numbers was made a fifth smaller and a quarter larger, one at a time:
 
   | Movement | Now | With any one number changed |
   |---|---:|---:|
@@ -113,7 +113,26 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
   | Following a slow target | 35 ms behind | 28 to 42 ms |
 
   Most gains had a price: a calmer dot follows later. The few that had none were too small to act on without a wearer, so nothing was changed.
-- A fully closed eye can look like no eye at all, so the dot may fade after 2 s with eyes shut. It returns at the first pupil.
+- **Shut eyes can still hide the dot** (22 Dec, simulated). This breaks the rule that the dot never disappears while the glasses are worn, and is not fixed. The dot fades when both cameras have shown no eye for 2 s. A picture without a pupil counts as an eye when it matches the view learned before by 0.6 or more. Parts that changed as the eye moved count less, but only about the last second of movement is remembered. So the match depends on what the wearer did just before:
+
+  | Before the eyes shut | Match of a shut eye, median (lowest) |
+  |---|---:|
+  | Looked all around, 15 degrees each way | 0.74 (0.25) |
+  | The same, then 3 s at one place | 0.47 (0.17) |
+  | The same, then 20 s at one place | 0.35 (0.13) |
+  | Looked around 4 degrees each way | 0.46 (0.07) |
+
+  These are 24 drawn eyes of six kinds. Heavy lashes match worst. This is why earlier notes disagreed: 0.37 to 0.47 in one, 0.77 to 0.85 after much looking around in another. The dot returns at the first pupil.
+- **What a fix would cost** (same drawn eyes, and 17,280 made-up views off the face). Not decided:
+
+  | Rule | Shut eyes that both cameras lose | Views off the face taken for an eye, by one camera |
+  |---|---:|---:|
+  | Now | 53 of 72 | 0.1% |
+  | Limit 0.3 | 8 of 72 | 5.4% |
+  | Movement remembered 100 times longer | 34 of 72 | 0.1% |
+  | Both | 2 of 72 | 5.5% |
+
+  Two cameras were stood in for by two drawings of the same kind of eye. A view taken for an eye leaves the dot on the screen after the glasses are taken off.
 
 ## Published work behind the choices
 

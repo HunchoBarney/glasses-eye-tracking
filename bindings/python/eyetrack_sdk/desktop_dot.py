@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from .desktop import Display, Pixel, clamp_to_displays, virtual_pixel
+from .dot_motion import PIXELS_PER_DEGREE
 from .dot_presenter import DotPresenter, DotView
 
 if TYPE_CHECKING:
@@ -86,7 +87,7 @@ class DesktopDot:
         self.show_notice(point, "error", message, DotPresenter.MIN_HALO_PX)
 
     def _looks_away(self, distance: float, now_ns: int) -> bool:
-        if distance <= self.OFFSCREEN_DEG * DotPresenter.PIXELS_PER_DEGREE:
+        if distance <= self.OFFSCREEN_DEG * PIXELS_PER_DEGREE:
             self._offscreen_since = None
             return False
         self._offscreen_since = self._offscreen_since or now_ns

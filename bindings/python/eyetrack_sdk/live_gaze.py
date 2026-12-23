@@ -106,7 +106,7 @@ class LiveGaze:
         self.motion = motion
         self.forget_eyes()
         self.unfiltered_point: Point | None = None
-        self._smoothed_ns: int | None = None
+        self._smoothed: tuple[Point, int] | None = None  # The last point of the filter, and when it was seen.
         self._smoother = OneEuro(**self.SMOOTHING)
 
     def forget_eyes(self) -> None:
@@ -201,9 +201,14 @@ class LiveGaze:
         return Gaze(smooth, seen, sum(1 << index for index in looks))
 
     def _smooth(self, point: Point, time_ns: int) -> Point:
-        if self._smoothed_ns is not None and not 0 < time_ns - self._smoothed_ns <= self.SMOOTHING_GAP_NS:
-            self._smoother = OneEuro(**self.SMOOTHING)
-        dt = None if self._smoothed_ns is None else (time_ns - self._smoothed_ns) / 1e9
-        self._smoothed_ns = time_ns
+        dt = None  # Starts the filter again at this point.
+        if self._smoothed is not None:
+            shown, newest_ns = self._smoothed
+            if 0 <= newest_ns - time_ns <= MAX_INPUT_AGE_NS:
+                # Nothing newer was seen: the other eye has no pupil, or its older picture was ready last.
+                return shown
+            if 0 < time_ns - newest_ns <= self.SMOOTHING_GAP_NS:
+                dt = (time_ns - newest_ns) / 1e9
         x, y = self._smoother.update(point, dt)
+        self._smoothed = (x, y), time_ns
         return x, y

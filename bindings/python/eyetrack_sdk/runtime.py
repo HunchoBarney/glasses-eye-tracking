@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 from . import Orientation, Sdk, SdkError
 from .camera_profile import EYE_ROLES
 from .capture import CameraCapture, CaptureApi, CapturedFrame
-from .dot_presenter import PARK_NS, EyePresence
-from .errors import Fault, FaultCode, FaultError, fault_from
+from .dot_presenter import EyePresence
+from .errors import FaultCode, FaultError, fault_from
 from .experimental import ExperimentalApi, EyeFeature
 from .eye_stream import STATS_SECONDS, EyeStream, input_age_ns, is_fresh
 from .gaze_dot import GazeDotModel
@@ -22,7 +22,7 @@ from .live_gaze import EyeObservation, EyePair
 from .pupil_detector import DEFAULT_DETECTOR, make_detector
 from .pupil_tracking import PupilTracker, PupilTrackingResult, Roi
 from .samples import CameraRole, SampleApi, Timestamp
-from .shared_tracking import SharedTracking
+from .shared_tracking import STALE_STREAM_NS, SharedTracking
 from .tracking import CalibrationSession
 
 if TYPE_CHECKING:
@@ -36,7 +36,6 @@ logger = logging.getLogger(__name__)
 EYE_LABELS = {"right_eye": "Right eye", "left_eye": "Left eye"}
 CAMERA_ROLES = {"right_eye": CameraRole.RIGHT_EYE, "left_eye": CameraRole.LEFT_EYE}
 EYE_MODES = {"detail": (640, 480, 30), "fast": (320, 240, 120)}
-STALE_STREAM_NS = 500_000_000
 RECONNECT_NS = 2_000_000_000
 CHECK_CONNECTIONS_SECONDS = 0.5
 AUTO_SEED_SECONDS = 0.35
@@ -88,9 +87,7 @@ class TrackingRuntime(SharedTracking):
         self.regions: dict[str, Roi] = {}
         self.generation = secrets.randbits(52)
         self._last_usable_ns: int | None = None
-        self._streams_since_ns: int | None = None
         self.thread: threading.Thread | None = None
-        self.streams: dict[str, EyeStream] = {}
 
     def start(self) -> None:
         with self.lock:
@@ -282,44 +279,6 @@ class TrackingRuntime(SharedTracking):
         self.observations[role] = EyeObservation(metadata.sequence, metadata.received_time, metadata.source_kind,
                                                  point, feature.quality)
         self.previews[role] = (frame, feature, orientation, result.roi, result.state, result.reason)
-
-    def _streams_stalled(self, now_ns: int | None, timeout_ns: int) -> bool:
-        with self.lock:
-            since_ns = self._streams_since_ns
-            if not self.ready or since_ns is None:
-                return False
-            if now_ns is None:
-                now_ns = self.capture_api.now().value_ns
-            return not any(0 <= now_ns - self._last_input_ns(role, since_ns) < timeout_ns for role in EYE_ROLES)
-
-    def _last_input_ns(self, role: str, since_ns: int) -> int:
-        """When this camera last sent an image, or when the cameras started if it never has."""
-        stamp = self.streams[role].last_input if role in self.streams else None
-        return stamp.value_ns if stamp is not None and stamp.valid else since_ns
-
-    def stream_fault(self, now_ns: int) -> Fault | None:
-        """The fault once neither eye camera has delivered an image for
-        STALE_STREAM_NS. One quiet camera is one-eye tracking."""
-        if not self._streams_stalled(now_ns, STALE_STREAM_NS):
-            return None
-        return Fault(FaultCode.STREAM_STALE,
-                     "The eye cameras stopped sending images. Check the cables, then choose Reconnect.")
-
-    def glasses_off(self, now_ns: int) -> bool:
-        """True once neither eye camera has shown an eye for PARK_NS while
-        both still stream: the only state in which the dot may hide."""
-        with self.lock:
-            since_ns = self._streams_since_ns
-            if not self.ready or since_ns is None:
-                return False
-            return all(self._sees_no_eye(role, now_ns, since_ns) for role in EYE_ROLES)
-
-    def _sees_no_eye(self, role: str, now_ns: int, since_ns: int) -> bool:
-        stream = self.streams.get(role)
-        if stream is None or stream.last_input is None or not stream.last_input.valid:
-            return False
-        return (0 <= now_ns - stream.last_input.value_ns < STALE_STREAM_NS and
-                now_ns - (stream.eye_seen_ns or since_ns) >= PARK_NS)
 
     def _fail(self, error: Exception) -> None:
         fault = fault_from(error)
