@@ -309,10 +309,11 @@ class EyePresence:
     state only, never for gaze. A tracked pupil counts at once. Otherwise a
     coarse thumbnail must still match the view learned while the pupil was
     tracked: a closed eye keeps the same face in view, a camera off the face
-    does not."""
+    does not. After a steady look a closed eye can fail to match too, and the
+    dot then fades although the glasses are worn (docs/history.md)."""
 
     INTERVAL_NS = 100_000_000
-    # Chosen by trial. On simulated eyes a fully closed one matched 0.37 to 0.47.
+    # Chosen by trial, on simulated eyes only.
     MATCH = 0.6
     LEARN = 0.1
     # Cells that change while the eye moves (the eye opening) count less, so
