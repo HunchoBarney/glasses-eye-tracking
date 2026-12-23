@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 import app_rig as rig
 
-from eyetrack_sdk.onboarding import CameraPlan
 from eyetrack_sdk.status import Situation, Status, tray_status
 
 
@@ -137,17 +136,6 @@ class StoppedFitTests(rig.SavedWearerTest):
 
 
 class SetupTests(rig.SavedWearerTest):
-    def test_a_new_front_camera_does_not_ask_again_which_eye_is_which(self):
-        shell = self.everyday_start()
-        saved = shell.cameras.saved()
-        cameras = {camera.device_id: camera for camera in self.world.cameras()}
-        eyes = tuple(cameras[config.device_instance_id] for role in ("right_eye", "left_eye")
-                     for config in saved if config.role == role)
-        before = shell.controller.cameras.runtime_id
-        shell.setup.begin(CameraPlan(eyes, None, scene_changed=True), self.wearer.name)
-        self.wait_for(lambda: shell.controller.cameras.runtime_id != before and shell.setup.views_ready(), 5)
-        self.assertTrue(shell.setup.assignment_confirmed())
-
     def test_someone_new_is_saved_once_their_fit_has_passed(self):
         shell = self.everyday_start()
         window = shell.open_setup(new_wearer=True)

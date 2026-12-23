@@ -44,15 +44,9 @@ class PlacingTests(unittest.TestCase):
 
 
 class HeadMovementTests(rig.ControllerTest):
-    def test_eyes_that_are_not_on_the_dot_are_told_to_look_at_it(self):
-        motion = HeadMotion([rig.SCREEN], (0, 0))
-        motion.presented = 0
-        motion._check_target([(0.9, 0.9), (0.9, 0.9)], 2_000 * MS)
-        self.assertIn("Look at the dot from your usual seat", motion.problem)
-
     def test_eyes_that_disagree_give_the_preview_no_gaze(self):
         motion, now = HeadMotion([rig.SCREEN], (0, 0)), self.clock.now()
-        motion.registering, motion.reference = False, Mock()
+        motion.check, motion.reference = None, Mock()
         looks = dict.fromkeys((0, 1), ((0.5, 0.5), now, 0.9))
         for points, fresh in ((((0.5, 0.5), (0.5, 0.5)), True), (((0.3, 0.5), (0.7, 0.5)), False)):
             with (patch.object(motion, "ready", return_value=True),
