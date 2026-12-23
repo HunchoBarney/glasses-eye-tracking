@@ -74,6 +74,42 @@ class LiveGazeTests(SessionTest):
             self.assertEqual(value.sample_time.value_ns, self.clock.ns - 16 * MS)
             self.assertLess(value.x, 0.505 if i == 1 else 0.52)
 
+    def look(self, right=None, left=None):
+        """The gaze from each eye's last picture, given as (when it was taken in ms from now, where that eye looks)."""
+        start = self.clock.ns
+        eyes = [seen and self.pair(start + seen[0] * MS, (seen[1], 0.5))[index]
+                for index, seen in enumerate((right, left))]
+        now = start + max(seen[0] for seen in (right, left) if seen) * MS
+        return self.session.estimate(tuple(eyes), self.clock.at(now))
+
+    def test_an_older_picture_that_is_ready_last_does_not_restart_the_filter(self):
+        self.live_session()
+        self.look(right=(0, 0.5), left=(0, 0.5))
+        newer = self.look(right=(33, 0.52))
+        self.assertTrue(0.5 < newer.x < 0.51)
+        late = self.look(right=(33, 0.52), left=(27, 0.52))
+        self.assertEqual((late.x, late.eye_mask), (newer.x, 3))
+        after = self.look(right=(66, 0.52), left=(60, 0.52))
+        self.assertTrue(newer.x < after.x < 0.52)
+
+    def test_one_eye_alone_is_smoothed_while_the_other_camera_sees_no_pupil(self):
+        self.live_session()
+        self.look(right=(0, 0.5))
+        for ms in range(33, 200, 33):
+            seen = self.look(right=(ms, 0.505 if ms % 2 else 0.495))
+            self.assertLess(abs(seen.x - 0.5), 0.0025)
+            # The other camera's picture without a pupil asks for the same gaze again.
+            self.assertEqual(self.look(right=(ms, 0.505 if ms % 2 else 0.495)).x, seen.x)
+
+    def test_the_filter_restarts_after_a_gap_and_on_a_new_clock(self):
+        self.live_session()
+        for ms, restarts in ((200, False), (201, True), (-100, False), (-101, True)):
+            with self.subTest(ms=ms):
+                self.session.gaze.set_motion(None)
+                self.assertAlmostEqual(self.look(right=(0, 0.5)).x, 0.5, places=6)
+                x = self.look(right=(ms, 0.52)).x
+                self.assertEqual(round(x, 6) == 0.52, restarts)
+
     def test_live_dot_filters_fixation_jitter_but_follows_a_saccade(self):
         self.live_session()
         rng = random.Random(3)
