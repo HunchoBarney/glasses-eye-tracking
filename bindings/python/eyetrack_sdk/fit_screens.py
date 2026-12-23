@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .calibration_store import Fingerprint, SavedFit, same_setup
+from .calibration_store import Fingerprint, FitMapping, SavedFit, same_setup
 from .camera_profile import EYE_ROLES
 from .camera_settings import device_key
 from .desktop import Display, Pixel, Point, desktop_frame, desktop_targets
@@ -99,9 +99,13 @@ class FitScreens:
         """The monitor model on each screen, by Windows' name for the screen. Only the known ones."""
         return _known_monitors(self.displays)
 
-    def monitors_for(self, scope: str) -> dict[str, str]:
-        """The same for the screens one fit covers, to save with it."""
-        return _known_monitors(self.surface(scope).displays)
+    def name_fit(self, runtime: SharedTracking, scope: str, mapping: FitMapping, offset: Point) -> SavedFit:
+        """A fit as it is saved, with its screens and their monitors as they are called now."""
+        mapping, monitors = mapping.copy(), _known_monitors(self.surface(scope).displays)
+        mapping.pop("monitors", None)
+        if monitors:
+            mapping["monitors"] = monitors
+        return SavedFit(self.fingerprint(runtime, scope), mapping, offset)
 
     def fingerprint(self, runtime: SharedTracking, scope: str) -> Fingerprint:
         """What a fit made here and now depends on."""

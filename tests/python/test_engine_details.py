@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import controller_rig as rig
 from clocks import MS
+from synthetic_eyes import eyes_looking_at
 
 from eyetrack_sdk.app_controller import CommandError
 from eyetrack_sdk.calibration_store import CalibrationStore, Quarantines
@@ -20,6 +21,7 @@ from eyetrack_sdk.desktop import (
 )
 from eyetrack_sdk.fit_screens import FitScreens
 from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.samples import SourceKind
 from eyetrack_sdk.tracking import RECHECK_TARGETS
 
 
@@ -88,7 +90,9 @@ class DotTests(rig.ControllerTest):
         self.saved_fit()
         dot = self.controller.output.dot
         dot.simulated = True
-        self.controller.fit.suspect = True
+        self.runtime.session.fit_warning_pending = True
+        self.controller.fit.take_warning()
+        self.assertTrue(self.controller.fit.suspect)
         self.controller.output._present_suspect(self.runtime, self.controller.fit)
         self.assertFalse(dot.simulated)
 
@@ -133,7 +137,8 @@ class WhichFitTests(rig.ControllerTest):
     def test_a_short_check_is_offered_only_for_a_fit_that_can_be_checked(self):
         store, _ = self.saved_fit()
         fingerprint, mapping = store.load()
-        extra = [*mapping["training"][0][:4], *RECHECK_TARGETS[0]]
+        right, left = eyes_looking_at(RECHECK_TARGETS[0], self.clock.now(), 1, SourceKind.LIVE)
+        extra = [*right.point, *left.point, *RECHECK_TARGETS[0]]
         for training, dots in ((mapping["training"], 5), ([*mapping["training"], extra], None)):
             store.save(fingerprint, {**mapping, "training": training})
             store.quarantine(fingerprint["eyes"])

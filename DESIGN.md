@@ -140,7 +140,7 @@ The engine is the part of the Python package without windows. Each part has one 
 | `Hold` | The pictures collected on one dot, and whether they are good enough |
 | `LiveGaze` | One gaze point from each new pair of pupils, or the reason there is none |
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
-| `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
+| `ScreenFit` | Takes the wearer's fit through its states: looking for a saved one, none, in use, in doubt or following dots. Decides what goes to disk |
 | `CalibrationStore` | One wearer's file of fits. It keeps where the pupils were on each dot, and the formulas are worked out again from that |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
 | `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |

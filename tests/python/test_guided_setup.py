@@ -1,5 +1,6 @@
 """Setup and reconnection on simulated cameras."""
 from dataclasses import replace
+from unittest.mock import patch
 
 import app_rig as rig
 
@@ -179,14 +180,13 @@ class GuidedSetupTests(rig.NewWearerTest):
 
     def test_auto_close_after_success_but_not_after_save_failure(self):
         self.flow.step = "done"
-        self.shell.controller.fit.saved = False
         now = self.clock.ns
-        self.window.tick(now)
-        self.window.tick(now + 4_000_000_000)
-        self.app.processEvents()
-        self.assertTrue(self.window.isVisible())
-        self.assertIn("not saved", self.window.note.text())
-        self.shell.controller.fit.saved = True
+        with patch.object(type(self.shell.controller.fit), "saved", False):
+            self.window.tick(now)
+            self.window.tick(now + 4_000_000_000)
+            self.app.processEvents()
+            self.assertTrue(self.window.isVisible())
+            self.assertIn("not saved", self.window.note.text())
         self.window.tick(now + 5_000_000_000)
         self.window.tick(now + 9_000_000_000)
         self.wait_for(lambda: self.shell.setup_window is None, 6)
