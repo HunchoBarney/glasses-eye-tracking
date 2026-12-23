@@ -131,11 +131,15 @@ class WhichFitTests(rig.ControllerTest):
         self.assertFalse(fit.can_recheck())
 
     def test_a_short_check_is_offered_only_for_a_fit_that_can_be_checked(self):
-        self.saved_fit()
-        self.controller.fit.suspect = True
-        for possible in (True, False):
-            self.controller.fit._short_check = possible
-            self.assertEqual(self.controller.fit.plan("all").check_targets is not None, possible)
+        store, _ = self.saved_fit()
+        fingerprint, mapping = store.load()
+        extra = [*mapping["training"][0][:4], *RECHECK_TARGETS[0]]
+        for training, dots in ((mapping["training"], 5), ([*mapping["training"], extra], None)):
+            store.save(fingerprint, {**mapping, "training": training})
+            store.quarantine(fingerprint["eyes"])
+            _, controller = self.new_session(CalibrationStore(store.path.parent))
+            self.assertTrue(controller.fit.suspect)
+            self.assertEqual(controller.fit.plan("all").check_targets, dots)
 
     def test_a_fit_read_before_the_cameras_started_again_is_not_used(self):
         self.saved_fit()

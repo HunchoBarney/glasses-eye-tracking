@@ -221,6 +221,17 @@ class SavingDoubtTests(rig.ControllerTest):
         self.assertTrue(controller.fit.suspect)
         self.assertFalse(controller.fit.usable)
 
+    def test_a_file_that_was_busy_when_the_doubt_came_does_not_hide_that_a_few_dots_will_do(self):
+        self.main_screen_fit()
+        with patch("pathlib.Path.open", side_effect=PermissionError("busy")):
+            for _ in range(15):
+                self.gaze((0.8, 0.5), left_target=(0.2, 0.5))
+        self.assertTrue(self.controller.fit.suspect)
+        self.assertEqual(self.controller.fit.plan("main").check_targets, 5)
+        self.start_fit("main")
+        self.finish_dot()
+        self.assertEqual(self.runtime.session.dots.number, (2, 5), "as many as were promised")
+
     def switch_during_quarantine_failure(self):
         original, _ = self.saved_fit()
         other = CalibrationStore(original.path.parent, wearer="other")

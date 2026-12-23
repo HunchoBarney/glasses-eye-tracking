@@ -15,6 +15,7 @@ from .fit_screens import FitPlan, FitScreens, FitSurface, fit_seconds
 if TYPE_CHECKING:
     from .camera_session import CameraSession
     from .desktop_output import DesktopOutput
+    from .shared_tracking import SharedTracking
     from .tracking import Live
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,6 @@ class ScreenFit:
 
     def _forget_layout(self) -> None:
         self._scope = "main"
-        self._short_check = False
         self._saved_id: int | None = None
         # The session and screens whose saved fit was already looked for.
         self._looked_for: tuple[object, ...] | None = None
@@ -107,14 +107,27 @@ class ScreenFit:
         # The first dot is shown again between the two sets, to notice glasses that moved.
         short = 1 + len(checks)
         count = len(train) + short
-        eligible = self.suspect and self._short_check
-        if check and self.usable:
-            runtime = self._cameras.open_runtime
-            with runtime.lock:
-                eligible = self.displays == surface.displays and runtime.session.can_recheck(surface.size)
-        if eligible and not self.needs_full and surface.mode == "quick":
+        if self._can_be_short(scope, surface, check):
             return FitPlan(count, fit_seconds(count), short, fit_seconds(short))
         return FitPlan(count, fit_seconds(count))
+
+    def _can_be_short(self, scope: str, surface: FitSurface, check: bool) -> bool:
+        """Whether a few dots can test the fit in use, or prove a doubted one right again."""
+        runtime = self._cameras.runtime
+        if runtime is None or surface.mode != "quick":
+            return False
+        if check and self.usable:
+            with runtime.lock:
+                return self.displays == surface.displays and runtime.session.can_recheck(surface.size)
+        doubted = self._doubted_fit(runtime, scope)
+        prior = runtime.read_fit(doubted.mapping) if doubted else None
+        return prior is not None and prior.fit.can_recheck() and prior.fit.size == surface.size
+
+    def _doubted_fit(self, runtime: SharedTracking, scope: str) -> SavedFit | None:
+        """The saved fit for these screens, while a check of it may still end the doubt."""
+        if not self.suspect or self.needs_full or self.store is None:
+            return None
+        return self.store.find(self.screens.fingerprints_for(runtime, scope), self.screens.monitors)
 
     # Making one.
 
@@ -137,10 +150,8 @@ class ScreenFit:
             if not check:
                 old = self.screens.surface(previous.fit.scope)
                 prior_target = virtual_normalized(old.displays, display_pixel(surface.displays[0], (0.5, 0.5)))
-        elif self.suspect and not self.needs_full and self.store is not None:
-            found = self.store.find(self.screens.fingerprints_for(runtime, scope), self.screens.monitors)
-            if found:
-                prior = found.mapping, found.offset
+        elif doubted := self._doubted_fit(runtime, scope):
+            prior = doubted.mapping, doubted.offset
         if not runtime.calibrate(*surface.size, mode=surface.mode, require_presentation=True,
                                  targets=surface.targets()):
             raise CommandError("Both pupils need fresh tracking before calibration can start.")
@@ -269,18 +280,6 @@ class ScreenFit:
         self._say(MOVED)
         if self.store is not None:
             self._quarantines.add(self.store, self.screens.fingerprint(runtime, "all")["eyes"])
-            self._look_for_short_check(self.store)
-
-    def _look_for_short_check(self, store: CalibrationStore) -> None:
-        """Whether the saved main-screen fit can prove itself with a few dots."""
-        self._short_check = False
-        if not self.screens.main_is_known:
-            return
-        runtime = self._cameras.open_runtime
-        found = store.find(self.screens.fingerprints_for(runtime, "main"), self.screens.monitors)
-        prior = runtime.read_fit(found.mapping) if found else None
-        self._short_check = (prior is not None and prior.fit.can_recheck() and
-                             prior.fit.size == self.screens.surface("main").size)
 
     def _quarantine_unsaved(self, store: CalibrationStore, error: OSError) -> None:
         if self.store is not None and self.store.path == store.path:
@@ -387,7 +386,6 @@ class ScreenFit:
             return False
         if found.suspect:
             self._scope = found.scope
-            self._look_for_short_check(self.store)
             self.suspect = True
             self._say(MOVED)
         elif runtime.restore_calibration(found.mapping):
