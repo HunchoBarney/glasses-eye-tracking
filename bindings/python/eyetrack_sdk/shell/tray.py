@@ -54,7 +54,7 @@ def fill_menu(menu: QMenu, shell: TrayApp) -> None:
     if status.action:
         add(status.action_label, status.action)
         menu.addSeparator()
-    if controller.has_mapping and not shell.paused:
+    if controller.fit.usable and not shell.paused:
         dot = add("Show gaze dot", "toggle_dot")
         dot.setCheckable(True)
         dot.setChecked(shell.settings["show_dot"])

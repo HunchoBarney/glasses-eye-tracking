@@ -251,7 +251,7 @@ class SessionEstimateTests(unittest.TestCase):
             training.append([0.4 + 0.2 * tx, 0.4 + 0.2 * ty, 0.3 + 0.3 * tx, 0.3 + 0.3 * ty, tx, ty])
         mapping = {"mode": "quick", "feature_mode": "pupil_center", "world_mode": False,
                    "width": 1200, "height": 700, "calibration_id": 7, "training": training}
-        self.assertTrue(self.session.restore(mapping))
+        self.session.use(self.session.read(mapping))
 
     def pair(self, right_target, left_target, ns=1_000 * MS):
         stamp = Timestamp(ns, 3, ClockDomain.HOST_MONOTONIC, True)

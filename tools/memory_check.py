@@ -137,7 +137,7 @@ class SimulatedApp:
             time.sleep(0.005)
         shell, stage = self.shell, self.shell.stage
         note = shell.setup_window.note.text() if shell.setup_window else None
-        raise TimeoutError(f"Still waiting after {timeout} s. Cameras: {shell.controller.connection_state}. "
+        raise TimeoutError(f"Still waiting after {timeout} s. Cameras: {shell.controller.cameras.state}. "
                            f"Status: {shell.status().title}. Setup: {note}. Fit: {stage.detail}, {stage.reason}")
 
     def wait(self, seconds: float) -> None:
@@ -145,7 +145,7 @@ class SimulatedApp:
         self.until(lambda: time.perf_counter() >= end, seconds + 2)
 
     def tracking(self) -> bool:
-        return self.shell.overlay.visible and self.shell.controller.has_mapping and self.shell.can_point()
+        return self.shell.overlay.visible and self.shell.controller.fit.usable and self.shell.can_point()
 
 
 def sees_pupil(card: EyeCard) -> bool:
@@ -195,10 +195,10 @@ def fit_screen(app: SimulatedApp) -> None:
         return app.tracking()
 
     app.until(finished, FIT_SECONDS)
-    runtime = shell.controller.runtime
+    runtime = shell.controller.cameras.runtime
     fit = runtime.export_calibration() if runtime else None
-    if fit is None:
-        raise RuntimeError("The dot is on without a fit")
+    if fit is None or fit["metrics"] is None:
+        raise RuntimeError("The dot is on without a checked fit")
     app.meter.report("eligible", mapping_bytes=len(json.dumps(fit).encode()),
                      held_out=fit["metrics"]["held_out_targets"], rms_px=fit["metrics"]["logical_pixel_rms"])
     app.until(lambda: shell.setup_window is None)
@@ -225,7 +225,7 @@ def visit_settings(app: SimulatedApp) -> None:
 
 def replug_glasses(app: SimulatedApp) -> None:
     app.world.plugged = False
-    app.until(lambda: app.shell.controller.connection_state == "error")
+    app.until(lambda: app.shell.controller.cameras.state == "error")
     if app.shell.can_point():
         raise RuntimeError("Disconnected gaze was eligible")
     app.meter.report("disconnected")
@@ -303,7 +303,7 @@ def preview_head_movement(app: SimulatedApp) -> None:
     motion, panel = head_movement.current(), head_movement.alignment
     if not motion or not panel:
         raise RuntimeError("Preview did not start")
-    app.until(lambda: motion.tags is not None)
+    app.until(lambda: head_movement.alignment is not None and head_movement.alignment.check.tags is not None)
     app.meter.report("scene imported")
     import numpy as np
 

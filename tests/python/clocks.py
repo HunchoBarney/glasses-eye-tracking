@@ -43,7 +43,7 @@ class AppClock(Clock):
     everything happens in the same order and at the same moments on every PC."""
     CAMERA_THREADS = ("eyetrack-sim", "eyetrack-screen")
     CLOSING_THREAD = "eyetrack-stop"  # Waits for the camera threads.
-    TIMER_MODULES = ("app", "flyout", "overlay", "settings_window", "shortcuts")
+    TIMER_MODULES = ("app", "flyout", "pointer", "settings_window", "shortcuts")
 
     def __init__(self, qt_app):
         super().__init__()

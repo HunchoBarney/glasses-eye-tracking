@@ -1,14 +1,18 @@
 """Making a fit in a CalibrationSession: which dots count, how it is checked, and when it is refused."""
+from contextlib import contextmanager
 from dataclasses import replace
 from itertools import pairwise
+from unittest.mock import Mock, patch
 
 from clocks import MS
 from session_rig import SessionTest
 
 from eyetrack_sdk.desktop import Display, desktop_point, desktop_targets
+from eyetrack_sdk.fit_dots import Paused, Showing
 from eyetrack_sdk.gaze_dot import GazeDotModel
+from eyetrack_sdk.hold import Hold
 from eyetrack_sdk.samples import SampleApi, SourceKind
-from eyetrack_sdk.screen_map import AffineMap
+from eyetrack_sdk.screen_map import AffineMap, fit_eye_maps
 from eyetrack_sdk.tracking import (
     QUICK_TRAIN_TARGETS,
     QUICK_VALIDATION_TARGETS,
@@ -19,13 +23,19 @@ from eyetrack_sdk.tracking import (
 
 
 class CalibrationWorkflowTests(SessionTest):
+    @contextmanager
+    def no_new_maps(self):
+        with patch("eyetrack_sdk.tracking.fit_eye_maps", wraps=fit_eye_maps) as fit:
+            yield
+        fit.assert_not_called()
+
     def test_validation_is_separate_and_required_before_dot(self):
         self.assertTrue(set(TRAIN_TARGETS).isdisjoint(VALIDATION_TARGETS))
         self.session.start(1200, 700)
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
         self.assertEqual(self.session.stage, "validate")
-        self.assertEqual(self.session.target_number(), (11, 15))
+        self.assertEqual(self.session.dots.number, (11, 15))
         self.assertFalse(self.session.estimate(self.pair(self.clock.ns, (0.5, 0.5)), self.clock.now()).valid)
         for _ in VALIDATION_TARGETS:
             self.collect_target()
@@ -46,13 +56,12 @@ class CalibrationWorkflowTests(SessionTest):
 
     def test_failed_held_out_validation_never_enables_gaze(self):
         self.session.start(1200, 700)
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
-        models = self.session.models
-        for _ in VALIDATION_TARGETS:
-            self.collect_target(offset=(0.18, 0.18))
+        with self.no_new_maps():
+            for _ in VALIDATION_TARGETS:
+                self.collect_target(offset=(0.18, 0.18))
         self.assertEqual(self.session.stage, "failed")
-        self.assertEqual(self.session.models, models)
         self.assertFalse(self.session.estimate(self.pair(self.clock.ns, (0.5, 0.5)), self.clock.now()).valid)
 
     def test_desktop_targets_cover_a_second_display_without_extrapolation(self):
@@ -61,7 +70,7 @@ class CalibrationWorkflowTests(SessionTest):
         train = desktop_targets(displays, TRAIN_TARGETS)
         validation = desktop_targets(displays, VALIDATION_TARGETS, minimum=2)
         self.session.start(2400, 700, targets=(train, validation))
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
         for _ in validation:
             self.collect_target()
@@ -78,7 +87,7 @@ class CalibrationWorkflowTests(SessionTest):
         train = desktop_targets(displays, TRAIN_TARGETS)
         validation = desktop_targets(displays, VALIDATION_TARGETS, minimum=2)
         self.session.start(2400, 700, targets=(train, validation))
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
         for _ in validation:
             self.collect_target(offset=(0.18, 0.18))
@@ -107,15 +116,15 @@ class CalibrationWorkflowTests(SessionTest):
         self.live_session()
         saved = self.session.export()
         session = CalibrationSession(self.api)
-        self.assertTrue(session.restore(saved))
+        session.use(session.read(saved))
         old_metrics = {k: v for k, v in saved["metrics"].items() if k not in ("normalized_max", "eyes")}
-        self.assertTrue(session.restore({**saved, "metrics": old_metrics}))
+        session.use(session.read({**saved, "metrics": old_metrics}))
         for change in ({"metrics": None}, {"metrics": {**old_metrics, "normalized_rms": 0.15}},
                        {"metrics": {**old_metrics, "normalized_scatter_rms": float("nan")}},
                        {"metrics": {**old_metrics, "target_errors": [{"error_normalized": 0.2}]}},
                        {"height": float("inf")}, {"world_mode": "false"}, {"world_mode": True},
                        {"feature_mode": "eye_model"}, {"width": 1200.5}):
-            self.assertFalse(session.restore({**saved, **change}))
+            self.assertIsNone(session.read({**saved, **change}))
             self.assertEqual(session.export()["metrics"], old_metrics)
 
     def test_opposing_eye_errors_do_not_cancel_out_of_validation(self):
@@ -127,7 +136,7 @@ class CalibrationWorkflowTests(SessionTest):
 
         self.pair = opposed
         self.session.start(1200, 700, mode="quick")
-        for _ in (*self.session.train_targets, *self.session.validation_targets):
+        for _ in (*self.session.dots.train, *self.session.dots.checks):
             self.collect_target()
         self.assertEqual(self.session.stage, "failed")
         self.assertIsNone(self.session.export())
@@ -140,7 +149,7 @@ class CalibrationWorkflowTests(SessionTest):
         train = desktop_targets(displays, TRAIN_TARGETS, minimum=7)
         checks = desktop_targets(displays, VALIDATION_TARGETS, minimum=3)
         self.session.start(3200, 1120, targets=(train, checks))
-        points = [desktop_point(displays, p) for p in (*self.session.train_targets, *checks)]
+        points = [desktop_point(displays, p) for p in (*self.session.dots.train, *checks)]
         sides = [point[0] < 0 for point in points]
         self.assertEqual(len(sides), 21)
         self.assertEqual(sum(sides), 10)
@@ -156,7 +165,7 @@ class CalibrationWorkflowTests(SessionTest):
                          for eye in original_pair(ns, target))
         self.pair = small_motion
         self.session.start(1200, 700)
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
         for _ in VALIDATION_TARGETS:
             self.collect_target(jitter=0.08)
@@ -171,16 +180,16 @@ class CalibrationWorkflowTests(SessionTest):
         for _ in range(50):
             self.session.tick(pair, self.clock.now())
         self.session.tick(None, self.clock.at(self.clock.ns + 1_200 * MS))
-        self.assertEqual(self.session.index, 0)
+        self.assertEqual(self.session.dots.index, 0)
         self.assertIn("Too few", self.session.message)
 
     def test_quick_calibration_uses_five_points_and_independent_checks(self):
         self.assertTrue(set(QUICK_TRAIN_TARGETS).isdisjoint(QUICK_VALIDATION_TARGETS))
         self.session.start(1920, 1080, mode="quick")
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
         self.assertEqual(self.session.stage, "validate")
-        self.assertEqual(self.session.target_number(), (7, 10))
+        self.assertEqual(self.session.dots.number, (7, 10))
         self.assertFalse(self.session.estimate(self.pair(self.clock.ns, (0.5, 0.5)), self.clock.now()).valid)
         for _ in QUICK_VALIDATION_TARGETS:
             self.collect_target()
@@ -195,13 +204,12 @@ class CalibrationWorkflowTests(SessionTest):
 
     def test_quick_mode_rejects_failed_validation_without_refitting(self):
         self.session.start(1920, 1080, mode="quick")
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target()
-        models = self.session.models
-        for _ in QUICK_VALIDATION_TARGETS:
-            self.collect_target(offset=(0.16, 0.16))
+        with self.no_new_maps():
+            for _ in QUICK_VALIDATION_TARGETS:
+                self.collect_target(offset=(0.16, 0.16))
         self.assertEqual(self.session.stage, "failed")
-        self.assertEqual(self.session.models, models)
         self.assertIn("head still", self.session.message)
 
     def test_affine_calibration_rejects_degenerate_and_extrapolated_input(self):
@@ -214,73 +222,73 @@ class CalibrationWorkflowTests(SessionTest):
 
     def test_guided_collection_waits_for_actual_target_presentation(self):
         self.session.start(1200, 700, require_presentation=True)
-        token = self.session.target_token
+        token = self.session.dots.token
         pair = self.pair(self.clock.ns, self.session.target)
         self.session.tick(pair, self.clock.now())
-        self.assertIsNone(self.session.next_collect_at)
-        self.assertIsNone(self.session.hold.start)
+        self.assertIsInstance(self.session.dots.step, Showing)
+        self.assertNotIsInstance(self.session.dots.step, Hold)
         self.session.present_target(("stale",), self.clock.ns)
-        self.assertIsNone(self.session.next_collect_at)
+        self.assertIsInstance(self.session.dots.step, Showing)
         self.session.present_target(token, self.clock.ns)
         self.clock.ns += 2_400 * MS  # The acknowledged start countdown precedes settling.
-        self.session.tick(pair, self.clock.at(self.clock.ns + self.session.SETTLE_NS))
-        self.assertIsNone(self.session.hold.start)  # Pair is now stale.
-        time_ns = self.clock.ns + self.session.SETTLE_NS + 1
+        self.session.tick(pair, self.clock.at(self.clock.ns + self.session.dots.SETTLE_NS))
+        self.assertNotIsInstance(self.session.dots.step, Hold)  # Pair is now stale.
+        time_ns = self.clock.ns + self.session.dots.SETTLE_NS + 1
         self.session.tick(self.pair(time_ns, self.session.target), self.clock.at(time_ns))
-        self.assertEqual(self.session.hold.start, time_ns)
+        self.assertEqual(self.session.dots.step.start, time_ns)
         for index in range(1, 30):
             ns = time_ns + index * 40 * MS
             self.session.tick(self.pair(ns, (0.5, 0.5)), self.clock.at(ns))
-            self.assertEqual(self.session.index, 0, "Sample count must not end acquisition early")
+            self.assertEqual(self.session.dots.index, 0, "Sample count must not end acquisition early")
         ns = time_ns + 1_200 * MS
         self.session.tick(self.pair(ns, (0.5, 0.5)), self.clock.at(ns))
-        self.assertEqual(self.session.index, 0, "Keep the captured marker visible before moving")
-        self.session.present_target(self.session.target_token, ns)
+        self.assertEqual(self.session.dots.index, 0, "Keep the captured marker visible before moving")
+        self.session.present_target(self.session.dots.token, ns)
         self.session.tick(None, self.clock.at(ns + 600 * MS - 1))
-        self.assertEqual(self.session.index, 0)
+        self.assertEqual(self.session.dots.index, 0)
         ns += 600 * MS
         self.session.tick(None, self.clock.at(ns))
-        self.assertEqual(self.session.index, 1)
-        self.assertIsNone(self.session.hold.end)
-        self.assertNotEqual(token, self.session.target_token)
+        self.assertEqual(self.session.dots.index, 1)
+        self.assertNotIsInstance(self.session.dots.step, Hold)
+        self.assertNotEqual(token, self.session.dots.token)
         self.session.present_target(token, ns)
-        self.assertIsNone(self.session.next_collect_at)
+        self.assertIsInstance(self.session.dots.step, Showing)
 
     def test_lost_tracking_pauses_guided_flow_without_an_endless_retry_loop(self):
         self.session.start(1200, 700)
         self.session.tick(None, self.clock.now())
         self.session.tick(None, self.clock.at(self.clock.ns + 6_600 * MS - 1))
-        self.assertFalse(self.session.paused)
+        self.assertNotIsInstance(self.session.dots.step, Paused)
         self.session.tick(None, self.clock.at(self.clock.ns + 6_600 * MS))
-        self.assertTrue(self.session.paused)
-        self.assertEqual(self.session.index, 0)
-        self.assertIsNone(self.session.hold.end)
+        self.assertIsInstance(self.session.dots.step, Paused)
+        self.assertEqual(self.session.dots.index, 0)
+        self.assertNotIsInstance(self.session.dots.step, Hold)
 
     def test_retry_keeps_completed_targets_and_is_bounded(self):
         self.session.start(1200, 700)
         self.collect_target()
-        training = list(self.session.training)
-        for _ in range(self.session.MAX_ATTEMPTS):
+        training = list(self.session.phase.rows)
+        for _ in range(self.session.dots.MAX_ATTEMPTS):
             self.wait_for_collection()
             self.session.tick(self.pair(self.clock.ns, self.session.target), self.clock.now())
             self.clock.ns += 1_200 * MS
             self.session.tick(None, self.clock.now())
-        self.assertTrue(self.session.paused)
-        self.assertEqual(self.session.training, training)
-        self.assertEqual(self.session.index, 1)
+        self.assertIsInstance(self.session.dots.step, Paused)
+        self.assertEqual(self.session.phase.rows, training)
+        self.assertEqual(self.session.dots.index, 1)
         self.session.resume()
-        self.assertFalse(self.session.paused)
-        self.assertEqual(self.session.training, training)
-        self.assertEqual(self.session.index, 1)
+        self.assertNotIsInstance(self.session.dots.step, Paused)
+        self.assertEqual(self.session.phase.rows, training)
+        self.assertEqual(self.session.dots.index, 1)
 
     def test_real_world_pupil_jitter_does_not_stall_calibration(self):
         # GLAS-4: per-frame jitter of ~5 px in Wide mode (0.008 of the image)
         # stalled calibration at the fixed 0.008 hold-spread gate. Here the
         # left eye's hold spread is 0.0114 of the image.
         self.session.start(1200, 700)
-        for _ in self.session.train_targets:
+        for _ in self.session.dots.train:
             self.collect_target(jitter=0.038)
-        for _ in self.session.validation_targets:
+        for _ in self.session.dots.checks:
             self.collect_target(jitter=0.038)
         self.assertEqual(self.session.stage, "live")
         self.assertAlmostEqual(self.session.metrics["hold_spread"], 0.0114, places=4)
@@ -288,28 +296,38 @@ class CalibrationWorkflowTests(SessionTest):
     def test_hold_spread_gate_adapts_to_the_wearers_typical_jitter(self):
         self.session.start(1200, 700)
         self.assertEqual([self.hold(jitter=0.053) for _ in range(3)], [False, False, True])
-        self.session.present_target(self.session.target_token, self.clock.ns)
+        self.session.present_target(self.session.dots.token, self.clock.ns)
         self.clock.ns += 600 * MS
         self.session.tick(None, self.clock.now())
         self.assertFalse(self.hold(jitter=0.1), "far beyond this wearer's jitter: a glance away")
+
+    def test_glasses_that_may_have_moved_end_gaze_and_the_head_movement_preview(self):
+        self.live_session()
+        preview = Mock()
+        self.session.set_motion(preview)
+        self.session.fit_warning_pending = True
+        self.assertTrue(self.session.take_fit_warning())
+        preview.stop.set.assert_called_once_with()
+        self.assertIsNone(self.session.motion)
+        self.assertFalse(self.session.estimate(self.pair(self.clock.ns), self.clock.now()).valid)
 
     def test_slow_glasses_slip_fails_at_the_mid_training_probe(self):
         # GLAS-4: 0.6 px/s of slip passed every hold and failed only after
         # the last check, about 51 s in. The first target is revisited
         # halfway through training and a shift beyond noise fails there.
         self.session.start(1200, 700)
-        self.assertEqual(self.session.train_targets[self.session.probe_index], TRAIN_TARGETS[0])
-        for number in range(self.session.probe_index):
+        self.assertEqual(self.session.dots.train[self.session.phase.probe_index], TRAIN_TARGETS[0])
+        for number in range(self.session.phase.probe_index):
             self.collect_target(offset=(0.008 * number, 0))
         self.assertEqual(self.session.stage, "calibrate")
-        self.hold(offset=(0.008 * self.session.probe_index, 0))
+        with self.no_new_maps():
+            self.hold(offset=(0.008 * self.session.phase.probe_index, 0))
         self.assertEqual(self.session.stage, "failed")
         self.assertIn("glasses moved", self.session.message)
-        self.assertIsNone(self.session.models)
 
     def test_steady_glasses_pass_the_mid_training_probe(self):
         self.session.start(1200, 700, mode="quick")
-        self.assertEqual(len(self.session.train_targets), len(QUICK_TRAIN_TARGETS) + 1)
-        for _ in self.session.train_targets:
+        self.assertEqual(len(self.session.dots.train), len(QUICK_TRAIN_TARGETS) + 1)
+        for _ in self.session.dots.train:
             self.collect_target(jitter=0.02)
         self.assertEqual(self.session.stage, "validate")

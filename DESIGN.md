@@ -27,6 +27,25 @@ flowchart TD
 4. **Check.** A sample is valid only if it is recent and, when both eyes are visible, they point to nearly the same place. One visible eye is enough.
 5. **Show.** The dot is drawn separately from the sample. It can stay on screen, with a different look, while the sample is invalid.
 
+## How the pupil is found
+
+The C++ library measures the pupil in one picture. [detector.hpp](src/pupil/detector.hpp) lists its stages and says where their numbers come from:
+
+1. Find the reflections. A picture without contrast is left out.
+2. Collect dark patches of many sizes, and keep the eight most promising.
+3. Fit an ellipse to the outline of each patch. Parts of the outline that run along an eyelid or a band of glare do not count.
+4. Trace the edge around each ellipse, fit it again, and give it a quality from 0 to 1. A pupil that is mostly hidden is reported as missing, because a wrong position is worse than none.
+
+`PupilTracker` follows one eye from picture to picture:
+
+| State | What happens in the next picture |
+|---|---|
+| No pupil yet, or lost | Search. The searched area grows from the last position to the whole picture |
+| Found once | Measure it again at the same place. Only then does it count |
+| Tracking | Measure it near the last position. If it moved further, look for a pupil of the same size |
+
+A pupil that is missed while tracking may still be picked up at the old place for 100 ms. The result says it is missing meanwhile.
+
 ## Three different things
 
 People mix these up, so the code and the app keep them apart:
@@ -119,7 +138,8 @@ The engine is the part of the Python package without windows. Each part has one 
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
 | `ScreenFit` | Which saved fit is in use, whether it can be trusted, and what goes to disk |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
-| `AppController` | The one object the windows talk to. It passes each request to the right part |
+| `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |
+| `AppController` | Holds these parts for the windows, carries out the wearer's actions and publishes the state |
 
 One lock guards everything the threads share. [shared_tracking.py](bindings/python/eyetrack_sdk/shared_tracking.py) lists what that is and who may change it. Nothing may wait for a disk, a camera or a window while holding it, because the eyes would not be followed meanwhile.
 
@@ -137,7 +157,7 @@ The tray app is everything in `shell/`, plus the steps of setup and the words of
 | `Wearers` | Who is selected, and the person being added until their fit passes |
 | `Cameras`, `CameraMode` | The saved pair and its sessions, and the way back to the mode a fit was made in |
 | `Preferences`, `Shortcuts` | Put a changed setting to work at once |
-| `ScreenFit` (in `shell/`), `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
+| `ScreenFitRun`, `HeadMovement`, `PointerActions` | Run the dots, the preview and the pointer actions |
 | `Notices`, `Readings` | The messages above the tray, and the numbers in Settings |
 
 ## What is not proven

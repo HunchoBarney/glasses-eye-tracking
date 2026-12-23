@@ -25,7 +25,6 @@ PROCESS_START_NS = time.monotonic_ns()
 # All code without Qt comes before PySide6, which reads the source of every module imported after it.
 from ..app_controller import AppController
 from ..calibration_store import app_data_dir
-from ..desktop import Display, win32_displays
 from ..error_log import start_error_log
 from ..errors import CommandError
 from ..hotkeys import GlobalHotkeys, StartWithWindows
@@ -51,10 +50,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from .flyout import Flyout, FlyoutModel, Toast
 from .head_movement import HeadMovement
 from .notices import Notices
-from .overlay import DotOverlay, physical_rect
+from .overlay import DotOverlay
 from .pointer import PhysicalPointer, PointerActions
 from .preferences import Preferences
-from .screen_fit import ScreenFit
+from .screen_fit import ScreenFitRun
+from .screens import connected_displays
 from .settings_window import SettingsWindow
 from .setup_window import SetupWindow
 from .shortcuts import Shortcuts
@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     from ..onboarding import Mode, SetupFlow
     from ..sim import SimPointer, SimWorld
     from ..status import Status
-    from .overlay import ScreenFitStage
+    from .screen_fit import ScreenFitStage
 
 # Python keeps the text PySide6 read, but only an error report needs it, and then reads it again.
 linecache.clearcache()
@@ -84,19 +84,6 @@ class _Idle:
 
     def after_idle(self, function: Callable[[], None]) -> None:
         QTimer.singleShot(0, function)
-
-
-def connected_displays() -> tuple[Display, ...] | None:
-    """The screens in physical pixels. None when Windows could not list them."""
-    if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
-        try:
-            return win32_displays()
-        except OSError:
-            logger.warning("Could not list the screens", exc_info=True)
-            return None
-    primary = QGuiApplication.primaryScreen()
-    return tuple(Display(screen.name() or f"screen{index}", *physical_rect(screen), screen is primary)
-                 for index, screen in enumerate(QGuiApplication.screens()))
 
 
 def _when_free[T](read: Callable[[], T]) -> T:
@@ -162,7 +149,7 @@ class TrayApp(QObject):
         self.wearers = Wearers(self, WearerStore(data / "wearers"))
         self.cameras = Cameras(data / "cameras.json", profile=profile, isolated=isolated, library=library,
                                simulate=simulate, detector=detector, record_features=record_features)
-        self.screen_fit = ScreenFit(self)
+        self.screen_fit = ScreenFitRun(self)
         self.controller = AppController(lambda: self.cameras.open_session(self.camera_settings),
                                         reference=ReferencePresenter(_Idle(), self.stage), dot_marker=self.overlay)
         self.setup, self.camera_mode = SetupHost(self), CameraMode(self)
@@ -223,12 +210,12 @@ class TrayApp(QObject):
 
     @property
     def setup_needed(self) -> bool:
-        return self.setup_suspended or self.controller.calibration_store is None or self.camera_settings is None
+        return self.setup_suspended or self.controller.fit.store is None or self.camera_settings is None
 
     def can_point(self) -> bool:
         """Whether gaze is good enough now to adjust the dot or move the pointer."""
         return (not self.paused and self.settings["show_dot"] and self.wearers.draft is None
-                and not self.controller.fit_suspect and self.controller.gaze_pixel() is not None)
+                and not self.controller.fit.suspect and self.controller.gaze_pixel() is not None)
 
     def status(self) -> Status:
         return tray_status(self.situation.read(time.monotonic_ns()))
@@ -242,16 +229,14 @@ class TrayApp(QObject):
             self.start_cameras()
             wearer = self.wearers.current()
             if wearer is not None and not wearer.has_mapping:
-                flow = self.open_setup().flow
-                flow.auto_start = False
-                flow.proceed_from_profile()
+                self.open_setup().flow.proceed_from_profile()
         elif self.wearers.must_choose():
             self.open_settings("wearers")
         else:
             self.open_setup()
 
     def start_cameras(self) -> None:
-        if self.paused or self.setup_needed or not self.controller.stopped:
+        if self.paused or self.setup_needed or not self.controller.cameras.stopped:
             return
         try:
             self.controller.start()
@@ -261,7 +246,7 @@ class TrayApp(QObject):
     def restart_cameras(self) -> None:
         if self.paused or self.camera_settings is None:
             return
-        if self.controller.stopped:
+        if self.controller.cameras.stopped:
             self.start_cameras()
             return
         try:
@@ -350,7 +335,7 @@ class TrayApp(QObject):
             status = self.status()
             self.notices.notify(status.title, status.detail, seconds=2.0)
         else:
-            if self.controller.connection_state == "stopping":
+            if self.controller.cameras.state == "stopping":
                 self.controller.stop(restart=True)
             else:
                 self.start_cameras()
@@ -364,7 +349,7 @@ class TrayApp(QObject):
 
     def flyout_model(self) -> FlyoutModel:
         return FlyoutModel(status=self.status(), wearer_name=self.wearers.shown_name,
-                           has_mapping=self.controller.has_mapping, motion=self.head_movement.current() is not None,
+                           has_mapping=self.controller.fit.usable, motion=self.head_movement.current() is not None,
                            can_undo=self.pointer_actions.can_undo(), can_point=self.can_point(),
                            failed=tuple(self.hotkeys.failed), paused=self.paused, show_dot=self.settings["show_dot"],
                            setup_needed=self.setup_needed)
@@ -410,7 +395,7 @@ class TrayApp(QObject):
             self.screen_fit.cancel()
         if self.wearers.end_setup(window.flow):
             return
-        if window.flow.mode == "setup" and not window.flow.successful and not self.controller.has_mapping:
+        if window.flow.mode == "setup" and not window.flow.successful and not self.controller.fit.usable:
             self.suspend_setup()
 
     def suspend_setup(self) -> None:
@@ -454,7 +439,7 @@ class TrayApp(QObject):
         self.head_movement.tick()
         self.screen_fit.tick()
         self._tick_setup(now_ns)
-        if self.first_dot_ns is None and self.overlay.visible and self.controller.has_mapping:
+        if self.first_dot_ns is None and self.overlay.visible and self.controller.fit.usable:
             self.first_dot_ns = now_ns
         if now_ns >= self._next_status_ns:
             self._next_status_ns = now_ns + self.STATUS_NS
@@ -473,8 +458,8 @@ class TrayApp(QObject):
     def _prompt_for_setup(self) -> None:
         """Open what the wearer needs once for each session, screen layout, fit warning and wearer."""
         controller = self.controller
-        now = controller.runtime_id, controller.displays, controller.fit_suspect, controller.calibration_store
-        if controller.connection_state != "connected" or self.setup_needed or now == self._prompted:
+        now = controller.cameras.runtime_id, controller.displays, controller.fit.suspect, controller.fit.store
+        if controller.cameras.state != "connected" or self.setup_needed or now == self._prompted:
             return
         self._prompted = now
         self.situation.support.forget()
@@ -482,8 +467,12 @@ class TrayApp(QObject):
             return
         if not self.setup.assignment_confirmed():
             self.open_setup("match", automatic=True)
-        elif not controller.has_mapping:
-            other_mode = self.camera_mode.offered()
+        elif not controller.fit.usable:
+            try:
+                other_mode = self.camera_mode.saved()
+            except OSError:
+                self._prompted = None  # The wearer's file is busy. The next frame asks again.
+                return
             if other_mode is None:
                 self.open_setup("screen", automatic=True)
             elif self.settings_window is None:

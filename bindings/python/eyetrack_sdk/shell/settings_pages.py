@@ -331,13 +331,13 @@ class ShortcutsPage(SettingsPage):
 class WearersPage(SettingsPage):
     def _signature(self) -> Hashable:
         app = self.app
-        return (app.settings["wearer"], app.controller.has_mapping, app.paused, app.wearers.draft is not None,
-                app.camera_mode.current(), app.controller.fit_suspect, self._problem())
+        return (app.settings["wearer"], app.controller.fit.usable, app.paused, app.wearers.draft is not None,
+                app.camera_mode.current(), app.controller.fit.suspect, self._problem())
 
     def _problem(self) -> Status | None:
         """What keeps the selected wearer from having a dot, when a button can fix it."""
         app, status = self.app, self.app.status()
-        return status if status.action and not app.wearers.draft and not app.controller.has_mapping else None
+        return status if status.action and not app.wearers.draft and not app.controller.fit.usable else None
 
     def _build(self) -> None:
         app = self.app
@@ -395,7 +395,7 @@ class WearersPage(SettingsPage):
             return "Kept until new setup finishes"
         if selected and app.paused:
             return "Tracking paused"
-        if selected and app.controller.has_mapping:
+        if selected and app.controller.fit.usable:
             return f"{app.screen_fit.coverage() or 'Screen fit in use'} · {app.camera_mode.label()}"
         if selected and wearer.has_mapping:
             return "Saved fit not in use"
@@ -493,7 +493,7 @@ class CamerasPage(SettingsPage):
         super().refresh()
         app, status = self.app, self.app.status()
         free = (app.head_movement.current() is None and not app.paused and not app.setup_needed
-                and app.controller.connection_state == "connected" and app.setup_window is None)
+                and app.controller.cameras.state == "connected" and app.setup_window is None)
         for control in self.mode, self.check, self.match:
             control.setEnabled(free)
         self._show_mode()
@@ -518,7 +518,7 @@ class CamerasPage(SettingsPage):
         self.realign.setEnabled(not (motion and motion.error and motion.thread and motion.thread.is_alive()))
         self.realign.setText("Try again" if problem else "Check again")
         self.motion.setVisible(not self._command)
-        self.motion.setEnabled(motion is not None or (free and self.app.controller.has_mapping))
+        self.motion.setEnabled(motion is not None or (free and self.app.controller.fit.usable))
         self.motion.setText("Use eyes only" if motion else "Start preview")
         kind = "normal" if motion else "accent"
         if self.motion.property("kind") != kind:

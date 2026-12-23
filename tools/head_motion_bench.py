@@ -14,6 +14,7 @@ from eyetrack_sdk import Orientation, PixelFormat
 from eyetrack_sdk.capture import CapturedFrame
 from eyetrack_sdk.desktop import Display
 from eyetrack_sdk.dot_presenter import DotPresenter
+from eyetrack_sdk.fit_dots import Paused
 from eyetrack_sdk.head_motion import HeadMotion
 from eyetrack_sdk.live_gaze import EyeObservation, EyePair, Point
 from eyetrack_sdk.samples import CameraRole, ClockDomain, FrameMetadata, SourceKind, Timestamp
@@ -84,11 +85,11 @@ def fit() -> CalibrationSession:
     for n in range(1800):
         if session.stage == "live":
             return session
-        if not session.target or session.paused:
+        if not session.dots or isinstance(session.dots.step, Paused):
             break
         ns = (n+1)*FRAME
-        session.present_target(session.target_token, ns)
-        session.tick(eyes("still", 0, session.target, ns, rng), timestamp(ns))
+        session.present_target(session.dots.token, ns)
+        session.tick(eyes("still", 0, session.dots.target, ns, rng), timestamp(ns))
     raise RuntimeError(session.message)
 
 

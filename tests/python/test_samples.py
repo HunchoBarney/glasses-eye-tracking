@@ -3,6 +3,8 @@ import os
 import unittest
 from dataclasses import replace
 
+from replay import ReplayEvent, VirtualSource
+
 from eyetrack_sdk import Orientation, PixelFormat, Sdk, SdkError
 from eyetrack_sdk.samples import (
     CameraRole,
@@ -13,12 +15,10 @@ from eyetrack_sdk.samples import (
     GazeSample,
     GazeState,
     InvalidReason,
-    ReplayEvent,
     SampleApi,
     SourceKind,
     TimeSemantics,
     Timestamp,
-    VirtualSource,
 )
 
 

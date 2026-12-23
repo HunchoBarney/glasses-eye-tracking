@@ -34,8 +34,8 @@ class Readings:
     def fit_error(self) -> float | None:
         """How far the dot was from the last check dots, in pixels."""
         controller = self.shell.controller
-        metrics = controller.state["calibration"]["metrics"] if controller.has_mapping else None
-        error = (metrics or {}).get("logical_pixel_rms")
+        metrics = controller.state["calibration"]["metrics"] if controller.fit.usable else None
+        error = metrics.get("logical_pixel_rms") if metrics else None
         return error if isinstance(error, (float, int)) and math.isfinite(error) and error >= 0 else None
 
     def _device(self, role: str) -> str | None:
@@ -67,7 +67,7 @@ class Readings:
         device += " · Wide 30 Hz" if shell.camera_mode.current() == "detail" else " · Fast"
         if shell.paused:
             return CameraBadge(device, "Paused", "neutral")
-        if shell.controller.connection_state == "error":
+        if shell.controller.cameras.state == "error":
             return CameraBadge(device, "Disconnected", "danger")
         row = shell.controller.state["cameras"].get(role)
         if row is None:
@@ -79,7 +79,7 @@ class Readings:
     def table(self) -> list[tuple[str, str, str]]:
         """Each measure for the left and the right eye."""
         controller = self.shell.controller
-        cameras = controller.state["cameras"] if controller.connection_state == "connected" else {}
+        cameras = controller.state["cameras"] if controller.cameras.state == "connected" else {}
         left, right = cameras.get("left_eye"), cameras.get("right_eye")
         rows = [(name, self._value(left, key, show), self._value(right, key, show)) for name, key, show in MEASURES]
         return [*rows, ("Loss reasons", self._reasons(left), self._reasons(right))]
@@ -97,7 +97,7 @@ class Readings:
 
     def dot(self) -> str:
         shell = self.shell
-        dot = shell.controller.dot_status
+        dot = shell.controller.output.dot.status
         visibility = ("hidden by choice" if not shell.settings["show_dot"] else
                       "visible" if shell.overlay.visible else "not visible")
         return f"{visibility} · {dot['state'].replace('_', ' ') if dot else 'off'}"
@@ -106,10 +106,10 @@ class Readings:
         shell, controller = self.shell, self.shell.controller
         status = shell.status()
         lines = ["EyeTrack diagnostics (no images, names or device IDs)",
-                 f"Connection: {controller.connection_state}",
+                 f"Connection: {controller.cameras.state}",
                  f"Simulated: {shell.cameras.sim is not None}",
                  f"Eye mode: {shell.camera_mode.label()}",
-                 f"Screen fit active: {controller.has_mapping}",
+                 f"Screen fit active: {controller.fit.usable}",
                  f"Gaze dot: {self.dot()}",
                  f"Head preview: {self.front_camera().text}",
                  f"Status: {status.title} · {status.detail}",

@@ -28,7 +28,7 @@ class SessionTest(unittest.TestCase):
 
     def wait_for_collection(self):
         """Paint the dot, then wait until its intro and the settle are over."""
-        self.session.present_target(self.session.target_token, self.clock.ns)
+        self.session.present_target(self.session.dots.token, self.clock.ns)
         state = self.session.collection(self.clock.ns)
         if state["phase"] in ("countdown", "validation_intro"):
             self.clock.ns += int(state["remaining_ms"] * MS)
@@ -49,12 +49,12 @@ class SessionTest(unittest.TestCase):
 
     def collect_target(self, offset=(0, 0), jitter=0):
         self.assertTrue(self.hold(offset, jitter))
-        self.session.present_target(self.session.target_token, self.clock.ns)
+        self.session.present_target(self.session.dots.token, self.clock.ns)
         self.clock.ns += 600 * MS
         self.session.tick(None, self.clock.now())
 
     def live_session(self):
         self.session.start(1200, 700, mode="quick")
-        for _ in range(len(self.session.train_targets) + len(self.session.validation_targets)):
+        for _ in range(len(self.session.dots.train) + len(self.session.dots.checks)):
             self.collect_target()
         self.assertEqual(self.session.stage, "live")

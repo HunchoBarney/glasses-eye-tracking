@@ -12,9 +12,11 @@ from fixture_runtime import FixtureRuntime, frame_entry
 
 from eyetrack_sdk.app_controller import AppController, CommandError
 from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.fit_dots import Showing
 from eyetrack_sdk.fit_screens import FitSurface
 from eyetrack_sdk.live_gaze import EyeObservation
 from eyetrack_sdk.samples import SourceKind
+from eyetrack_sdk.tracking import Live
 
 
 class ControllerBoundaryTests(unittest.TestCase):
@@ -54,7 +56,7 @@ class ControllerBoundaryTests(unittest.TestCase):
     def start(self):
         self.controller.start()
         self.controller.tick()
-        return self.controller.runtime
+        return self.controller.cameras.runtime
 
     def test_foreign_threads_may_not_mutate_or_present(self):
         operations = (
@@ -79,7 +81,7 @@ class ControllerBoundaryTests(unittest.TestCase):
 
     def test_reconnect_waits_for_the_old_session_to_close_and_starts_a_new_one(self):
         runtime = self.start()
-        old_id = self.controller.runtime_id
+        old_id = self.controller.cameras.runtime_id
         runtime.close_gate.clear()
         self.reconnect()
         self.assertTrue(runtime.close_entered.wait(STUCK_S))
@@ -91,10 +93,10 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.cameras.closing.join(STUCK_S)
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 2)
-        self.assertNotEqual(self.controller.runtime_id, old_id)
+        self.assertNotEqual(self.controller.cameras.runtime_id, old_id)
         kinds = [(kind, item) for kind, item, _ in self.events]
         self.assertLess(kinds.index(("closed", runtime)), kinds.index(("created", self.runtimes[1])))
-        self.assertFalse(self.controller.runtime.stop_event.is_set())
+        self.assertFalse(self.controller.cameras.runtime.stop_event.is_set())
 
     def test_camera_mode_change_invalidates_mapping_and_waits_for_old_handles(self):
         runtime = self.start()
@@ -102,16 +104,16 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.camera_settings = settings
         runtime.camera_views_ready = Mock(return_value=True)
         runtime.close_gate.clear()
-        runtime.session.stage = "live"
-        self.controller.output_enabled = True
+        runtime.session.phase = Live("", None, 1, None)
+        self.controller.output.enabled = True
         self.controller.fit.surface = FitSurface(self.displays[:1])
-        old_id = self.controller.runtime_id
+        old_id = self.controller.cameras.runtime_id
         self.command(self.controller.set_camera_mode, mode="fast")
         settings.set_mode.assert_called_once_with("fast")
         self.assertTrue(runtime.close_entered.wait(STUCK_S))
         self.assertEqual(len(self.runtimes), 1)
         self.assertEqual(runtime.session.stage, "align")
-        self.assertFalse(self.controller.output_enabled)
+        self.assertFalse(self.controller.output.enabled)
         self.assertIsNone(self.controller.fit.surface)
         runtime.close_gate.set()
         self.controller.cameras.closing.join(STUCK_S)
@@ -124,7 +126,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.controller.cameras.runtime_factory = managed_factory
         self.controller.tick()
         self.assertEqual(len(self.runtimes), 2)
-        self.assertNotEqual(self.controller.runtime_id, old_id)
+        self.assertNotEqual(self.controller.cameras.runtime_id, old_id)
 
     def test_unconfirmed_camera_sides_block_readiness_and_dot_until_explicit_confirmation(self):
         runtime = self.start()
@@ -155,7 +157,7 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertEqual(self.state()["connection"]["state"], "error")
         self.assertIn("Camera profile changed", self.state()["fault"]["message"])
         self.assertEqual(self.state()["fault"]["code"], "internal")
-        self.assertIsNone(self.controller.runtime)
+        self.assertIsNone(self.controller.cameras.runtime)
         self.controller.cameras.runtime_factory = original
         self.reconnect()
         self.controller.tick()
@@ -175,7 +177,7 @@ class ControllerBoundaryTests(unittest.TestCase):
                     self.controller.cameras.closing.join(STUCK_S)
                 self.controller.close()
                 self.assertEqual(len(self.runtimes), 1)
-                self.assertTrue(self.controller.stopped)
+                self.assertTrue(self.controller.cameras.stopped)
                 with self.assertRaisesRegex(CommandError, "closing"):
                     self.controller.start()
                 with self.assertRaisesRegex(CommandError, "closing"):
@@ -220,12 +222,12 @@ class ControllerBoundaryTests(unittest.TestCase):
         self.assertIsNone(state["cameras"]["right_eye"]["other"])
         self.assertTrue(state["test_mode"])
         json.dumps(state, allow_nan=False)
-        self.assertIsNone(runtime.session.presented_token)
+        self.assertIsInstance(runtime.session.dots.step, Showing)
 
     def test_eye_views_belong_to_one_runtime_and_stop_with_it(self):
         runtime = self.start()
         runtime.previews["right_eye"] = frame_entry(self.clock)
-        views = self.controller.eye_views
+        views = self.controller.cameras.eye_views
         self.assertIs(views.runtime, runtime)
         self.assertEqual(views.get("right_eye").sequence, 1)
         runtime.stop_event.set()
