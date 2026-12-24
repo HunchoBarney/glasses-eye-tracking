@@ -70,6 +70,20 @@ Every dot has the same rhythm: 1.2 seconds to settle, 1.2 seconds to collect, 0.
 
 Fitting all screens takes more dots, because a formula built from five cannot describe two displays.
 
+With one screen, each eye's formula has two parts:
+
+1. **A straight one**, worked out from the five dots alone. It is a little off between the dots and past them, because an eye that turns in front of a tilted camera does not move its pupil in proportion.
+2. **A bend** on top of it. Five dots are too few to measure that, but its shape follows from what all eyes have in common. Seven facts from the dots look it up in a table: how far the pupil moves across and down, the angle between those moves, and how the dots miss a straight line. They stay the same when a picture is turned or mirrored.
+
+[tools/screen_bend](tools/screen_bend/__main__.py) made the table from simulated eyes. The bend is left out when it could do harm:
+
+- On a screen that looks small, the bend is small too, and ordinary errors on the dots would outweigh it. It fades as the pupils move less.
+- When the facts are unlike those of the simulated eyes, for example after a badly measured dot, it fades to nothing. Both eyes always use the same share, because their errors partly cancel and bending one alone would undo that.
+
+The check dots only test the result. They never change it or choose between the two. A bent formula answers for exactly the same pupils as a straight one, so nothing is guessed further past the screen's edge than before.
+
+A fit saved by an older version keeps the straight formulas it was checked with, until the next setup. A new fit also works in older versions, which use its straight part.
+
 The fit is saved with what it depends on: which camera is which eye, how each is mounted, the camera mode and the screens. When the same setup comes back, the fit is used at once with nothing to do. Windows sometimes gives a screen another name, for example after a restart or a new cable. The fit is still used then, but only if every screen has the same place and size and is known to be the same monitor model. If Windows cannot say which model it is, EyeTrack asks for a new fit, because the same number of pixels on a larger monitor would put the dot in the wrong place. If both eyes keep disagreeing, the glasses have probably moved. The fit is then marked as doubtful and gives no valid gaze until it passes a check, which is shorter when the shift is small.
 
 ## The dot
@@ -141,6 +155,7 @@ The engine is the part of the Python package without windows. Each part has one 
 | `LiveGaze` | One gaze point from each new pair of pupils, or the reason there is none |
 | `CameraSession` | Opens the cameras, reconnects them and closes them without blocking the app |
 | `ScreenFit` | Takes the wearer's fit through its states: looking for a saved one, none, in use, in doubt or following dots. Decides what goes to disk |
+| `BentMap` | One eye's formula from a five-dot fit: the straight map and its bend |
 | `CalibrationStore` | One wearer's file of fits. It keeps where the pupils were on each dot, and the formulas are worked out again from that |
 | `DesktopOutput` | Draws the fit dots and the gaze dot, and decides whether the pointer may act |
 | `HeadPreview` | Starts the head-movement preview on the fit in use, checks the screen for it and ends it |

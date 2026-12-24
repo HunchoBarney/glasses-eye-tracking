@@ -100,6 +100,31 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
 - **Waiting costs time.** `Event.wait(0.001)` took about 15 ms and held the pipeline near 65 Hz. Waiting for the camera's own "new frame" signal removed the limit.
 - **The lens question.** On 15 Nov the notes said the eye cameras looked through prescription lenses. The owner's CAD model (20 Nov) shows a frame with no lens, so glare from a lens is not a main concern. The glare fixes stayed.
 
+## The screen fit
+
+- **A bend for the five-dot fit** (23 Dec, simulated only). Straight maps were the largest single cause of error in a simulated setup with a still head. A bend learned from 6,000 simulated wearers was added. Scored on 400 new wearers for each screen, with errors on the dots as large as on real eyes in public videos. Degrees off over the whole screen, straight / bent:
+
+  | Screen | Middle wearer | 19 of 20 stay below | Middle wearer, screen edges | Head sways 3 mm during setup |
+  |---|---:|---:|---:|---:|
+  | 14-inch laptop | 0.47 / 0.28 | 0.65 / 0.42 | 0.64 / 0.36 | 0.72 / 0.62 |
+  | 24 inch | 0.87 / 0.29 | 1.24 / 0.43 | 1.21 / 0.38 | 1.02 / 0.59 |
+  | 27 inch | 0.96 / 0.28 | 1.31 / 0.44 | 1.33 / 0.39 | 1.10 / 0.57 |
+  | 32 inch | 1.09 / 0.31 | 1.57 / 0.48 | 1.49 / 0.43 | 1.20 / 0.56 |
+  | 34-inch ultrawide | 1.43 / 0.49 | 1.92 / 1.30 | 1.90 / 0.71 | 1.51 / 0.83 |
+
+  With a still head nobody was worse off. With a swaying head 3 of the 400 on the laptop were, by up to 0.06 degrees.
+- **What the bend does not help** (same wearers, 27 inch, middle wearer):
+
+  | Glasses slipped by | Straight | Bent | Bent, after a short check moved the fit |
+  |---|---:|---:|---:|
+  | 0.3 mm down | 1.48 | 1.08 | 0.31 |
+  | 1.2 mm down | 4.32 | 4.19 | 0.67 |
+  | 0.6 mm to the side | 3.38 | 3.48 | 0.32 |
+  | 1.2 mm to the side | 6.48 | 6.97 | 0.38 |
+
+  On other simulated wearers a perfect map was 7.0 degrees off for the last row, so this is the slip itself. The straight map's own error hid part of it.
+- **Two mistakes that the simulator hid** (23 Dec). It first drew the eye pictures mirrored, and it scored them mirrored too, so everything looked right. With pictures facing the real way, that table was 3.1 degrees off where straight maps were 0.85. The left eye was also once treated as if its nose were on the right eye's side. The bend now uses only facts that do not depend on how a picture is turned, and tests cover both.
+
 ## The dot
 
 - **Never disappearing, in simulation:** visible 100% of worn time against 91.3% before. Jitter while looking at one place fell from 12.6 to 5.2 px. Lag while following a moving target rose from 42 to 46 ms.

@@ -78,7 +78,11 @@ class TrackingRuntime(SharedTracking):
             raise ValueError("Unknown eye mode; choose detail or fast")
         self.sdk, self.profile, self.eye_mode, self.detector = sdk, profile, eye_mode, detector
         self.experimental = ExperimentalApi(sdk)
-        super().__init__(CalibrationSession(self.experimental), CaptureApi(sdk), GazeDotModel(SampleApi(sdk)),
+        width, height, _ = EYE_MODES[eye_mode]
+        mounted = {config.role: config.orientation for config in profile}
+        right, left = (sdk.dimensions(width, height, mounted[role]) for role in EYE_ROLES)
+        super().__init__(CalibrationSession(self.experimental, pictures=(right, left)),
+                         CaptureApi(sdk), GazeDotModel(SampleApi(sdk)),
                          assignment_confirmed=assignment_confirmed)
         self.connection_check, self.camera_connections = connection_check, camera_connections
         self.refresh_cameras = refresh_cameras

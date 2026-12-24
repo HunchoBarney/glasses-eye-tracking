@@ -54,6 +54,9 @@ class FitMapping(TypedDict):
     metrics: FitMetrics | None
     monitors: NotRequired[dict[str, str]]
     """The model of each screen's monitor. Older versions ignore it."""
+    pictures: NotRequired[list[list[int]]]
+    """The width and height of the right eye's upright picture, then of the left's. Only in a fit whose maps are
+    bent. Older versions ignore it and use straight maps, which such a fit supports too."""
 
 
 class SavedFit(NamedTuple):
