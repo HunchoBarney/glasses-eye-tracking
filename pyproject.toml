@@ -4,7 +4,7 @@
 target-version = "py313"
 line-length = 120
 cache-dir = ".build/ruff"
-src = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench"]
+src = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench", "tools/screen_bend"]
 
 [tool.ruff.lint]
 select = [
@@ -44,9 +44,9 @@ enable_error_code = [
     "ignore-without-code", "possibly-undefined", "truthy-bool", "truthy-iterable",
 ]
 files = ["bindings/python/eyetrack_sdk", "tools"]
-mypy_path = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench"]
+mypy_path = ["bindings/python", "tools", "tools/eye_recording", "tools/pupil_bench", "tools/screen_bend"]
 explicit_package_bases = true  # tools/ holds scripts that import each other by name, not a package.
-exclude = "pupil_bench/__main__"  # Two files called __main__ need two runs; see tools/check_code.py.
+exclude = "(pupil_bench|screen_bend)/__main__"  # Files called __main__ need a run each; see tools/check_code.py.
 cache_dir = ".build/mypy"
 
 [[tool.mypy.overrides]]

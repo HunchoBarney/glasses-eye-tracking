@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .calibration_store import FitMapping
     from .experimental import ExperimentalApi
     from .head_motion import HeadMotion
+    from .screen_bend import Pictures
 
 Targets = tuple[tuple[Point, ...], tuple[Point, ...]]  # The dots that make a fit, then the ones that check it.
 
@@ -43,8 +44,8 @@ RECHECK_TARGETS: tuple[Point, ...] = ((0.19, 0.21), (0.81, 0.21), (0.81, 0.79), 
 # When the first dot is shown again, a shift beyond noise and beyond this means that the glasses slipped.
 MIN_SLIP = 0.006
 
-# Tell consumers of a gaze sample which map made it: "AFF1" and "EXT6" in ASCII.
-QUICK_MODEL_ID, FULL_MODEL_ID = 0x41464631, 0x45585436
+# Tell consumers of a gaze sample which map made it: "AFF1", "BND1" and "EXT6" in ASCII.
+QUICK_MODEL_ID, BENT_MODEL_ID, FULL_MODEL_ID = 0x41464631, 0x424E4431, 0x45585436
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,8 @@ class Fit:
     """Of the surface, in pixels."""
     training: list[tuple[Features, Point]]
     maps: tuple[EyeMap, EyeMap]
+    pictures: Pictures | None = None
+    """What the bend of the maps was worked out with. None for straight maps, which older versions made."""
 
     def look(self, eyes: Features) -> list[Point] | None:
         """Where the right eye looks and where the left, or None when one is outside the range of its map."""
@@ -125,6 +128,7 @@ class Training(_Running):
     """When the first dot is shown again, to notice glasses that slipped."""
     prior: Prior | None = None
     rows: list[tuple[Features, Point]] = field(default_factory=list)
+    pictures: Pictures | None = None
     first: Rest | None = None
 
     @property
@@ -185,9 +189,12 @@ class CalibrationSession:
     FEATURE_MODE = "pupil_center"
 
     def __init__(self, api: ExperimentalApi | None, *, source_kind: SourceKind = SourceKind.LIVE,
-                 space_id: int = 1):
-        """Without an api, only five-dot fits are possible."""
+                 space_id: int = 1, pictures: Pictures | None = None):
+        """Without an api, only five-dot fits are possible.
+        pictures: the sizes of the eye pictures, for eyes whose maps should be bent. Made-up eyes that move
+        in a straight line have none."""
         self.api, self.source_kind, self.space_id = api, SourceKind(source_kind), space_id
+        self.pictures = pictures
         if self.source_kind not in (SourceKind.LIVE, SourceKind.SIMULATED):
             raise ValueError("This experimental session requires live input or explicitly simulated test input")
         self.run_id = 0
@@ -274,7 +281,8 @@ class CalibrationSession:
         self.reset()
         self.mode = mode
         dots = FitDots(self.run_id, train, checks, wait_for_paint=require_presentation)
-        self.phase = Training((width, height), dots, probe_index=probe_index)
+        self.phase = Training((width, height), dots, probe_index=probe_index,
+                              pictures=self.pictures if mode == "quick" else None)
 
     @staticmethod
     def _require_independent(train: tuple[Point, ...], checks: tuple[Point, ...], minimum: int,
@@ -409,12 +417,12 @@ class CalibrationSession:
                     for (a, b, c, d), target in rows]
             if not all(0 <= v <= 1 for eyes, _ in rows for v in eyes):
                 return False
-        run.rows, run.recentered = rows, rows is not prior.training
+        run.rows, run.pictures, run.recentered = rows, prior.pictures, rows is not prior.training
         return True
 
     def _fit_maps(self, run: Training) -> None:
         try:
-            maps = fit_eye_maps(self.api, self.mode, run.rows)
+            maps = fit_eye_maps(self.api, self.mode, run.rows, run.pictures)
         except (SdkError, ValueError):
             self._fail(run, "Eye movement did not support a screen map. Check the pupil outlines and try again.")
             return
@@ -425,7 +433,8 @@ class CalibrationSession:
             return
         run.dots.start_checks()
         self.phase = Checking(run.size, run.dots, run.doubted, run.recentered,
-                              fit=Fit(self.mode, run.size, run.rows, maps), checks=FitChecks(*run.size))
+                              fit=Fit(self.mode, run.size, run.rows, maps, run.pictures),
+                              checks=FitChecks(*run.size))
 
     def _keep_check_rest(self, run: Checking, rest: Rest, now_ns: int) -> None:
         problem = self._score(run, rest)
@@ -483,10 +492,13 @@ class CalibrationSession:
         if not isinstance(live, Live) or self.mapping_suspect:
             return None
         width, height = live.fit.size
-        return {"mode": self.mode, "feature_mode": self.FEATURE_MODE, "world_mode": False,
-                "width": width, "height": height, "calibration_id": live.calibration_id,
-                "training": [[*eyes, *target] for eyes, target in live.fit.training],
-                "metrics": live.metrics}
+        mapping: FitMapping = {"mode": self.mode, "feature_mode": self.FEATURE_MODE, "world_mode": False,
+                               "width": width, "height": height, "calibration_id": live.calibration_id,
+                               "training": [[*eyes, *target] for eyes, target in live.fit.training],
+                               "metrics": live.metrics}
+        if live.fit.pictures is not None:
+            mapping["pictures"] = [list(size) for size in live.fit.pictures]
+        return mapping
 
     def read(self, mapping: FitMapping) -> Live | None:
         """A saved mapping, fitted again. None when the record is malformed or no longer fits."""
@@ -494,13 +506,14 @@ class CalibrationSession:
             if not self._can_read(mapping):
                 return None
             training = [((a, b, c, d), (x, y)) for a, b, c, d, x, y in mapping["training"]]
-            maps = fit_eye_maps(self.api, mapping["mode"], training)
+            pictures = self._read_pictures(mapping)
+            maps = fit_eye_maps(self.api, mapping["mode"], training, pictures)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, SdkError):
             return None
         if not all(0 <= eye.training_rms <= MAX_TRAINING_RMS for eye in maps):
             return None
         return Live("Restored your saved screen mapping.",
-                    Fit(mapping["mode"], (mapping["width"], mapping["height"]), training, maps),
+                    Fit(mapping["mode"], (mapping["width"], mapping["height"]), training, maps, pictures),
                     mapping["calibration_id"], mapping.get("metrics"))
 
     def _can_read(self, mapping: FitMapping) -> bool:
@@ -518,6 +531,17 @@ class CalibrationSession:
                 type(calibration_id) is int and 0 < calibration_id < 1 << 64 and
                 all(len(row) == 6 and all(type(value) in (int, float) and 0 <= value <= 1 for value in row)
                     for row in mapping["training"]))
+
+    @staticmethod
+    def _read_pictures(mapping: FitMapping) -> Pictures | None:
+        """None when the fit was made with straight maps. It passed its checks with those, so it keeps them."""
+        if "pictures" not in mapping:
+            return None
+        (right_width, right_height), (left_width, left_height) = mapping["pictures"]
+        sizes = right_width, right_height, left_width, left_height
+        if not all(type(size) is int and 2 <= size <= 1 << 16 for size in sizes):
+            raise ValueError("Unknown eye picture sizes")
+        return (right_width, right_height), (left_width, left_height)
 
     def use(self, live: Live) -> None:
         """Give gaze with a fit that was read before."""
@@ -538,12 +562,19 @@ class CalibrationSession:
         return self._sample(gaze.seen, valid=True, invalid_reason=InvalidReason.NONE, x=x, y=y,
                             eye_mask=gaze.eye_mask, estimate_kind=EstimateKind.FILTERED)
 
+    @property
+    def _model_id(self) -> int:
+        if self.mode != "quick":
+            return FULL_MODEL_ID
+        bent = isinstance(self.phase, Live) and self.phase.fit.pictures is not None
+        return BENT_MODEL_ID if bent else QUICK_MODEL_ID
+
     def _sample(self, seen: Timestamp, **result: Any) -> GazeSample:
         return GazeSample(
             stream_id=1, sequence=self.gaze.sequence, sample_time=seen,
             source_kind=self.source_kind, origin_kind=self.source_kind,
             coordinate_space=CoordinateSpace.SURFACE_NORMALIZED, space_id=self.space_id,
-            model_id=QUICK_MODEL_ID if self.mode == "quick" else FULL_MODEL_ID,
+            model_id=self._model_id,
             calibration_id=self.calibration_id, mapping_id=self.calibration_id, **result)
 
 

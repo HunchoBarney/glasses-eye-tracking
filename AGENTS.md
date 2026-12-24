@@ -26,6 +26,7 @@ Keep this file to rules and facts that are true today. Put dated results in `doc
 - Collection starts only after the dot has actually been painted on screen.
 - Checks use different dots from training and never change the fit. No gaze is valid until the checks pass.
 - One fit per wearer, saved and reused. Do not add a routine recalibration, and never retrain silently from unlabelled gaze.
+- A saved fit is worked out again from its dots each time. When a formula or `bend_table.py` changes, mark new fits in the file, as `pictures` does, and leave old ones as they were.
 
 **Gaze and the dot**
 
@@ -104,6 +105,11 @@ $env:EYETRACK_LIBRARY = "$PWD\.build\windows-msvc\Release\eyetrack_sdk.dll"
 
 - A fit covers either the main screen or all screens. Changing the layout, camera, mounting or mode calls for the matching saved fit or a new one. Moving EyeTrack's own windows does not.
 - With several screens, some positions fall in the gaps between them. Always convert through the shared display functions.
+
+**The bend of a five-dot fit**
+
+- `tools/screen_bend learn` makes `bend_table.py`. Never edit it by hand.
+- Eye pictures are not mirrored: when the wearer looks right, the pupil moves left.
 
 **Head movement**
 
