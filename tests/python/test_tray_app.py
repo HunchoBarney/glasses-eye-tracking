@@ -63,6 +63,28 @@ with tempfile.TemporaryDirectory() as data:
 print(json.dumps({"at start": at_start, "session": type(session).__name__, "kept": kept}))
 """
 
+RUN_THE_HEAD_MOVEMENT_PREVIEW = """
+import json, linecache, sys, threading
+from types import SimpleNamespace
+import eyetrack_sdk.shell.app
+from eyetrack_sdk.desktop import Display
+from eyetrack_sdk.head_motion import HeadMotion
+from eyetrack_sdk.samples import SourceKind
+
+def loaded():
+    return [name for name in ("numpy", "cv2") if name in sys.modules]
+
+at_start = loaded()
+motion = HeadMotion([Display("Main", 0, 0, 1920, 1080, True)], (0, 0))
+scene = SimpleNamespace(read=lambda timeout_ms: motion.stop.set())  # Ends the preview instead of sending an image.
+session = SimpleNamespace(source_kind=SourceKind.SIMULATED, motion=None)
+motion.start(SimpleNamespace(session=session, world=SimpleNamespace(scene=scene), lock=threading.RLock(),
+                             stop_event=threading.Event()), config=None)
+motion.thread.join()
+kept = [name for name, entry in linecache.cache.items() if len(entry) == 4]
+print(json.dumps({"at start": at_start, "loaded": loaded(), "error": motion.error, "kept": kept}))
+"""
+
 
 @rig.needs_qt
 class ImportTests(unittest.TestCase):
@@ -81,6 +103,10 @@ class ImportTests(unittest.TestCase):
     def test_opening_the_cameras_keeps_no_source_text(self):
         self.assertEqual(self.run_alone(MAKE_A_CAMERA_SESSION),
                          {"at start": False, "session": "TrackingRuntime", "kept": []})
+
+    def test_the_head_movement_preview_keeps_no_source_text(self):
+        self.assertEqual(self.run_alone(RUN_THE_HEAD_MOVEMENT_PREVIEW),
+                         {"at start": [], "loaded": ["numpy", "cv2"], "error": None, "kept": []})
 
     def run_alone(self, script):
         """What the script prints in a new Python, where nothing is loaded yet."""
