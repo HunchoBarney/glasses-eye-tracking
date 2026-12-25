@@ -43,6 +43,26 @@ with tempfile.TemporaryDirectory() as data:
 print(json.dumps({{"at start": at_start, "opened": loaded(), "kept": kept}}))
 """
 
+# The session is made but never started, so no camera is opened.
+MAKE_A_CAMERA_SESSION = """
+import json, linecache, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from fake_cameras import PROFILE
+from eyetrack_sdk.shell.app import Cameras
+
+at_start = "eyetrack_sdk.runtime" in sys.modules
+settings = SimpleNamespace(begin_session=lambda refresh: (PROFILE, {}, True), eye_mode="detail", check_eye_pair=None)
+with tempfile.TemporaryDirectory() as data:
+    cameras = Cameras(Path(data) / "cameras.json", profile=None, isolated=True, library=None, simulate=None,
+                      detector="v9", record_features=None)
+    session = cameras.open_session(settings)
+    kept = [name for name, entry in linecache.cache.items() if len(entry) == 4]
+    session.close()
+    cameras.close()
+print(json.dumps({"at start": at_start, "session": type(session).__name__, "kept": kept}))
+"""
+
 
 @rig.needs_qt
 class ImportTests(unittest.TestCase):
@@ -55,11 +75,20 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(kept.stdout.split(), [])
 
     def test_setup_and_settings_load_when_first_opened_and_keep_no_source_text(self):
-        result = subprocess.run([sys.executable, "-c", OPEN_BOTH_WINDOWS],
+        self.assertEqual(self.run_alone(OPEN_BOTH_WINDOWS), {"at start": [], "opened": WINDOW_FILES, "kept": []})
+
+    @unittest.skipUnless(sys.platform == "win32", "The made-up cameras are Windows cameras")
+    def test_opening_the_cameras_keeps_no_source_text(self):
+        self.assertEqual(self.run_alone(MAKE_A_CAMERA_SESSION),
+                         {"at start": False, "session": "TrackingRuntime", "kept": []})
+
+    def run_alone(self, script):
+        """What the script prints in a new Python, where nothing is loaded yet."""
+        result = subprocess.run([sys.executable, "-c", script],
                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"at start": [], "opened": WINDOW_FILES, "kept": []})
+        return json.loads(result.stdout)
 
 
 @rig.needs_qt
