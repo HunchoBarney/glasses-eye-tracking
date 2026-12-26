@@ -60,6 +60,13 @@ class WearerStore:
         store = self.store(wearer_id)
         return Wearer(store) if store.path.is_file() else None
 
+    def chosen(self, wearer_id: str | None) -> Wearer | None:
+        """This person, or the only one saved when nobody was ever selected."""
+        if wearer_id and (wearer := self.get(wearer_id)):
+            return wearer
+        listed = self.list() if wearer_id is None else []
+        return listed[0] if len(listed) == 1 else None
+
     @classmethod
     def clean_name(cls, name: str) -> str:
         name = " ".join(str(name or "").split())

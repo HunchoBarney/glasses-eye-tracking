@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .capture import CapturedFrame
     from .experimental import EyeFeature
     from .eye_stream import EyeStream
+    from .feature_log import PupilLog
     from .fit_dots import TargetToken
     from .gaze_dot import GazeDotModel
     from .head_motion import HeadMotion
@@ -70,6 +71,8 @@ class SharedTracking:
     detector = DEFAULT_DETECTOR
     camera_connections: dict[str, str | None] | None
     """When each eye camera was plugged in, as the wearer confirmed it."""
+    feature_log: PupilLog | None = None
+    """Set it before the start."""
     world: SimWorld
     """The simulated wearer. Only simulated runtimes have one."""
 

@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from .calibration_store import FitMapping
     from .camera_profile import CameraConfig
     from .onboarding import SetupFlow
+    from .samples import GazeSample
     from .tracking import Targets
 
 Shift = tuple[int, int]  # How far an arm has moved an eye camera, in pixels.
@@ -251,6 +252,20 @@ class SimWorld:
             self.look_around_since = None
 
 
+class _NewestGaze:
+    """Stands in for GazeDotModel, which needs the SDK library."""
+
+    def __init__(self) -> None:
+        self.last_valid_sample: GazeSample | None = None
+
+    def clear(self) -> None:
+        self.last_valid_sample = None
+
+    def submit(self, sample: GazeSample) -> None:
+        if sample.valid:
+            self.last_valid_sample = sample
+
+
 class SimRuntime(SharedTracking):
     """Stands in for TrackingRuntime with the same attributes the controller
     and shell read. Calibration runs the real CalibrationSession."""
@@ -260,7 +275,7 @@ class SimRuntime(SharedTracking):
     def __init__(self, world: SimWorld, profile: tuple[CameraConfig, ...], *, eye_mode: str = "detail",
                  assignment_confirmed: bool = True, camera_connections: dict[str, str | None] | None = None,
                  fit_api: Any = None):
-        dot: Any = SimpleNamespace(clear=lambda: None)
+        dot: Any = _NewestGaze()
         super().__init__(CalibrationSession(fit_api, source_kind=SourceKind.SIMULATED),
                          SimpleNamespace(now=now_ts, cameras=world.cameras), dot,
                          assignment_confirmed=assignment_confirmed)
@@ -276,6 +291,9 @@ class SimRuntime(SharedTracking):
         return self.world.devices.get(self.configs[role].device_instance_id)
 
     def start(self) -> None:
+        if self.feature_log is not None:
+            for role in EYE_ROLES:
+                self.feature_log.set_stream(role, width=W, height=H, orientation=self.configs[role].orientation)
         self.thread = threading.Thread(target=self._run, name="eyetrack-sim", daemon=True)
         self.thread.start()
 
@@ -326,6 +344,9 @@ class SimRuntime(SharedTracking):
             frame: Any = SimpleNamespace(data=raw, row_stride=W * 3, metadata=SimpleNamespace(
                 sequence=self._sequence, width=W, height=H, received_time=now,
                 pixel_format=PixelFormat.BGR24, source_kind=SourceKind.SIMULATED))
+            if self.feature_log is not None:
+                self.feature_log.record(role, sequence=self._sequence, timestamp=now, source_kind=SourceKind.SIMULATED,
+                                        detector="simulated", feature=feature, confidence=feature.quality, state=state)
             roi = (max(0, int(x) - 60), max(0, int(y) - 45), 120, 90)
             with self.lock:
                 self.previews[role] = (frame, feature, self.configs[role].orientation, roi, state, None)
@@ -340,7 +361,7 @@ class SimRuntime(SharedTracking):
         with self.lock:
             pair = self.gaze_pair()
             self.session.tick(pair, now_ts())
-            self.session.estimate(pair, now_ts())
+            self.dot.submit(self.session.estimate(pair, now_ts()))
         self.input_event.set()
 
     def close(self) -> None:

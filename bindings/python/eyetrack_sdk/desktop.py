@@ -148,7 +148,7 @@ def clamp_to_displays(displays: Sequence[Display], point: Point | None, *,
     return (round(cx), round(cy)), edge, outside
 
 
-class _DisplayDevice(ct.Structure):
+class DisplayDevice(ct.Structure):
     _fields_ = [("size", ct.c_uint32), ("name", ct.c_wchar * 32), ("description", ct.c_wchar * 128),
                 ("flags", ct.c_uint32), ("id", ct.c_wchar * 128), ("key", ct.c_wchar * 128)]
 
@@ -162,7 +162,7 @@ def monitor_model(display: str, enumerate_devices: Callable[..., int]) -> str:
     Mirrored monitors share one name and are listed together. Empty when Windows does not know."""
     models = []
     for index in itertools.count():
-        device = _DisplayDevice()
+        device = DisplayDevice()
         device.size = ct.sizeof(device)
         if not enumerate_devices(display, index, ct.byref(device), 0):
             break
@@ -186,7 +186,7 @@ def win32_displays() -> tuple[Display, ...]:
     user32.GetMonitorInfoW.restype = wt.BOOL
     user32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, callback_type, wt.LPARAM]
     user32.EnumDisplayMonitors.restype = wt.BOOL
-    user32.EnumDisplayDevicesW.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(_DisplayDevice), wt.DWORD]
+    user32.EnumDisplayDevicesW.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(DisplayDevice), wt.DWORD]
     user32.EnumDisplayDevicesW.restype = wt.BOOL
     result, failed = [], []
 

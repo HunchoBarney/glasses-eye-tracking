@@ -43,11 +43,7 @@ class Wearers:
 
     def current(self) -> Wearer | None:
         """The selected person, or the only one saved when nobody was ever selected."""
-        selected = self.shell.settings["wearer"]
-        if selected and (wearer := self.saved.get(selected)):
-            return wearer
-        listed = self.saved.list() if selected is None else []
-        return listed[0] if len(listed) == 1 else None
+        return self.saved.chosen(self.shell.settings["wearer"])
 
     def must_choose(self) -> bool:
         """The selected person was deleted and others are saved. Never guess who wears the glasses now."""
