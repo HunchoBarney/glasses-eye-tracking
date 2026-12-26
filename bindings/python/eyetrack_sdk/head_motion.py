@@ -6,6 +6,7 @@ carried from the display as it was to the display as it is.
 """
 from __future__ import annotations
 
+import linecache
 import logging
 import math
 import re
@@ -262,6 +263,7 @@ class HeadMotion:
 
     def _follow_screen(self, runtime: SharedTracking, config: CameraConfig) -> None:
         from .screen_pose import ScreenTracker, tags
+        linecache.clearcache()  # If the app has loaded PySide6, that read the source of what just loaded.
         tracker = ScreenTracker()
         images = tuple(image.tobytes() for image in tags())
         with runtime.lock:

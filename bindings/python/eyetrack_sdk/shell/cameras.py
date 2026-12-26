@@ -1,6 +1,7 @@
 """The glasses' cameras: the pair saved on this PC, the ones plugged in, and sessions on them."""
 from __future__ import annotations
 
+import linecache
 import logging
 import os
 import sys
@@ -119,6 +120,7 @@ class Cameras:
             return SimRuntime(self.sim, current, eye_mode=settings.eye_mode, assignment_confirmed=confirmed,
                               camera_connections=connections, fit_api=self._fit_api())
         from ..runtime import TrackingRuntime
+        linecache.clearcache()  # PySide6 read the source of what just loaded; see app.py.
         platform = {"win32": "windows", "darwin": "macos"}.get(sys.platform)
         if any(config.platform != platform for config in current):
             raise ValueError("The camera profile is for a different operating system")
