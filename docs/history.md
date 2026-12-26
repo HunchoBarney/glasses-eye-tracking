@@ -113,7 +113,7 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
   | Following a slow target | 35 ms behind | 28 to 42 ms |
 
   Most gains had a price: a calmer dot follows later. The few that had none were too small to act on without a wearer, so nothing was changed.
-- **Shut eyes can still hide the dot** (22 Dec, simulated). This breaks the rule that the dot never disappears while the glasses are worn, and is not fixed. The dot fades when both cameras have shown no eye for 2 s. A picture without a pupil counts as an eye when it matches the view learned before by 0.6 or more. Parts that changed as the eye moved count less, but only about the last second of movement is remembered. So the match depends on what the wearer did just before:
+- **Shut eyes can hide the dot, and that stays** (22 Dec, simulated). Nobody sees the dot with both eyes shut, and it returns at the first pupil. A fix would keep it on the screen more often after the glasses come off, which the wearer does see. The dot fades when both cameras have shown no eye for 2 s. A picture without a pupil counts as an eye when it matches the view learned before by 0.6 or more. Parts that changed as the eye moved count less, but only about the last second of movement is remembered. So the match depends on what the wearer did just before:
 
   | Before the eyes shut | Match of a shut eye, median (lowest) |
   |---|---:|
@@ -122,8 +122,8 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
   | The same, then 20 s at one place | 0.35 (0.13) |
   | Looked around 4 degrees each way | 0.46 (0.07) |
 
-  These are 24 drawn eyes of six kinds. Heavy lashes match worst. This is why earlier notes disagreed: 0.37 to 0.47 in one, 0.77 to 0.85 after much looking around in another. The dot returns at the first pupil.
-- **What a fix would cost** (same drawn eyes, and 17,280 made-up views off the face). Not decided:
+  These are 24 drawn eyes of six kinds. Heavy lashes match worst. This is why earlier notes disagreed: 0.37 to 0.47 in one, 0.77 to 0.85 after much looking around in another.
+- **What a fix would cost** (same drawn eyes, and 17,280 made-up views off the face). None was made:
 
   | Rule | Shut eyes that both cameras lose | Views off the face taken for an eye, by one camera |
   |---|---:|---:|
@@ -133,6 +133,16 @@ The raw working notes this was cut from are in git: `git show db8a4d7:AGENTS.md`
   | Both | 2 of 72 | 5.5% |
 
   Two cameras were stood in for by two drawings of the same kind of eye. A view taken for an eye leaves the dot on the screen after the glasses are taken off.
+- **Open eyes almost never hide the dot** (23 Dec, simulated). Drawn eyes of eight kinds went through the real detector, tracker and glasses-off rule, 15 pictures per second from each of two cameras, after a steady look and after looking around. The kinds include dark irises, heavy lashes, low light and squinting.
+
+  | What the wearer then does | Dot hidden |
+  |---|---:|
+  | Keeps looking, squints, half-closes the lids or looks 25 degrees down, for 5 s | 0 of 128 |
+  | Looks 35 degrees down, for 5 or 15 s | 0 of 64 |
+  | Looks 45 degrees down, for 5 or 15 s | 1 of 64 |
+  | Leaves only a slit open, for 5 or 15 s | 1 of 64 |
+
+  In both hidden cases the lids covered at least three quarters of the pupil's outline. Drawn again at the cameras' real 30 pictures per second, the first hid the dot again and the second did not. The pupil itself was often missed in the harder cases. What kept the dot was the view, which still matched. No real wearer has been measured.
 
 ## Published work behind the choices
 
