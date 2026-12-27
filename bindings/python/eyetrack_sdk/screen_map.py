@@ -5,10 +5,15 @@ import math
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
+from .screen_bend import bend_maps
+
 if TYPE_CHECKING:
     from .experimental import CalibrationModel, ExperimentalApi
+    from .screen_bend import BentMap, Pictures
 
 Point = tuple[float, float]
+TrainingRow = tuple[tuple[float, float, float, float], Point]
+"""(right x, right y, left x, left y) and the dot the eyes were on."""
 
 # A larger disagreement between the fitted dots means the wearer moved or looked away.
 MAX_TRAINING_RMS = 0.05
@@ -87,18 +92,21 @@ def _least_squares(rows: list[list[float]]) -> list[tuple[float, ...]]:
     return solutions
 
 
-def fit_eye_maps(api: ExperimentalApi | None, mode: str,
-                 training: Sequence[tuple[tuple[float, float, float, float], Point]]
-                 ) -> tuple[AffineMap | CalibrationModel, AffineMap | CalibrationModel]:
-    """The right eye's map and the left eye's. Each training row pairs
-    (right x, right y, left x, left y) with the dot the eyes were on.
+def fit_eye_maps(api: ExperimentalApi | None, mode: str, training: Sequence[TrainingRow],
+                 pictures: Pictures | None = None
+                 ) -> tuple[AffineMap | BentMap | CalibrationModel, AffineMap | BentMap | CalibrationModel]:
+    """The right eye's map and the left eye's.
+    pictures: the sizes of the eye pictures. Without them, a five-dot fit keeps straight maps.
     Raises ValueError or SdkError when the rows cannot support a map."""
-    fit: Callable[[list[tuple[float, float, float, float]]], AffineMap | CalibrationModel]
     if mode == "quick":
-        fit = AffineMap
-    elif api is None:
+        maps = _each_eye(AffineMap, training)
+        return maps if pictures is None else bend_maps(maps, training, pictures)
+    if api is None:
         raise ValueError("A full fit needs the SDK library")
-    else:
-        fit = api.fit
+    return _each_eye(api.fit, training)
+
+
+def _each_eye[Map](fit: Callable[[list[tuple[float, float, float, float]]], Map],
+                   training: Sequence[TrainingRow]) -> tuple[Map, Map]:
     return (fit([(right_x, right_y, *dot) for (right_x, right_y, _, _), dot in training]),
             fit([(left_x, left_y, *dot) for (_, _, left_x, left_y), dot in training]))

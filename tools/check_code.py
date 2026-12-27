@@ -15,6 +15,7 @@ CHECKS = (
     ("mypy",),
     # mypy finds only .py files by itself, and takes one start script at a time.
     ("mypy", "tools/pupil_bench/__main__.py"),
+    ("mypy", "tools/screen_bend/__main__.py"),
     ("mypy", "tools/eyetrack.pyw"),
     ("mypy", "tools/portable/eyetrack.pyw"),
 )
